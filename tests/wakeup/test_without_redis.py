@@ -45,7 +45,7 @@ async def test_unreachable_redis_neither_fails_nor_delays_a_submission(
             await client.migrate()
             async with running(client, registry), asyncio.timeout(10):
                 for _ in range(5):
-                    submitted = await client.enqueue(reply, Message("private"), tenant="acme")
+                    submitted = await client.enqueue(reply, Message("payload-4711"), tenant="acme")
                     job = await finished(client, submitted.job_id)
                     assert job.state is JobState.SUCCEEDED
                 transport = client.transport
@@ -53,4 +53,5 @@ async def test_unreachable_redis_neither_fails_nor_delays_a_submission(
                 await eventually(lambda: transport.degraded)
     messages = [record.getMessage() for record in caplog.records if "Redis" in record.message]
     assert messages == ["Redis wake-ups are unavailable. Workers rely on polling."]
-    assert "private" not in caplog.text
+    assert "payload-4711" not in caplog.text
+    assert "hidden-password" not in caplog.text
