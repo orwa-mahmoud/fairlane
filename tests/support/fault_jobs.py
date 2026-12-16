@@ -8,6 +8,8 @@ import asyncio
 import json
 import os
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -44,12 +46,21 @@ def _leave(payload: Work, context: JobContext, what: str) -> None:
         os.close(descriptor)
 
 
+@contextmanager
+def _traced(payload: Work, context: JobContext) -> Iterator[None]:
+    """Record when an attempt begins and ends, also when its worker stops it."""
+    _leave(payload, context, "begin")
+    try:
+        yield
+    finally:
+        _leave(payload, context, "end")
+
+
 @jobs.job("repeatable", Work, max_attempts=50, retry=RetryPolicy(first_delay_seconds=0.05))
 async def repeatable(context: JobContext, payload: Work) -> None:
-    _leave(payload, context, "begin")
-    await asyncio.sleep(payload.seconds)
-    _leave(payload, context, "effect")
-    _leave(payload, context, "end")
+    with _traced(payload, context):
+        await asyncio.sleep(payload.seconds)
+        _leave(payload, context, "effect")
 
 
 @jobs.job("send-once", Work, max_attempts=50, retry=RetryPolicy(first_delay_seconds=0.05))
@@ -59,6 +70,5 @@ async def send_once(context: JobContext, payload: Work) -> None:
         _leave(payload, context, "effect")
         await asyncio.sleep(payload.seconds / 2)
 
-    _leave(payload, context, "begin")
-    await context.step("send", send, repeatable=False)
-    _leave(payload, context, "end")
+    with _traced(payload, context):
+        await context.step("send", send, repeatable=False)

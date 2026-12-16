@@ -1,12 +1,13 @@
 """Behaviour that only the SQLite backend has."""
 
+import asyncio
 import sqlite3
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from fairlane import Client, JobState, Lane, Settings
+from fairlane import Client, JobContext, JobRegistry, JobState, Lane, Settings
 from fairlane.bootstrap.stores import open_store
 from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.ports import Settlement, WorkFilter
@@ -14,6 +15,7 @@ from fairlane.errors import ConfigurationError, SchemaError, StoreBusyError, Sto
 from support.clock import ManualClock
 from support.databases import SqliteDatabase
 from support.jobs import Message, reply
+from support.workers import running
 
 
 async def test_connection_without_a_transaction_is_refused(
@@ -118,3 +120,34 @@ async def test_queue_operations_never_scan_the_backlog(
     connection.close()
     assert len(statements) > 8
     assert scans == []
+
+
+async def test_handler_stops_when_its_lease_ends_during_a_slow_renewal(
+    database: SqliteDatabase,
+) -> None:
+    """Another worker may start the job at that moment, so running on would do the work twice."""
+    jobs = JobRegistry()
+    began, stopped = asyncio.Event(), asyncio.Event()
+
+    @jobs.job("task", Message)
+    async def task(context: JobContext, payload: Message) -> None:
+        began.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    lease = 0.5
+    settings = Settings(poll_seconds=0.02, lease_seconds=lease, database_wait_seconds=5)
+    async with Client.connect(database.url, settings=settings) as client:
+        await client.migrate()
+        async with running(client, jobs):
+            await client.enqueue(task, Message("a"), tenant="acme")
+            await began.wait()
+            blocker = sqlite3.connect(database.path, isolation_level=None)
+            blocker.execute("BEGIN IMMEDIATE")
+            try:
+                async with asyncio.timeout(3 * lease):  # The renewal itself waits for 5 seconds.
+                    await stopped.wait()
+            finally:
+                blocker.close()
