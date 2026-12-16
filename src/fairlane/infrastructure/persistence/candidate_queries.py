@@ -8,7 +8,7 @@ page leaves those keys out.
 
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import Final
+from typing import ClassVar, Final
 
 from fairlane.domain.jobs.entities import Lane
 from fairlane.domain.jobs.ports import WorkFilter
@@ -25,10 +25,13 @@ MOST_KEYS: Final = 1000
 MAX_PARAMETERS: Final = 2000
 """Values bound per statement. SQL Server accepts 2,100."""
 
-_WAITING: Final = (
+_JOBS: Final = (
     "SELECT * FROM (SELECT j.id, j.sequence, j.tenant, j.lane, j.priority, j.due_at,"
     " j.cpu_millicores, j.memory_mib, j.processes, j.ordering_key, j.active_key"
-    " FROM fairlane_jobs j WHERE j.state = 'waiting' AND j.lane = ? AND j.tenant = ?"
+    " FROM fairlane_jobs j"
+)
+_WAITING: Final = (
+    " WHERE j.state = 'waiting' AND j.lane = ? AND j.tenant = ?"
     " AND j.cpu_millicores <= ? AND j.memory_mib <= ? AND j.processes <= ?"
 )
 _WITHOUT_KEYS: Final = " AND (j.ordering_key IS NULL OR j.ordering_key NOT IN (?))"
@@ -90,6 +93,10 @@ class _Search:
 class CandidateQueries(SqlBase):
     """Reads the jobs a worker chooses from."""
 
+    oldest_job_hint: ClassVar[str] = ""
+    """Follows the table name when the oldest job is looked for, if a database needs telling to
+    use the index for it."""
+
     async def _candidates(
         self, session: Session, work: WorkFilter, tenants: Sequence[Row]
     ) -> list[Candidate]:
@@ -98,15 +105,15 @@ class CandidateQueries(SqlBase):
         searches = [_search(row, work) for row in tenants]
         kinds = tuple(part for kind in work.kinds for part in kind)
         handled = " OR ".join(["j.kind = ? AND j.payload_version = ?"] * len(work.kinds))
-        eligible = _WAITING + " AND (" + handled + ")"
+        waiting = _WAITING + " AND (" + handled + ")"
+        eligible = _JOBS + waiting
+        oldest = _JOBS + self.oldest_job_hint + waiting + _OLDEST
         first_page = True
         while open_searches := [search for search in searches if not search.finished]:
             asked = [search.page for search in open_searches]
             pages = [_page(search, eligible, kinds) for search in open_searches]
             if first_page:
-                pages += [
-                    (eligible + _OLDEST, (*search.scope, *kinds, 1)) for search in open_searches
-                ]
+                pages += [(oldest, (*search.scope, *kinds, 1)) for search in open_searches]
                 first_page = False
             rows = await _combined(session, pages)
             await self._follow_keys(session, open_searches, rows, eligible, kinds)

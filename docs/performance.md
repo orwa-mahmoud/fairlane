@@ -46,6 +46,9 @@ The median time of one scheduling round with 100,000 waiting jobs:
 | Ordering keys with 100 jobs each | 4 ms | 15 ms | 122 ms |
 | One ordering key with all jobs | 30 ms | 31 ms | 198 ms |
 
+Finished jobs that are still kept do not slow a round down. After 100,000 jobs finish in one
+transaction, MySQL needs a few seconds to clean up, and a round took up to 43 ms in that time.
+
 The PostgreSQL figures are with table statistics, which it gathers by itself. Right after 100,000
 jobs arrived at once, a round took up to 152 ms.
 

@@ -174,6 +174,8 @@ class MysqlStore(SqlStore):
         ),
     )
     claimable_job = claimable_job(suffix=" FOR UPDATE OF j SKIP LOCKED")
+    # Otherwise MySQL may read the table by age and pass every finished job that is still kept.
+    oldest_job_hint = " FORCE INDEX (fairlane_jobs_oldest)"
 
     def __init__(self, pool: MysqlPool, *, clock: Clock | None = None) -> None:
         super().__init__(clock)
