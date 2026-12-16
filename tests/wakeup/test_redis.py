@@ -96,7 +96,8 @@ async def test_work_submitted_during_an_outage_starts_on_reconnect(
         proxy.restore()
         job = await finished(producer, missed.job_id)
         assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
-        assert not transport.degraded
+        # PostgreSQL can start the job through its own notification before Redis is back.
+        await eventually(lambda: not transport.degraded)
 
 
 async def test_repeated_hints_run_a_job_once(producer: Client, consumer: Client) -> None:
