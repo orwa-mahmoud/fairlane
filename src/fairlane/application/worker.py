@@ -39,6 +39,7 @@ logger = logging.getLogger("fairlane.worker")
 
 
 OUTAGE_PAUSE_SECONDS = 0.5
+LONGEST_OUTAGE_PAUSE_SECONDS = 5.0
 SCHEDULES_PER_ROUND = 50
 
 
@@ -91,6 +92,7 @@ class WorkerRunner:
         self._capacity_freed = asyncio.Condition()
         self.stopping = False
         self._upkeep_at = 0.0
+        self._failed_rounds = 0
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._stop_reasons: dict[str, StopReason] = {}
         self._leases = LeaseKeeper(store, lease_seconds=timing.lease_seconds, on_lost=self._abandon)
@@ -191,11 +193,25 @@ class WorkerRunner:
             if time.monotonic() >= self._upkeep_at or self._signal.take_news():
                 await self._upkeep()
             due_in = await self._intake.fill(self._start)
-        except StoreError:
-            logger.exception("Worker %s could not read the queue. Trying again.", self.name)
-            return self._timing.poll_seconds * _jitter.between(0.8, 1.2)
+        except StoreError as exc:
+            return self._wait_out_outage(exc)
+        if self._failed_rounds:
+            logger.info("Worker %s can read the queue again.", self.name)
+            self._failed_rounds = 0
         until_upkeep = self._upkeep_at - time.monotonic()
         return until_upkeep if due_in is None else min(until_upkeep, due_in)
+
+    def _wait_out_outage(self, error: StoreError) -> float:
+        """Log an outage once, and look less often the longer it lasts."""
+        if not self._failed_rounds:
+            logger.error(
+                "Worker %s cannot read the queue. It keeps trying.", self.name, exc_info=error
+            )
+        self._failed_rounds += 1
+        poll = self._timing.poll_seconds
+        longest = max(poll, LONGEST_OUTAGE_PAUSE_SECONDS)
+        grown = poll * 2.0 ** min(self._failed_rounds - 1, 16)
+        return min(grown, longest) * _jitter.between(0.8, 1.2)
 
     async def _upkeep(self) -> None:
         """Do what must happen on time however many jobs keep the worker busy.

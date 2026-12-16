@@ -14,6 +14,7 @@ from support.workers import STANDARD_ROLE, eventually, finished
 pytestmark = pytest.mark.faults
 
 LEASE_SECONDS = 0.6
+OUTAGES = 2
 
 
 async def test_worker_recovers_by_itself_after_an_outage(
@@ -35,7 +36,7 @@ async def test_worker_recovers_by_itself_after_an_outage(
         worker = Worker(worker_client, jobs, role=STANDARD_ROLE)
         running = asyncio.create_task(worker.run())
         await eventually(lambda: len(read_trace(trace)) >= 3)
-        for _ in range(2):
+        for _ in range(OUTAGES):
             await link.cut()
             await asyncio.sleep(2 * LEASE_SECONDS)
             await link.restore()
@@ -52,5 +53,5 @@ async def test_worker_recovers_by_itself_after_an_outage(
         # The connection that comes back first can write at once: nothing was left open on it.
         again = await worker_client.enqueue(repeatable, Work(str(trace), 0), tenant="acme")
         assert await client.get(again.job_id, tenant="acme") is not None
-    # 2.4 seconds of outage at one attempt every 0.05 seconds would be far more than this.
-    assert len([record for record in caplog.records if record.levelname == "ERROR"]) < 40
+    announced = [record for record in caplog.records if "cannot read the queue" in record.message]
+    assert len(announced) <= OUTAGES, "An outage is logged once, not at every attempt."
