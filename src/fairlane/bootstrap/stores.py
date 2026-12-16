@@ -26,20 +26,41 @@ def open_store(
     BACKEND_DRIVERS[backend].load()
     match backend:
         case Backend.SQLITE:
-            from fairlane.infrastructure.persistence.sqlite import SqliteStore
-            from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
-
-            path = _sqlite_path(url)
-            if pool is not None and not isinstance(pool, SqlitePool):
-                raise ConfigurationError("The SQLite backend accepts a fairlane SqlitePool.")
-            chosen = pool or SqlitePool(
-                path,
-                size=settings.pool_size,
-                busy_timeout_seconds=settings.database_wait_seconds,
-            )
-            return SqliteStore(chosen, owns_pool=pool is None, clock=clock)
+            return _sqlite(url, settings, pool, clock)
+        case Backend.POSTGRES:
+            return _postgres(url, settings, pool, clock)
         case _:
             raise ConfigurationError(f"The {backend} backend is not available in this release.")
+
+
+def _sqlite(
+    url: str, settings: "Settings", pool: object | None, clock: "Clock | None"
+) -> "JobStore":
+    from fairlane.infrastructure.persistence.sqlite import SqliteStore
+    from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
+
+    path = _sqlite_path(url)
+    if pool is not None and not isinstance(pool, SqlitePool):
+        raise ConfigurationError("The SQLite backend accepts a fairlane SqlitePool.")
+    chosen = pool or SqlitePool(
+        path, size=settings.pool_size, busy_timeout_seconds=settings.database_wait_seconds
+    )
+    return SqliteStore(chosen, owns_pool=pool is None, clock=clock)
+
+
+def _postgres(
+    url: str, settings: "Settings", pool: object | None, clock: "Clock | None"
+) -> "JobStore":
+    import asyncpg
+
+    from fairlane.infrastructure.persistence.postgres import PostgresPool, PostgresStore
+
+    if pool is not None and not isinstance(pool, asyncpg.Pool):
+        raise ConfigurationError("The PostgreSQL backend accepts an asyncpg pool.")
+    chosen = PostgresPool(
+        url, size=settings.pool_size, wait_seconds=settings.database_wait_seconds, pool=pool
+    )
+    return PostgresStore(chosen, clock=clock)
 
 
 def _sqlite_path(url: str) -> Path:

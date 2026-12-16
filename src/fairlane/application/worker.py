@@ -98,15 +98,18 @@ class WorkerRunner:
 
     async def run(self) -> None:
         """Work until stopped, then drain."""
-        renewals = asyncio.create_task(self._leases.run())
+        background = [
+            asyncio.create_task(self._leases.run()),
+            asyncio.create_task(self._store.listen(self._signal.wake)),
+        ]
         try:
             while not self._stopping:
                 await self._signal.wait(await self._round())
             await self._drain()
         finally:
-            for task in (*self._tasks.values(), renewals):
+            for task in (*self._tasks.values(), *background):
                 task.cancel()
-            await asyncio.gather(*self._tasks.values(), renewals, return_exceptions=True)
+            await asyncio.gather(*self._tasks.values(), *background, return_exceptions=True)
             for executor in self._executors.values():
                 await executor.close()
 

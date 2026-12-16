@@ -57,6 +57,7 @@ ignore = [
 "src/fairlane/cli/*" = ["T20"] # The command line interface writes to the terminal.
 "src/fairlane/bootstrap/stores.py" = ["PLC0415"] # Loads only the selected backend's adapter.
 "src/fairlane/infrastructure/execution/child.py" = ["BLE001"] # Reports every handler error.
+"tests/support/engines.py" = ["PLC0415"] # Loads only the driver under test.
 "tests/**" = [
     "PLR2004", # Expected values read best as literals.
     "S101",    # pytest assertions.
@@ -75,6 +76,10 @@ explicit_package_bases = true
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 
+[[tool.mypy.overrides]]
+module = ["asyncpg.*", "asyncmy.*", "mssql_python.*"] # These drivers publish no type information.
+ignore_missing_imports = true
+
 [tool.pytest]
 minversion = "9.2"
 testpaths = ["tests"]
@@ -84,3 +89,4 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 filterwarnings = ["error"]
 strict_xfail = true
+markers = ["engine(*names): the test is written for these databases only"]

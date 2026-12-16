@@ -1,14 +1,14 @@
 """The explicit list of jobs a process knows how to submit and run."""
 
 import inspect
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Coroutine
 from dataclasses import dataclass, field, is_dataclass
-from typing import Any, cast, get_type_hints, overload
+from typing import Any, Concatenate, cast, get_type_hints, overload
 
 from fairlane.domain.jobs.codec import Codec
 from fairlane.domain.jobs.context import ComputeContext, JobContext
 from fairlane.domain.jobs.entities import DEFAULT_DEMAND, JobSubmission, Lane, Profile
-from fairlane.domain.jobs.operations import Access, Operation, OperationFunction
+from fairlane.domain.jobs.operations import Access, Operation
 from fairlane.domain.jobs.policies import RetryPolicy
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import ConfigurationError, UnknownJobError
@@ -119,35 +119,24 @@ class JobRegistry:
             for options in (definition.options for definition in self._definitions.values())
         )
 
-    def reads[**P, ResultT](
-        self, name: str
-    ) -> Callable[[OperationFunction[P, ResultT]], Operation[P, ResultT]]:
+    def reads(self, name: str) -> "OperationRegistration":
         """Register a function that reads through a connection it is lent."""
-        return self._operation(name, Access.READ)
+        return OperationRegistration(self, name, Access.READ)
 
-    def writes[**P, ResultT](
-        self, name: str
-    ) -> Callable[[OperationFunction[P, ResultT]], Operation[P, ResultT]]:
+    def writes(self, name: str) -> "OperationRegistration":
         """Register a function that writes in one short transaction of its own."""
-        return self._operation(name, Access.WRITE)
+        return OperationRegistration(self, name, Access.WRITE)
+
+    def add_operation(self, operation: Operation[..., Any]) -> None:
+        if operation.name in self._operations:
+            raise ConfigurationError(f"Operation {operation.name!r} is already registered.")
+        self._operations[operation.name] = operation
 
     def operation(self, name: str) -> Operation[..., Any]:
         """Return the operation registered under ``name``."""
         if name not in self._operations:
             raise ConfigurationError(f"No operation is registered as {name!r}.")
         return self._operations[name]
-
-    def _operation[**P, ResultT](
-        self, name: str, access: Access
-    ) -> Callable[[OperationFunction[P, ResultT]], Operation[P, ResultT]]:
-        def register(function: OperationFunction[P, ResultT]) -> Operation[P, ResultT]:
-            if name in self._operations:
-                raise ConfigurationError(f"Operation {name!r} is already registered.")
-            operation = Operation(name=name, access=access, function=function)
-            self._operations[name] = operation
-            return operation
-
-        return register
 
     def add(self, definition: JobDefinition[Any, Any]) -> None:
         """Accept a definition once its options make a valid submission."""
@@ -216,3 +205,29 @@ class Registration[PayloadT]:
         )
         self._registry.add(definition)
         return definition
+
+
+class OperationRegistration:
+    """The decorator returned by ``JobRegistry.reads`` and ``JobRegistry.writes``."""
+
+    def __init__(self, registry: JobRegistry, name: str, access: Access) -> None:
+        self._registry = registry
+        self._name = name
+        self._access = access
+
+    @overload
+    def __call__[**P, ResultT](
+        self, function: Callable[Concatenate[Any, P], Coroutine[Any, Any, ResultT]]
+    ) -> Operation[P, ResultT]: ...
+
+    @overload
+    def __call__[**P, ResultT](
+        self, function: Callable[Concatenate[Any, P], ResultT]
+    ) -> Operation[P, ResultT]: ...
+
+    def __call__(self, function: Callable[..., Any]) -> Operation[..., Any]:
+        operation: Operation[..., Any] = Operation(
+            name=self._name, access=self._access, function=function
+        )
+        self._registry.add_operation(operation)
+        return operation

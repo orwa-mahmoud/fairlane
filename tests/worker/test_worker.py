@@ -22,6 +22,8 @@ from support.workers import eventually, finished, role, running
 
 BLOCKED = 20
 
+pytestmark = pytest.mark.engine("sqlite")
+
 
 @dataclass
 class Order:

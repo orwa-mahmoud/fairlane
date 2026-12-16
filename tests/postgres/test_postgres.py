@@ -1,0 +1,127 @@
+"""Behaviour that only the PostgreSQL backend has."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
+
+import asyncpg
+import pytest
+import pytest_asyncio
+
+from fairlane import Client, JobContext, JobRegistry, JobState, Settings
+from fairlane.errors import ConfigurationError
+from support.jobs import Message, registry, reply
+from support.postgres import PostgresDatabase
+from support.workers import eventually, finished, role, running
+
+BLOCKED = 20
+# Nothing here depends on polling, so a lost notification shows as a timeout.
+NO_POLLING = Settings(poll_seconds=60, pool_size=2)
+
+
+@pytest_asyncio.fixture
+async def pool(database: PostgresDatabase) -> AsyncIterator[Any]:
+    """A pool the application owns."""
+    async with asyncpg.create_pool(database.url, min_size=0, max_size=2) as owned:
+        yield owned
+
+
+@pytest_asyncio.fixture
+async def worker_client(database: PostgresDatabase, pool: Any) -> AsyncIterator[Client]:
+    async with Client.connect(database.url, pool=pool, settings=NO_POLLING) as client:
+        await client.migrate()
+        yield client
+
+
+async def test_commit_wakes_another_process_and_rollback_does_not(
+    client: Client, worker_client: Client, database: PostgresDatabase
+) -> None:
+    async with running(worker_client, registry, role=role()):
+        rolled_back = await database.begin()
+        ghost = await client.enqueue(
+            reply, Message("a"), tenant="acme", connection=rolled_back.connection
+        )
+        await rolled_back.rollback()
+        await rolled_back.close()
+        committed = await database.begin()
+        real = await client.enqueue(
+            reply, Message("b"), tenant="acme", connection=committed.connection
+        )
+        assert await client.get(real.job_id, tenant="acme") is None
+        await committed.commit()
+        await committed.close()
+        assert (await finished(client, real.job_id)).state is JobState.SUCCEEDED
+    assert await client.get(ghost.job_id, tenant="acme") is None
+
+
+async def test_listener_finds_work_committed_while_it_was_away(
+    client: Client, worker_client: Client, database: PostgresDatabase
+) -> None:
+    async with running(worker_client, registry, role=role()):
+        first = await client.enqueue(reply, Message("a"), tenant="acme")
+        await finished(client, first.job_id)
+        await database.rows(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+            " WHERE query LIKE 'LISTEN %' AND usename = current_user"
+            " AND pid <> pg_backend_pid()"
+        )
+        second = await client.enqueue(reply, Message("b"), tenant="acme")
+        assert (await finished(client, second.job_id)).state is JobState.SUCCEEDED
+
+
+async def test_blocked_handlers_hold_no_connection(worker_client: Client, pool: Any) -> None:
+    jobs = JobRegistry()
+    arrived = 0
+    release = asyncio.Event()
+
+    @jobs.reads("answer")
+    async def answer(connection: Any) -> int:
+        value: int = await connection.fetchval("SELECT 42")
+        return value
+
+    @jobs.job("call-out", Message)
+    async def call_out(context: JobContext, payload: Message) -> int:
+        nonlocal arrived
+        value = await context.read(answer)
+        arrived += 1
+        await release.wait()
+        return value
+
+    async with running(worker_client, jobs, role=role(tasks=BLOCKED)):
+        submitted = [
+            await worker_client.enqueue(call_out, Message("a"), tenant="acme")
+            for _ in range(BLOCKED)
+        ]
+        await eventually(lambda: arrived == BLOCKED)
+        await eventually(lambda: pool.get_idle_size() == pool.get_size())
+        assert await pool.fetchval("SELECT 1", timeout=1) == 1
+        idle_in_transaction = await pool.fetchval(
+            "SELECT COUNT(*) FROM pg_stat_activity"
+            " WHERE usename = current_user AND state = 'idle in transaction'"
+        )
+        assert idle_in_transaction == 0
+        release.set()
+        for job in submitted:
+            assert (await finished(worker_client, job.job_id)).state is JobState.SUCCEEDED
+
+
+async def test_connection_without_a_transaction_is_refused(client: Client, pool: Any) -> None:
+    async with pool.acquire() as connection:
+        with pytest.raises(ConfigurationError, match="transaction"):
+            await client.enqueue(reply, Message("a"), tenant="acme", connection=connection)
+
+
+async def test_claiming_reads_through_indexes(
+    client: Client, database: PostgresDatabase, pool: Any
+) -> None:
+    for _ in range(50):
+        await client.enqueue(reply, Message("a"), tenant="acme", ordering_key="chat")
+    async with pool.acquire() as connection, connection.transaction():
+        await connection.execute("SET LOCAL enable_seqscan = off")
+        plan = await connection.fetch(
+            "EXPLAIN SELECT id FROM fairlane_jobs WHERE state = 'waiting' AND lane = 'standard'"
+            " AND tenant = 'acme' ORDER BY priority DESC, sequence LIMIT 8"
+        )
+    text = "\n".join(row[0] for row in plan)
+    assert "fairlane_jobs_urgent" in text
+    assert "Sort" not in text

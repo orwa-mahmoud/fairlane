@@ -229,6 +229,7 @@ async def test_shutdown_drains_then_returns_the_rest_uncounted(database: Databas
     ]
 
 
+@pytest.mark.engine("sqlite")
 async def test_outcome_survives_a_short_database_outage(
     client: Client, database: SqliteDatabase
 ) -> None:
@@ -253,6 +254,7 @@ async def test_outcome_survives_a_short_database_outage(
     assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
 
 
+@pytest.mark.engine("sqlite")
 async def test_worker_stops_a_job_it_can_no_longer_prove_it_owns(
     client: Client, database: SqliteDatabase
 ) -> None:

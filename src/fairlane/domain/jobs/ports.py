@@ -187,6 +187,14 @@ class JobStore(Protocol):
         """Run an application's operation in one short transaction of its own."""
         ...
 
+    async def listen(self, wake: Callable[[], None]) -> None:
+        """Call ``wake`` when the database reports new work, until cancelled.
+
+        A wake is only a hint: it may be missed or repeated. Returns at once when the database
+        cannot report anything.
+        """
+        ...
+
     async def close(self) -> None:
         """Close connections the store opened. A pool it was given stays open."""
         ...

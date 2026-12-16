@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Final, Protocol
+from typing import Any, ClassVar, Final, Protocol
 from uuid import uuid4
 
 from fairlane import _jitter
@@ -50,10 +50,17 @@ from fairlane.errors import (
     InvalidTransitionError,
     JobNotFoundError,
     LeaseLostError,
+    SchemaError,
     StaleJobError,
     StoreConflictError,
 )
-from fairlane.infrastructure.persistence.schema import from_micros, to_micros
+from fairlane.infrastructure.persistence.schema import (
+    SCHEMA_VERSION,
+    TypeNames,
+    from_micros,
+    statements,
+    to_micros,
+)
 
 type Row = Mapping[str, Any]
 
@@ -86,15 +93,24 @@ _SETTLED_EVENT: Final = {
     JobState.UNCERTAIN: JobEvent.UNCERTAIN,
     JobState.WAITING: JobEvent.RELEASED,
 }
-_WAITING_JOB: Final = (
-    "SELECT j.generation FROM fairlane_jobs j WHERE j.id = ? AND j.state = 'waiting'"
-)
 _CANDIDATES: Final = (
     "SELECT * FROM (SELECT j.id, j.sequence, j.tenant, j.lane, j.priority, j.due_at,"
     " j.cpu_millicores, j.memory_mib, j.processes, j.ordering_key FROM fairlane_jobs j"
     " WHERE j.state = 'waiting' AND j.lane = ? AND j.tenant = ?"
     " AND j.cpu_millicores <= ? AND j.memory_mib <= ? AND j.processes <= ?"
 )
+
+
+def claimable_job(*, table_hint: str = "", suffix: str = "") -> str:
+    """Build the query that finds a job if it is still its turn, with a database's lock words."""
+    parts = (
+        "SELECT j.tenant, j.lane, j.generation FROM fairlane_jobs j",
+        table_hint,
+        " WHERE j.id = ? AND j.state = 'waiting'",
+        _ITS_TURN,
+        suffix,
+    )
+    return "".join(parts)
 
 
 class Session(Protocol):
@@ -109,6 +125,10 @@ class Session(Protocol):
 
 class SqlStore(ABC):
     """Job storage over any database that provides sessions."""
+
+    types: ClassVar[TypeNames]
+    claimable_job: ClassVar[str] = claimable_job()
+    """Finds a job to claim. Databases with row locks skip a job another worker is claiming."""
 
     def __init__(self, clock: Clock | None = None) -> None:
         self._clock = clock
@@ -381,8 +401,16 @@ class SqlStore(ABC):
 
         await self._transact(work)
 
-    @abstractmethod
-    async def migrate(self) -> None: ...
+    async def migrate(self) -> None:
+        await self._prepare_database()
+        async with self._migrating() as session:
+            current = await self._schema_version(session)
+            if current > SCHEMA_VERSION:
+                raise SchemaError(current, SCHEMA_VERSION)
+            for version in range(current + 1, SCHEMA_VERSION + 1):
+                for statement in statements(version, self.types):
+                    await self._change_schema(session, statement)
+                await session.run("INSERT INTO fairlane_schema (version) VALUES (?)", version)
 
     @abstractmethod
     async def operate[ResultT](
@@ -394,6 +422,31 @@ class SqlStore(ABC):
 
     @abstractmethod
     async def close(self) -> None: ...
+
+    @abstractmethod
+    async def listen(self, wake: Callable[[], None]) -> None: ...
+
+    @abstractmethod
+    async def _prepare_database(self) -> None:
+        """Change settings that must precede the first migration."""
+
+    @abstractmethod
+    def _migrating(self) -> AbstractAsyncContextManager[Session]:
+        """Lend a connection while no other process can migrate the same tables.
+
+        The version table exists. Where the database allows it, everything is one transaction.
+        """
+
+    async def _schema_version(self, session: Session) -> int:
+        rows = await session.rows("SELECT MAX(version) AS version FROM fairlane_schema")
+        return rows[0]["version"] or 0
+
+    async def _change_schema(self, session: Session, statement: str) -> None:
+        await session.run(statement)
+
+    @abstractmethod
+    async def _announce(self, session: Session) -> None:
+        """Tell workers about new work, if the database can do so when it commits."""
 
     @abstractmethod
     def _read(self) -> AbstractAsyncContextManager[Session]:
@@ -427,7 +480,7 @@ class SqlStore(ABC):
         """
 
     @abstractmethod
-    async def _existing_key(self, session: Session, tenant: str, kind: str, key: str) -> Row:
+    async def _existing_key(self, session: Session, tenant: str, kind: str, key: str) -> list[Row]:
         """Read the committed record that ``_keep_first_key`` found."""
 
     @abstractmethod
@@ -511,12 +564,12 @@ class SqlStore(ABC):
         lease_seconds: float,
         tenant_limit: int | None,
     ) -> Job:
-        now = await self._now(session)
-        found = await session.rows("SELECT tenant, lane FROM fairlane_jobs WHERE id = ?", job_id)
+        found = await session.rows(self.claimable_job, job_id)
         if not found:
             raise _NotClaimableError
         tenant, lane = found[0]["tenant"], found[0]["lane"]
-        # Locking the tenant's row first makes concurrent claims count running jobs in turn.
+        now = await self._now(session)
+        # Locking the tenant's row makes concurrent claims count running jobs in turn.
         await session.run(
             "UPDATE fairlane_tenants SET last_started_at = ? WHERE tenant = ? AND lane = ?",
             now,
@@ -532,9 +585,6 @@ class SqlStore(ABC):
             )
             if running[0]["jobs"] >= tenant_limit:
                 raise _NotClaimableError
-        its_turn = await session.rows(_WAITING_JOB + _ITS_TURN, job_id)
-        if not its_turn:
-            raise _NotClaimableError
         claimed = await session.run(
             "UPDATE fairlane_jobs SET state = 'running', attempts = attempts + 1,"
             " generation = generation + 1, active_key = ordering_key, lease_owner = ?,"
@@ -544,7 +594,7 @@ class SqlStore(ABC):
             now + _micros(lease_seconds),
             now,
             job_id,
-            its_turn[0]["generation"],
+            found[0]["generation"],
         )
         if not claimed:
             raise _NotClaimableError
@@ -651,6 +701,7 @@ class SqlStore(ABC):
             job.attempts + job.submission.max_attempts,
             job.id,
         )
+        await self._announce(session)
 
     async def _record(
         self,
@@ -689,9 +740,12 @@ class SqlStore(ABC):
             scope = (job.tenant, job.kind, job.idempotency_key)
             if not await self._keep_first_key(session, *scope, digest, job_id, now):
                 existing = await self._existing_key(session, *scope)
-                if existing["fingerprint"] != digest:
-                    raise IdempotencyConflictError(job.idempotency_key, existing["job_id"])
-                return Submitted(job_id=existing["job_id"], replayed=True)
+                if not existing:
+                    raise StoreConflictError("The idempotency key expired at the same moment.")
+                original = existing[0]["job_id"]
+                if existing[0]["fingerprint"] != digest:
+                    raise IdempotencyConflictError(job.idempotency_key, original)
+                return Submitted(job_id=original, replayed=True)
         await self._remember_tenant(session, job.tenant, job.lane.value)
         if job.ordering_key is not None:
             await self._lock_ordering_key(session, job.tenant, job.ordering_key)
@@ -721,6 +775,7 @@ class SqlStore(ABC):
             now,
             job.max_attempts,
         )
+        await self._announce(session)
         return Submitted(job_id=job_id, replayed=False)
 
 

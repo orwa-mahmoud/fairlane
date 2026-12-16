@@ -42,6 +42,8 @@ from support.workers import eventually, finished, role, running
 
 ONE_CHILD = role(processes=1)
 
+pytestmark = pytest.mark.engine("sqlite")
+
 
 @pytest_asyncio.fixture
 async def client(database: SqliteDatabase) -> AsyncIterator[Client]:

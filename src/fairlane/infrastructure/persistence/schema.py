@@ -1,13 +1,143 @@
-"""Names and values shared by every adapter's schema."""
+"""The tables every adapter creates, and values shared by their rows.
 
+Each statement is written once. An adapter supplies the names its database gives to the types.
+"""
+
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Final
 
-SCHEMA_VERSION: Final = 1
-"""The newest schema this release reads and writes."""
-
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 _MICROSECOND: Final = timedelta(microseconds=1)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TypeNames:
+    """What one database calls the column types and table options the schema uses."""
+
+    sequence: str
+    """A primary key that grows with every row."""
+    code: str
+    """A job id, state, lane or event: short text that Fairlane chose."""
+    name: str
+    """Text of up to 100 characters, compared exactly."""
+    key: str
+    """Text of up to 200 characters, compared exactly."""
+    text: str
+    """Text of any length, never compared."""
+    number: str
+    instant: str
+    """Microseconds since 1970, which need 64 bits."""
+    keyed_table: str = ""
+    """Options of a table that is only read through its primary key."""
+    table: str = ""
+    """Options of every other table."""
+    where_active: str = ""
+    """Limits a unique index to rows with a value, where the database does not do so itself."""
+
+
+MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
+    1: (
+        """
+        CREATE TABLE fairlane_jobs (
+            sequence {sequence},
+            id {code} NOT NULL,
+            tenant {name} NOT NULL,
+            kind {name} NOT NULL,
+            payload_version {number} NOT NULL,
+            payload {text} NOT NULL,
+            lane {code} NOT NULL,
+            priority {number} NOT NULL,
+            cpu_millicores {number} NOT NULL,
+            memory_mib {number} NOT NULL,
+            processes {number} NOT NULL,
+            max_attempts {number} NOT NULL,
+            ordering_key {key} NULL,
+            idempotency_key {key} NULL,
+            scheduled_for {instant} NULL,
+            state {code} NOT NULL,
+            due_at {instant} NOT NULL,
+            created_at {instant} NOT NULL,
+            attempts {number} DEFAULT 0 NOT NULL,
+            attempt_limit {number} NOT NULL,
+            generation {number} DEFAULT 0 NOT NULL,
+            lease_owner {key} NULL,
+            lease_expires_at {instant} NULL,
+            cancel_requested {number} DEFAULT 0 NOT NULL,
+            started_at {instant} NULL,
+            finished_at {instant} NULL,
+            active_key {key} NULL,
+            result {text} NULL,
+            error {text} NULL
+        ) {table}
+        """,
+        "CREATE UNIQUE INDEX fairlane_jobs_id ON fairlane_jobs (id)",
+        # One unfinished, started job per tenant and ordering key.
+        "CREATE UNIQUE INDEX fairlane_jobs_active"
+        " ON fairlane_jobs (tenant, active_key) {where_active}",
+        "CREATE INDEX fairlane_jobs_urgent"
+        " ON fairlane_jobs (state, lane, tenant, priority DESC, sequence)",
+        "CREATE INDEX fairlane_jobs_oldest ON fairlane_jobs (state, lane, tenant, sequence)",
+        "CREATE INDEX fairlane_jobs_ordered"
+        " ON fairlane_jobs (tenant, ordering_key, state, sequence)",
+        "CREATE INDEX fairlane_jobs_due ON fairlane_jobs (state, due_at, sequence)",
+        "CREATE INDEX fairlane_jobs_leased ON fairlane_jobs (state, lease_expires_at, sequence)",
+        """
+        CREATE TABLE fairlane_history (
+            sequence {sequence},
+            job_id {code} NOT NULL,
+            tenant {name} NOT NULL,
+            at {instant} NOT NULL,
+            event {code} NOT NULL,
+            generation {number} NOT NULL,
+            attempt {number} NOT NULL,
+            actor {key} NOT NULL,
+            note {text} NULL,
+            started_at {instant} NULL
+        ) {table}
+        """,
+        "CREATE INDEX fairlane_history_job ON fairlane_history (job_id, sequence)",
+        """
+        CREATE TABLE fairlane_steps (
+            job_id {code} NOT NULL,
+            name {name} NOT NULL,
+            started_at {instant} NOT NULL,
+            finished_at {instant} NULL,
+            result {text} NULL,
+            PRIMARY KEY (job_id, name)
+        ) {keyed_table}
+        """,
+        """
+        CREATE TABLE fairlane_tenants (
+            tenant {name} NOT NULL,
+            lane {code} NOT NULL,
+            last_started_at {instant} DEFAULT 0 NOT NULL,
+            PRIMARY KEY (tenant, lane)
+        ) {keyed_table}
+        """,
+        "CREATE INDEX fairlane_tenants_turn ON fairlane_tenants (lane, last_started_at, tenant)",
+        """
+        CREATE TABLE fairlane_idempotency_keys (
+            tenant {name} NOT NULL,
+            kind {name} NOT NULL,
+            idempotency_key {key} NOT NULL,
+            fingerprint {code} NOT NULL,
+            job_id {code} NOT NULL,
+            created_at {instant} NOT NULL,
+            PRIMARY KEY (tenant, kind, idempotency_key)
+        ) {keyed_table}
+        """,
+    ),
+}
+
+SCHEMA_VERSION: Final = max(MIGRATIONS)
+"""The newest schema this release reads and writes."""
+
+
+def statements(version: int, types: TypeNames) -> list[str]:
+    """Return the statements that lead to ``version``, in one database's words."""
+    names = asdict(types)
+    return [statement.format_map(names).strip() for statement in MIGRATIONS[version]]
 
 
 def to_micros(instant: datetime) -> int:

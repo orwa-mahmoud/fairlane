@@ -6,7 +6,7 @@ readers are never blocked because the file uses write-ahead logging.
 
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from inspect import iscoroutinefunction
 from typing import Final, cast, override
@@ -16,11 +16,10 @@ from fairlane.domain.jobs.ports import Clock
 from fairlane.errors import (
     ConfigurationError,
     DuplicateRowError,
-    SchemaError,
     StoreBusyError,
     StoreError,
 )
-from fairlane.infrastructure.persistence.schema import SCHEMA_VERSION
+from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_store import Row, Session, SqlStore, expand
 from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 
@@ -28,101 +27,21 @@ from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 _WRITE: Final = "BEGIN IMMEDIATE"
 _READ: Final = "BEGIN"
 _DUPLICATE_ROW: Final = (sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
-_MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
-    1: (
-        """
-        CREATE TABLE fairlane_jobs (
-            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-            id TEXT NOT NULL UNIQUE,
-            tenant TEXT NOT NULL,
-            kind TEXT NOT NULL,
-            payload_version INTEGER NOT NULL,
-            payload TEXT NOT NULL,
-            lane TEXT NOT NULL,
-            priority INTEGER NOT NULL,
-            cpu_millicores INTEGER NOT NULL,
-            memory_mib INTEGER NOT NULL,
-            processes INTEGER NOT NULL,
-            max_attempts INTEGER NOT NULL,
-            ordering_key TEXT,
-            idempotency_key TEXT,
-            scheduled_for INTEGER,
-            state TEXT NOT NULL,
-            due_at INTEGER NOT NULL,
-            created_at INTEGER NOT NULL,
-            attempts INTEGER NOT NULL DEFAULT 0,
-            attempt_limit INTEGER NOT NULL,
-            generation INTEGER NOT NULL DEFAULT 0,
-            lease_owner TEXT,
-            lease_expires_at INTEGER,
-            cancel_requested INTEGER NOT NULL DEFAULT 0,
-            started_at INTEGER,
-            finished_at INTEGER,
-            active_key TEXT,
-            result TEXT,
-            error TEXT
-        )
-        """,
-        # One unfinished, started job per tenant and ordering key.
-        "CREATE UNIQUE INDEX fairlane_jobs_active ON fairlane_jobs (tenant, active_key)",
-        "CREATE INDEX fairlane_jobs_urgent"
-        " ON fairlane_jobs (state, lane, tenant, priority DESC, sequence)",
-        "CREATE INDEX fairlane_jobs_oldest ON fairlane_jobs (state, lane, tenant, sequence)",
-        "CREATE INDEX fairlane_jobs_ordered"
-        " ON fairlane_jobs (tenant, ordering_key, state, sequence)",
-        "CREATE INDEX fairlane_jobs_due ON fairlane_jobs (state, due_at, sequence)",
-        "CREATE INDEX fairlane_jobs_leased ON fairlane_jobs (state, lease_expires_at, sequence)",
-        """
-        CREATE TABLE fairlane_history (
-            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-            job_id TEXT NOT NULL,
-            tenant TEXT NOT NULL,
-            at INTEGER NOT NULL,
-            event TEXT NOT NULL,
-            generation INTEGER NOT NULL,
-            attempt INTEGER NOT NULL,
-            actor TEXT NOT NULL,
-            note TEXT,
-            started_at INTEGER
-        )
-        """,
-        "CREATE INDEX fairlane_history_job ON fairlane_history (job_id, sequence)",
-        """
-        CREATE TABLE fairlane_steps (
-            job_id TEXT NOT NULL,
-            name TEXT NOT NULL,
-            started_at INTEGER NOT NULL,
-            finished_at INTEGER,
-            result TEXT,
-            PRIMARY KEY (job_id, name)
-        ) WITHOUT ROWID
-        """,
-        """
-        CREATE TABLE fairlane_tenants (
-            tenant TEXT NOT NULL,
-            lane TEXT NOT NULL,
-            last_started_at INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (tenant, lane)
-        ) WITHOUT ROWID
-        """,
-        "CREATE INDEX fairlane_tenants_turn ON fairlane_tenants (lane, last_started_at, tenant)",
-        """
-        CREATE TABLE fairlane_idempotency_keys (
-            tenant TEXT NOT NULL,
-            kind TEXT NOT NULL,
-            idempotency_key TEXT NOT NULL,
-            fingerprint TEXT NOT NULL,
-            job_id TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            PRIMARY KEY (tenant, kind, idempotency_key)
-        ) WITHOUT ROWID
-        """,
-    ),
-}
 
 
 class SqliteStore(SqlStore):
     """Keeps jobs in one SQLite file."""
+
+    types = TypeNames(
+        sequence="INTEGER PRIMARY KEY AUTOINCREMENT",
+        code="TEXT",
+        name="TEXT",
+        key="TEXT",
+        text="TEXT",
+        number="INTEGER",
+        instant="INTEGER",
+        keyed_table="WITHOUT ROWID",
+    )
 
     def __init__(self, pool: SqlitePool, *, owns_pool: bool, clock: Clock | None = None) -> None:
         super().__init__(clock)
@@ -130,9 +49,28 @@ class SqliteStore(SqlStore):
         self._owns_pool = owns_pool
 
     @override
-    async def migrate(self) -> None:
-        async with self._pool.lend() as connection:
-            await self._pool.call(lambda: _upgrade(connection, self._pool.busy_timeout_seconds))
+    async def listen(self, wake: Callable[[], None]) -> None:
+        """Return at once: SQLite has no notifications, so other processes poll."""
+
+    @override
+    async def _announce(self, session: Session) -> None:
+        """Do nothing: SQLite has no notifications."""
+
+    @override
+    async def _prepare_database(self) -> None:
+        with _store_errors():
+            async with self._pool.lend() as connection:
+                wait = self._pool.busy_timeout_seconds
+                await self._pool.call(lambda: _use_write_ahead_log(connection, wait))
+
+    @override
+    @asynccontextmanager
+    async def _migrating(self) -> AsyncIterator[Session]:
+        async with self._write() as session:
+            await session.run(
+                "CREATE TABLE IF NOT EXISTS fairlane_schema (version INTEGER NOT NULL PRIMARY KEY)"
+            )
+            yield session
 
     @override
     async def close(self) -> None:
@@ -212,15 +150,14 @@ class SqliteStore(SqlStore):
         return inserted == 1
 
     @override
-    async def _existing_key(self, session: Session, tenant: str, kind: str, key: str) -> Row:
-        rows = await session.rows(
+    async def _existing_key(self, session: Session, tenant: str, kind: str, key: str) -> list[Row]:
+        return await session.rows(
             "SELECT fingerprint, job_id FROM fairlane_idempotency_keys"
             " WHERE tenant = ? AND kind = ? AND idempotency_key = ?",
             tenant,
             kind,
             key,
         )
-        return rows[0]
 
     @override
     async def _lock_ordering_key(self, session: Session, tenant: str, key: str) -> None:
@@ -282,12 +219,6 @@ def _store_errors() -> Iterator[None]:
         raise StoreError(f"SQLite refused the operation: {exc}") from exc
 
 
-def _upgrade(connection: sqlite3.Connection, wait_seconds: float) -> None:
-    with _store_errors():
-        _use_write_ahead_log(connection, wait_seconds)
-        _migrate(connection)
-
-
 def _use_write_ahead_log(connection: sqlite3.Connection, wait_seconds: float) -> None:
     """Switch the file to write-ahead logging, which it remembers.
 
@@ -303,24 +234,3 @@ def _use_write_ahead_log(connection: sqlite3.Connection, wait_seconds: float) ->
             time.sleep(0.01)
         else:
             return
-
-
-def _migrate(connection: sqlite3.Connection) -> None:
-    """Apply missing versions in one transaction, so an interrupted upgrade leaves no trace."""
-    connection.execute("BEGIN IMMEDIATE")
-    try:
-        connection.execute(
-            "CREATE TABLE IF NOT EXISTS fairlane_schema (version INTEGER NOT NULL PRIMARY KEY)"
-        )
-        row = connection.execute("SELECT MAX(version) FROM fairlane_schema").fetchone()
-        current = row[0] or 0
-        if current > SCHEMA_VERSION:
-            raise SchemaError(current, SCHEMA_VERSION)
-        for version in range(current + 1, SCHEMA_VERSION + 1):
-            for statement in _MIGRATIONS[version]:
-                connection.execute(statement)
-            connection.execute("INSERT INTO fairlane_schema (version) VALUES (?)", (version,))
-        connection.commit()
-    finally:
-        if connection.in_transaction:
-            connection.rollback()
