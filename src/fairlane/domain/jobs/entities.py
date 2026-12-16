@@ -104,11 +104,13 @@ class JobSubmission:
     due_at: datetime | None = None
     ordering_key: str | None = None
     idempotency_key: str | None = None
+    correlation_id: str | None = None
+    """Ties the job to the request or trace it came from. It has no effect on the job."""
 
     def __post_init__(self) -> None:
         validate_name("tenant", self.tenant)
         validate_name("kind", self.kind)
-        for name in ("ordering_key", "idempotency_key"):
+        for name in ("ordering_key", "idempotency_key", "correlation_id"):
             value = getattr(self, name)
             if value is not None:
                 validate_name(name, value, limit=MAX_KEY_LENGTH)

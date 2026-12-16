@@ -21,6 +21,7 @@ from fairlane.domain.scheduling.budget import ResourceLedger
 from fairlane.domain.scheduling.ports import SchedulingPolicy
 from fairlane.domain.scheduling.roles import WorkerRole
 from fairlane.domain.scheduling.weighted_picker import WeightedPicker
+from fairlane.domain.workers import WorkerReport
 from fairlane.errors import LeaseLostError, StoreError
 
 logger = logging.getLogger("fairlane.worker")
@@ -28,6 +29,7 @@ logger = logging.getLogger("fairlane.worker")
 
 OUTAGE_PAUSE_SECONDS = 0.5
 SCHEDULES_PER_ROUND = 50
+REPORT_SECONDS = 10.0
 
 
 class StopReason(Enum):
@@ -65,6 +67,7 @@ class WorkerRunner:
     ) -> None:
         self.name = name
         self._store = store
+        self._role = role
         self._registry = registry
         self._timing = timing
         self._signal = signal
@@ -72,7 +75,7 @@ class WorkerRunner:
         self._transport = transport
         self._ledger = ResourceLedger(role.budget.usable)
         self._capacity_freed = asyncio.Condition()
-        self._stopping = False
+        self.stopping = False
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._stop_reasons: dict[str, StopReason] = {}
         self._leases = LeaseKeeper(store, lease_seconds=timing.lease_seconds, on_lost=self._abandon)
@@ -96,20 +99,22 @@ class WorkerRunner:
 
     def stop(self) -> None:
         """Take on no more jobs and let ``run`` finish what is running."""
-        self._stopping = True
+        self.stopping = True
         self._signal.wake()
 
     async def run(self) -> None:
         """Work until stopped, then drain. Nothing is touched when the schema does not fit."""
         await self._store.check_schema()
+        await self._report()
         background = [
+            asyncio.create_task(self._keep_reporting()),
             asyncio.create_task(self._leases.run()),
             asyncio.create_task(self._store.listen(self._signal.wake)),
         ]
         if self._transport is not None:
             background.append(asyncio.create_task(self._transport.listen(self._signal.wake)))
         try:
-            while not self._stopping:
+            while not self.stopping:
                 await self._signal.wait(await self._round())
             await self._drain()
         finally:
@@ -118,6 +123,34 @@ class WorkerRunner:
             await asyncio.gather(*self._tasks.values(), *background, return_exceptions=True)
             for executor in self._executors.values():
                 await executor.close()
+            await self._sign_off()
+
+    async def _keep_reporting(self) -> None:
+        while True:
+            await asyncio.sleep(REPORT_SECONDS)
+            await self._report()
+
+    async def _report(self) -> None:
+        """Tell operators how this worker is doing. A failed report never stops work."""
+        report = WorkerReport(
+            name=self.name,
+            role=self._role.name,
+            lanes=tuple(self._role.guarantees),
+            running=len(self._tasks),
+            used=self._ledger.used,
+            usable=self._ledger.usable,
+            stopping=self.stopping,
+        )
+        try:
+            await self._store.report_worker(report, next_in_seconds=REPORT_SECONDS)
+        except StoreError:
+            logger.warning("Worker %s could not report its state.", self.name, exc_info=True)
+
+    async def _sign_off(self) -> None:
+        try:
+            await self._store.remove_worker(self.name)
+        except StoreError:
+            logger.warning("Worker %s stays listed as lost.", self.name, exc_info=True)
 
     async def _round(self) -> float:
         """Look at the queue once and return how long to wait before looking again."""

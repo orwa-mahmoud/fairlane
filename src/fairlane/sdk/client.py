@@ -1,6 +1,7 @@
 """Submits jobs and reads them back."""
 
 import asyncio
+import logging
 from collections.abc import Sequence
 from datetime import datetime
 from types import TracebackType
@@ -10,16 +11,20 @@ from fairlane.application.wakeup import WakeSignal, WakeTransport
 from fairlane.bootstrap.stores import open_store
 from fairlane.bootstrap.wakeups import open_redis
 from fairlane.configuration.settings import Settings
-from fairlane.domain.jobs.entities import HistoryEntry, Job, JobSubmission, Resolution
+from fairlane.domain.jobs.entities import HistoryEntry, Job, JobState, JobSubmission, Resolution
 from fairlane.domain.jobs.policies import SETTLED
-from fairlane.domain.jobs.ports import Clock, JobStore, OperatorAction, Submitted
+from fairlane.domain.jobs.ports import Clock, JobQuery, JobStore, OperatorAction, Submitted
 from fairlane.domain.jobs.registration import JobDefinition
 from fairlane.domain.jobs.retention import Cleanup, Retention
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
+from fairlane.domain.workers import StoredWorker
 from fairlane.errors import JobNotFoundError
 
 FIRST_PAUSE_SECONDS = 0.01
+
+audit_logger = logging.getLogger("fairlane.audit")
+"""Receives one record for every operator action, besides the job's own history."""
 
 
 class Client:
@@ -71,6 +76,7 @@ class Client:
         priority: int | None = None,
         ordering_key: str | None = None,
         idempotency_key: str | None = None,
+        correlation_id: str | None = None,
         connection: object | None = None,
     ) -> Submitted:
         """Store one job and return its identity.
@@ -87,6 +93,7 @@ class Client:
             priority=priority,
             ordering_key=ordering_key,
             idempotency_key=idempotency_key,
+            correlation_id=correlation_id,
         )
         submitted = await self.store.enqueue(submission, connection=connection)
         if connection is None:
@@ -108,6 +115,31 @@ class Client:
         """Read one job, or None when the tenant has no such job."""
         return await self.store.get(job_id, tenant=tenant)
 
+    async def jobs(
+        self,
+        *,
+        tenant: str,
+        states: Sequence[JobState] = (),
+        kind: str | None = None,
+        before: int | None = None,
+        limit: int = 50,
+    ) -> Sequence[Job]:
+        """List a tenant's jobs, newest first.
+
+        Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out
+        of attempts are in state ``failed``, and those that need a decision are ``uncertain``.
+        """
+        query = JobQuery(tenant=tenant, states=states, kind=kind, before=before, limit=limit)
+        return await self.store.jobs(query)
+
+    async def workers(self) -> Sequence[StoredWorker]:
+        """List every worker with its load, including ones that stopped reporting."""
+        return await self.store.workers()
+
+    async def check_schema(self) -> None:
+        """Raise ``SchemaError`` unless the tables match this release."""
+        await self.store.check_schema()
+
     async def history(self, job_id: str, *, tenant: str) -> Sequence[HistoryEntry]:
         """Read every ended attempt and operator action of a job, oldest first."""
         return await self.store.history(job_id, tenant=tenant)
@@ -122,7 +154,9 @@ class Client:
         handler has really stopped. A handler that finishes first keeps its result.
         """
         action = OperatorAction(actor=actor, reason=reason)
-        return await self.store.cancel(job_id, tenant=tenant, action=action)
+        job = await self.store.cancel(job_id, tenant=tenant, action=action)
+        _audit("cancel", job, action)
+        return job
 
     async def retry(self, job: Job, *, actor: str, reason: str | None = None) -> Job:
         """Give a failed job new attempts.
@@ -130,12 +164,11 @@ class Client:
         Pass the job as you read it. If it has changed since, ``StaleJobError`` is raised and
         nothing happens, so two operators cannot both retry one failure.
         """
+        action = OperatorAction(actor=actor, reason=reason)
         retried = await self.store.retry(
-            job.id,
-            tenant=job.submission.tenant,
-            generation=job.generation,
-            action=OperatorAction(actor=actor, reason=reason),
+            job.id, tenant=job.submission.tenant, generation=job.generation, action=action
         )
+        _audit("retry", retried, action)
         self.wake()
         return retried
 
@@ -143,13 +176,15 @@ class Client:
         self, job: Job, resolution: Resolution, *, actor: str, reason: str | None = None
     ) -> Job:
         """Say what really happened to an uncertain job, after checking with the other side."""
+        action = OperatorAction(actor=actor, reason=reason)
         resolved = await self.store.resolve(
             job.id,
             tenant=job.submission.tenant,
             generation=job.generation,
             resolution=resolution,
-            action=OperatorAction(actor=actor, reason=reason),
+            action=action,
         )
+        _audit(f"resolve as {resolution}", resolved, action)
         self.wake()
         return resolved
 
@@ -243,6 +278,7 @@ class Client:
         ordering_key: str | None,
         due_at: datetime | None = None,
         idempotency_key: str | None = None,
+        correlation_id: str | None = None,
     ) -> JobSubmission:
         options = job.options
         return JobSubmission(
@@ -257,6 +293,7 @@ class Client:
             due_at=due_at,
             ordering_key=ordering_key,
             idempotency_key=idempotency_key,
+            correlation_id=correlation_id,
         )
 
     async def close(self) -> None:
@@ -274,3 +311,14 @@ class Client:
         _traceback: TracebackType | None,
     ) -> None:
         await self.close()
+
+
+def _audit(what: str, job: Job, action: OperatorAction) -> None:
+    audit_logger.info(
+        "%s by %s: job %s of tenant %s, correlation %s",
+        what,
+        action.actor,
+        job.id,
+        job.submission.tenant,
+        job.submission.correlation_id,
+    )

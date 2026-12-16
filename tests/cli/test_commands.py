@@ -1,0 +1,227 @@
+"""Operating a queue with the installed command."""
+
+import asyncio
+import json
+import os
+import signal
+import sys
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+import pytest_asyncio
+
+from fairlane import Client
+from support.databases import Database
+from support.jobs import Message, export, reply
+from support.workers import DEADLINE_SECONDS
+
+TESTS = Path(__file__).parents[1]
+COMMAND = Path(sys.executable).with_name("fairlane")
+JOBS = "support.operated_jobs:jobs"
+TENANT = ("--tenant", "acme")
+ORLA = ("--actor", "orla", "--reason", "checked by phone")
+
+
+@dataclass
+class Result:
+    code: int
+    out: str
+    err: str
+
+    @property
+    def document(self) -> Any:
+        return json.loads(self.out)
+
+
+class Operator:
+    """Runs the installed ``fairlane`` command against one database."""
+
+    def __init__(self, url: str) -> None:
+        self._environment = {
+            **os.environ,
+            "FAIRLANE_DATABASE_URL": url,
+            "FAIRLANE_POLL_SECONDS": "0.05",
+        }
+
+    async def start(self, *arguments: str) -> asyncio.subprocess.Process:
+        return await asyncio.create_subprocess_exec(
+            COMMAND,
+            *arguments,
+            cwd=TESTS,
+            env=self._environment,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
+    async def run(self, *arguments: str) -> Result:
+        process = await self.start("--json", *arguments)
+        async with asyncio.timeout(DEADLINE_SECONDS):
+            out, err = await process.communicate()
+        assert process.returncode is not None
+        return Result(process.returncode, out.decode(), err.decode())
+
+    async def ok(self, *arguments: str) -> Any:
+        result = await self.run(*arguments)
+        assert result.code == 0, result.err
+        return result.document
+
+
+@pytest_asyncio.fixture
+async def operator(database: Database) -> Operator:
+    chosen = Operator(database.url)
+    await chosen.ok("migrate")
+    return chosen
+
+
+@pytest_asyncio.fixture
+async def worker(operator: Operator) -> AsyncIterator[asyncio.subprocess.Process]:
+    process = await operator.start("worker", JOBS, "--name", "worker-1")
+    assert process.stderr is not None
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        assert b"worker-1 is running" in await process.stderr.readline()
+    yield process
+    if process.returncode is None:
+        process.kill()
+    await process.communicate()
+
+
+async def test_failed_job_is_found_retried_and_traced(
+    operator: Operator, worker: asyncio.subprocess.Process, tmp_path: Path
+) -> None:
+    flag = tmp_path / "open"
+    payload = json.dumps({"flag": str(flag)})
+    job_id = (
+        await operator.ok(
+            "enqueue", JOBS, "deliver", payload, *TENANT, "--correlation-id", "request-7"
+        )
+    )["job_id"]
+    waited = await operator.run("wait", job_id, *TENANT, "--timeout", "10")
+    assert waited.code == 1
+    (failed,) = (await operator.ok("list", "--state", "failed", *TENANT))["jobs"]
+    assert (failed["id"], failed["error"]) == (
+        job_id,
+        "JobFailedError: the courier is closed",
+    )
+    flag.touch()
+    version = ("--generation", str(failed["generation"]))
+    await operator.ok("retry", job_id, *TENANT, *version, *ORLA)
+    assert (await operator.run("wait", job_id, *TENANT, "--timeout", "10")).code == 0
+
+    shown = await operator.ok("show", job_id, *TENANT)
+    assert (shown["state"], shown["correlation_id"]) == ("succeeded", "request-7")
+    assert [(entry["event"], entry["actor"]) for entry in shown["history"]] == [
+        ("failed", "worker-1"),
+        ("retried", "orla"),
+        ("succeeded", "worker-1"),
+    ]
+    assert "private-text" not in json.dumps(shown)
+    with_content = await operator.ok("show", job_id, "--content", *TENANT)
+    assert with_content["result"] == "delivered private-text"
+
+    stale = await operator.run("retry", job_id, *TENANT, *version, *ORLA)
+    assert (stale.code, json.loads(stale.err)["error"]["type"]) == (4, "StaleJobError")
+
+
+async def test_uncertain_job_is_resolved(
+    operator: Operator, worker: asyncio.subprocess.Process
+) -> None:
+    submitted = await operator.ok("enqueue", JOBS, "post", '{"flag": ""}', *TENANT)
+    job_id = submitted["job_id"]
+    assert (await operator.run("wait", job_id, *TENANT, "--timeout", "10")).code == 1
+    shown = await operator.ok("show", job_id, *TENANT)
+    assert shown["state"] == "uncertain"
+    resolved = await operator.ok(
+        "resolve", job_id, "succeeded", *TENANT, "--generation", str(shown["generation"]), *ORLA
+    )
+    assert resolved["state"] == "succeeded"
+
+
+async def test_worker_is_listed_and_stops_on_a_signal(
+    operator: Operator, worker: asyncio.subprocess.Process
+) -> None:
+    (listed,) = (await operator.ok("workers"))["workers"]
+    assert (listed["name"], listed["role"], listed["health"]) == ("worker-1", "shared", "running")
+    worker.send_signal(signal.SIGTERM)
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        out, _ = await worker.communicate()
+    assert (worker.returncode, out) == (0, b"Worker worker-1 stopped.\n")
+    assert (await operator.ok("workers"))["workers"] == []
+
+
+async def test_listing_pages_through_every_job_once(operator: Operator, client: Client) -> None:
+    for number in range(7):
+        await client.enqueue(reply if number % 2 else export, Message("a"), tenant="acme")
+    await client.enqueue(reply, Message("a"), tenant="globex")
+    seen: list[int] = []
+    before: tuple[str, ...] = ()
+    while True:
+        page = await operator.ok("list", "--limit", "3", *before, *TENANT)
+        seen += [job["sequence"] for job in page["jobs"]]
+        if page["next_before"] is None:
+            break
+        before = ("--before", str(page["next_before"]))
+    assert len(seen) == 7
+    assert seen == sorted(set(seen), reverse=True)
+    replies = await operator.ok("list", "--kind", "reply", *TENANT)
+    assert len(replies["jobs"]) == 3
+
+
+async def test_cleanup_counts_first_and_deletes_on_request(operator: Operator) -> None:
+    job = await operator.ok("enqueue", JOBS, "post", '{"flag": ""}', *TENANT)
+    await operator.ok("cancel", job["job_id"], *TENANT, *ORLA)
+    days = ("--failed-days", "0")
+    assert (await operator.ok("cleanup", *TENANT, *days))["failed"] == 1
+    assert (await operator.ok("cleanup", *TENANT, *days, "--delete"))["failed"] == 1
+    assert (await operator.ok("cleanup", *TENANT, *days))["failed"] == 0
+    assert (await operator.run("cleanup", *days)).code == 2
+
+
+async def test_schedules_are_managed_by_name(operator: Operator, client: Client) -> None:
+    await client.schedule(
+        reply, Message("a"), name="daily", tenant="acme", rule="0 9 * * *", zone="Asia/Dubai"
+    )
+    assert (await operator.ok("schedules", "pause", "daily", *TENANT))["paused"]
+    assert not (await operator.ok("schedules", "resume", "daily", *TENANT))["paused"]
+    await operator.ok("schedules", "delete", "daily", *TENANT)
+    assert (await operator.ok("schedules", "list", *TENANT))["schedules"] == []
+    assert (await operator.run("schedules", "delete", "daily", *TENANT)).code == 3
+    runs = await operator.ok("schedules", "preview", "0 9 * * *", "Asia/Dubai", "--count", "2")
+    assert len(runs["runs"]) == 2
+
+
+async def test_refusals_have_distinct_codes_and_no_private_data(
+    operator: Operator, tmp_path: Path
+) -> None:
+    job = await operator.ok("enqueue", JOBS, "post", '{"flag": ""}', *TENANT)
+    job_id = job["job_id"]
+    cases = {
+        ("show", job_id, "--tenant", "globex"): 3,
+        ("cancel", job_id, "--tenant", "globex", *ORLA): 3,
+        ("retry", job_id, *TENANT, "--generation", "0", *ORLA): 4,
+        ("wait", job_id, *TENANT, "--timeout", "0.05"): 6,
+        ("enqueue", JOBS, "post", '{"flag": 5, "note": "hidden"}', *TENANT): 2,
+        ("enqueue", JOBS, "unknown", "{}", *TENANT): 2,
+        ("enqueue", "support.missing:jobs", "post", "{}", *TENANT): 2,
+        ("--database", f"sqlite:///{tmp_path}/empty.sqlite3", "check"): 5,
+        ("--database", "oracle://user:hidden@host/db", "check"): 2,
+        ("list", *TENANT, "--limit", "100000"): 2,
+    }
+    for arguments, code in cases.items():
+        result = await operator.run(*arguments)
+        assert result.code == code, (arguments, result.err)
+        assert result.out == ""
+        assert json.loads(result.err)["error"]["message"]
+        assert "hidden" not in result.err
+        assert "Traceback" not in result.err
+
+
+async def test_malformed_setting_is_named(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAIRLANE_POOL_SIZE", "many")
+    result = await Operator(database.url).run("check")
+    assert result.code == 2
+    assert "FAIRLANE_POOL_SIZE" in result.err

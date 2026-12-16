@@ -1,7 +1,7 @@
 """Running a worker inside a test."""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from fairlane import Client, Job, JobRegistry, Resources, Worker
@@ -41,6 +41,15 @@ async def eventually(condition: Callable[[], bool]) -> None:
     async with asyncio.timeout(DEADLINE_SECONDS):
         while True:
             if condition():
+                return
+            await asyncio.sleep(0.005)
+
+
+async def until(condition: Callable[[], Awaitable[bool]]) -> None:
+    """Wait for something that has to be read from the database."""
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        while True:
+            if await condition():
                 return
             await asyncio.sleep(0.005)
 

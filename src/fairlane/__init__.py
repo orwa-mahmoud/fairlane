@@ -19,6 +19,7 @@ from fairlane.domain.jobs.retention import Cleanup, Retention
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence, preview
 from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.workers import StoredWorker, WorkerHealth
 from fairlane.sdk.client import Client
 from fairlane.sdk.worker import Worker
 
@@ -43,7 +44,9 @@ __all__ = [
     "Schedule",
     "Settings",
     "StoredSchedule",
+    "StoredWorker",
     "Submitted",
     "Worker",
+    "WorkerHealth",
     "preview",
 ]

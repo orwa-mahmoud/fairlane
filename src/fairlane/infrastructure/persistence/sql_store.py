@@ -31,6 +31,7 @@ from fairlane.domain.jobs.policies import (
     state_after_lost_lease,
 )
 from fairlane.domain.jobs.ports import (
+    JobQuery,
     OperatorAction,
     ReadyWork,
     Settlement,
@@ -65,6 +66,7 @@ from fairlane.infrastructure.persistence.sql_base import (
     instant,
     micros,
 )
+from fairlane.infrastructure.persistence.worker_queries import WorkerQueries
 
 _ITS_TURN: Final = (
     " AND (j.ordering_key IS NULL OR j.active_key IS NOT NULL OR ("
@@ -80,6 +82,7 @@ TENANTS_PER_ROUND: Final = 50
 """Tenants considered per lane and round, longest without a start first."""
 JOBS_PER_TENANT: Final = 8
 """Jobs considered per tenant and lane by priority. The oldest one is always added."""
+LARGEST_SEQUENCE: Final = 2**63 - 1
 DUE_PER_ROUND: Final = 500
 """Delayed jobs made ready per round."""
 MAX_PARAMETERS: Final = 2000
@@ -112,7 +115,7 @@ def claimable_job(*, table_hint: str = "", suffix: str = "") -> str:
     return "".join(parts)
 
 
-class SqlStore(ScheduleQueries, RetentionQueries):
+class SqlStore(ScheduleQueries, RetentionQueries, WorkerQueries):
     """Job storage over any database that provides sessions."""
 
     types: ClassVar[TypeNames]
@@ -406,6 +409,28 @@ class SqlStore(ScheduleQueries, RetentionQueries):
         arguments: Sequence[object],
         keywords: Mapping[str, object],
     ) -> ResultT: ...
+
+    async def jobs(self, query: JobQuery) -> Sequence[Job]:
+        """Read each wanted state through its index, then keep the newest of all of them."""
+        kind = "" if query.kind is None else " AND kind = ?"
+        one_state = "".join(
+            (
+                "SELECT * FROM (SELECT * FROM fairlane_jobs WHERE tenant = ? AND state = ?",
+                " AND sequence < ?",
+                kind,
+                " ORDER BY sequence DESC LIMIT ?) bounded",
+            )
+        )
+        states = query.states or tuple(JobState)
+        values: list[object] = []
+        for state in states:
+            values += [query.tenant, state.value, query.before or LARGEST_SEQUENCE]
+            values += [] if query.kind is None else [query.kind]
+            values.append(query.limit)
+        async with self._read() as session:
+            rows = await session.rows(" UNION ALL ".join([one_state] * len(states)), *values)
+        newest = sorted(rows, key=lambda row: row["sequence"], reverse=True)
+        return [_job(row) for row in newest[: query.limit]]
 
     @abstractmethod
     async def close(self) -> None: ...
@@ -715,8 +740,9 @@ class SqlStore(ScheduleQueries, RetentionQueries):
         await session.run(
             "INSERT INTO fairlane_jobs (id, tenant, kind, payload_version, payload, lane,"
             " priority, cpu_millicores, memory_mib, processes, max_attempts, ordering_key,"
-            " idempotency_key, scheduled_for, state, due_at, created_at, attempt_limit)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " idempotency_key, scheduled_for, state, due_at, created_at, attempt_limit,"
+            " correlation_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             job_id,
             job.tenant,
             job.kind,
@@ -735,6 +761,7 @@ class SqlStore(ScheduleQueries, RetentionQueries):
             due,
             now,
             job.max_attempts,
+            job.correlation_id,
         )
         await self._announce(session)
         return Submitted(job_id=job_id, replayed=False)
@@ -795,6 +822,7 @@ def _job(row: Row) -> Job:
         due_at=instant(row["scheduled_for"]),
         ordering_key=row["ordering_key"],
         idempotency_key=row["idempotency_key"],
+        correlation_id=row["correlation_id"],
     )
     lease = None
     if row["lease_owner"] is not None:

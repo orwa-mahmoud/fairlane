@@ -63,6 +63,11 @@ class Worker:
             executors=_executors(registry, chosen, settings.max_payload_bytes),
         )
 
+    @property
+    def stopping(self) -> bool:
+        """Whether ``stop`` was called."""
+        return self._runner.stopping
+
     async def run(self) -> None:
         """Run jobs until ``stop`` is called. Cancelling it returns unfinished jobs at once."""
         self._client.signals.add(self._signal)

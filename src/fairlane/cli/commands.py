@@ -1,0 +1,246 @@
+"""What each command does, through the same client an application uses."""
+
+import asyncio
+import signal
+import sys
+from argparse import Namespace
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from importlib import import_module
+from pathlib import Path
+
+from fairlane.cli import output
+from fairlane.domain.jobs.entities import Job, JobState, Lane, Resolution
+from fairlane.domain.jobs.registration import JobRegistry
+from fairlane.domain.jobs.retention import Retention
+from fairlane.domain.schedules.recurrence import Recurrence, preview
+from fairlane.domain.scheduling.budget import WorkerBudget
+from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.scheduling.roles import WorkerRole
+from fairlane.errors import ConfigurationError, JobNotFoundError, StaleJobError
+from fairlane.sdk.client import Client
+from fairlane.sdk.worker import Worker
+
+JOB_COLUMNS = ("id", "kind", "state", "lane", "attempts", "due_at", "error")
+SCHEDULE_COLUMNS = ("name", "kind", "rule", "zone", "paused", "next_run_at")
+
+
+@dataclass(frozen=True, slots=True)
+class Answer:
+    """A command's result as a document and as text."""
+
+    document: object
+    text: str
+    succeeded: bool = True
+
+
+type Command = Callable[[Client, Namespace], Awaitable[Answer]]
+
+
+async def migrate(client: Client, _: Namespace) -> Answer:
+    await client.migrate()
+    return Answer({"migrated": True}, "The tables are up to date.")
+
+
+async def check(client: Client, _: Namespace) -> Answer:
+    await client.check_schema()
+    return Answer({"schema": "current"}, "The tables match this release.")
+
+
+async def work(client: Client, arguments: Namespace) -> Answer:
+    """Run a worker until the process is told to stop."""
+    limit = Resources(
+        cpu_millicores=arguments.cpu_millicores,
+        memory_mib=arguments.memory_mib,
+        tasks=arguments.tasks,
+        processes=arguments.processes,
+    )
+    budget = WorkerBudget(limit=limit)
+    if arguments.role == "shared":
+        role = WorkerRole.shared(budget)
+    else:
+        role = WorkerRole.dedicated(Lane(arguments.role), budget)
+    worker = Worker(client, load_registry(arguments.jobs), role=role, name=arguments.name)
+    running = asyncio.create_task(worker.run())
+
+    def stop() -> None:
+        """Drain on the first signal and stop at once on the second."""
+        if worker.stopping:
+            running.cancel()
+        worker.stop()
+
+    loop = asyncio.get_running_loop()
+    for name in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(name, stop)
+    print(f"Worker {worker.name} is running.", file=sys.stderr, flush=True)
+    await asyncio.wait([running])
+    if not running.cancelled():
+        running.result()
+    return Answer({"worker": worker.name, "stopped": True}, f"Worker {worker.name} stopped.")
+
+
+async def enqueue(client: Client, arguments: Namespace) -> Answer:
+    registry = load_registry(arguments.jobs)
+    definition = registry.resolve(arguments.kind, arguments.payload_version)
+    submitted = await client.enqueue(
+        definition,
+        definition.payloads.decode(arguments.payload),
+        tenant=arguments.tenant,
+        due_at=arguments.due_at,
+        priority=arguments.priority,
+        ordering_key=arguments.ordering_key,
+        idempotency_key=arguments.idempotency_key,
+        correlation_id=arguments.correlation_id,
+    )
+    word = "Already submitted as" if submitted.replayed else "Submitted"
+    return Answer(asdict(submitted), f"{word} {submitted.job_id}.")
+
+
+async def show(client: Client, arguments: Namespace) -> Answer:
+    job = await _job(client, arguments)
+    history = await client.history(job.id, tenant=arguments.tenant)
+    document = output.job_document(job, content=arguments.content)
+    entries = [output.history_document(entry) for entry in history]
+    text = output.details(document)
+    if entries:
+        columns = ("at", "event", "attempt", "actor", "note")
+        text += "\n\n" + output.table(entries, columns)
+    return Answer({**document, "history": entries}, text)
+
+
+async def list_jobs(client: Client, arguments: Namespace) -> Answer:
+    jobs = await client.jobs(
+        tenant=arguments.tenant,
+        states=[JobState(state) for state in arguments.state],
+        kind=arguments.kind,
+        before=arguments.before,
+        limit=arguments.limit,
+    )
+    documents = [output.job_document(job) for job in jobs]
+    more = jobs[-1].sequence if len(jobs) == arguments.limit else None
+    text = output.table(documents, JOB_COLUMNS)
+    if more is not None:
+        text += f"\n\nMore: --before {more}"
+    return Answer({"jobs": documents, "next_before": more}, text)
+
+
+async def wait(client: Client, arguments: Namespace) -> Answer:
+    job = await client.wait(
+        arguments.job, tenant=arguments.tenant, timeout_seconds=arguments.timeout
+    )
+    return _settled(job, succeeded=job.state is JobState.SUCCEEDED)
+
+
+async def cancel(client: Client, arguments: Namespace) -> Answer:
+    job = await client.cancel(
+        arguments.job, tenant=arguments.tenant, actor=arguments.actor, reason=arguments.reason
+    )
+    return _settled(job)
+
+
+async def retry(client: Client, arguments: Namespace) -> Answer:
+    job = await _expected(client, arguments)
+    return _settled(await client.retry(job, actor=arguments.actor, reason=arguments.reason))
+
+
+async def resolve(client: Client, arguments: Namespace) -> Answer:
+    job = await _expected(client, arguments)
+    resolution = Resolution(arguments.outcome)
+    resolved = await client.resolve(job, resolution, actor=arguments.actor, reason=arguments.reason)
+    return _settled(resolved)
+
+
+async def list_schedules(client: Client, arguments: Namespace) -> Answer:
+    stored = await client.schedules(tenant=arguments.tenant)
+    documents = [output.schedule_document(schedule) for schedule in stored]
+    return Answer({"schedules": documents}, output.table(documents, SCHEDULE_COLUMNS))
+
+
+async def pause_schedule(client: Client, arguments: Namespace) -> Answer:
+    stored = await client.pause_schedule(arguments.name, tenant=arguments.tenant)
+    return Answer(output.schedule_document(stored), f"Paused {arguments.name}.")
+
+
+async def resume_schedule(client: Client, arguments: Namespace) -> Answer:
+    stored = await client.resume_schedule(arguments.name, tenant=arguments.tenant)
+    document = output.schedule_document(stored)
+    return Answer(document, f"Resumed {arguments.name}. Next run: {document['next_run_at']}.")
+
+
+async def delete_schedule(client: Client, arguments: Namespace) -> Answer:
+    await client.delete_schedule(arguments.name, tenant=arguments.tenant)
+    return Answer({"deleted": arguments.name}, f"Deleted {arguments.name}.")
+
+
+async def list_workers(client: Client, _: Namespace) -> Answer:
+    workers = await client.workers()
+    documents = [output.worker_document(worker) for worker in workers]
+    rows = [
+        {**document, "load": output.load_text(worker.report.used, worker.report.usable)}
+        for document, worker in zip(documents, workers, strict=True)
+    ]
+    columns = ("name", "role", "health", "running", "load", "seen_at")
+    return Answer({"workers": documents}, output.table(rows, columns))
+
+
+async def clean_up(client: Client, arguments: Namespace) -> Answer:
+    retention = Retention(
+        succeeded_days=arguments.succeeded_days,
+        failed_days=arguments.failed_days,
+        history_days=arguments.history_days,
+        key_days=arguments.key_days,
+    )
+    tenant = None if arguments.all_tenants else arguments.tenant
+    act = client.clean_up if arguments.delete else client.preview_cleanup
+    counts = asdict(await act(retention, tenant=tenant))
+    lead = "Deleted" if arguments.delete else "Would delete (repeat with --delete)"
+    text = f"{lead}: " + ", ".join(f"{count} {name}" for name, count in counts.items())
+    return Answer({**counts, "deleted": arguments.delete}, text)
+
+
+def preview_schedule(arguments: Namespace) -> Answer:
+    """Show coming runs. This needs no database."""
+    recurrence = Recurrence.parse(arguments.rule, arguments.zone)
+    runs = [run.isoformat() for run in preview(recurrence, datetime.now(UTC), arguments.count)]
+    return Answer({"runs": runs}, "\n".join(runs))
+
+
+def load_registry(path: str) -> JobRegistry:
+    """Import the registry an operator named as ``module:attribute``."""
+    module, _, attribute = path.partition(":")
+    if not module or not attribute:
+        raise ConfigurationError(f"{path!r} does not look like module:attribute.")
+    if (here := str(Path.cwd())) not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        found = getattr(import_module(module), attribute, None)
+    except ModuleNotFoundError as exc:
+        raise ConfigurationError(f"Cannot import {exc.name!r} from {here}.") from exc
+    if not isinstance(found, JobRegistry):
+        raise ConfigurationError(f"{path!r} is not a JobRegistry.")
+    return found
+
+
+async def _job(client: Client, arguments: Namespace) -> Job:
+    job = await client.get(arguments.job, tenant=arguments.tenant)
+    if job is None:
+        raise JobNotFoundError(arguments.job)
+    return job
+
+
+async def _expected(client: Client, arguments: Namespace) -> Job:
+    """Read a job and make sure it is the version the operator looked at."""
+    job = await _job(client, arguments)
+    if job.generation != arguments.generation:
+        raise StaleJobError(job.id)
+    return job
+
+
+def _settled(job: Job, *, succeeded: bool = True) -> Answer:
+    text = f"Job {job.id} is {job.state}."
+    if job.cancel_requested and job.state is JobState.RUNNING:
+        text = f"Job {job.id} is running and was asked to stop."
+    if job.outcome.error and job.state in (JobState.FAILED, JobState.UNCERTAIN):
+        text += f" {job.outcome.error}"
+    return Answer(output.job_document(job), text, succeeded)

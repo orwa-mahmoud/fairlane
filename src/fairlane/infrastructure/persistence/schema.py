@@ -56,6 +56,7 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
             max_attempts {number} NOT NULL,
             ordering_key {key} NULL,
             idempotency_key {key} NULL,
+            correlation_id {key} NULL,
             scheduled_for {instant} NULL,
             state {code} NOT NULL,
             due_at {instant} NOT NULL,
@@ -85,6 +86,7 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
         " ON fairlane_jobs (tenant, ordering_key, state, sequence)",
         "CREATE INDEX fairlane_jobs_due ON fairlane_jobs (state, due_at, sequence)",
         "CREATE INDEX fairlane_jobs_leased ON fairlane_jobs (state, lease_expires_at, sequence)",
+        "CREATE INDEX fairlane_jobs_listed ON fairlane_jobs (tenant, state, sequence)",
         "CREATE INDEX fairlane_jobs_finished ON fairlane_jobs (state, finished_at)",
         """
         CREATE TABLE fairlane_history (
@@ -145,6 +147,27 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
         ) {keyed_table}
         """,
         "CREATE INDEX fairlane_tenants_turn ON fairlane_tenants (lane, last_started_at, tenant)",
+        """
+        CREATE TABLE fairlane_workers (
+            name {key} NOT NULL,
+            role {name} NOT NULL,
+            lanes {key} NOT NULL,
+            started_at {instant} NOT NULL,
+            seen_at {instant} NOT NULL,
+            expected_at {instant} NOT NULL,
+            stopping {number} NOT NULL,
+            running {number} NOT NULL,
+            used_cpu_millicores {number} NOT NULL,
+            used_memory_mib {number} NOT NULL,
+            used_tasks {number} NOT NULL,
+            used_processes {number} NOT NULL,
+            usable_cpu_millicores {number} NOT NULL,
+            usable_memory_mib {number} NOT NULL,
+            usable_tasks {number} NOT NULL,
+            usable_processes {number} NOT NULL,
+            PRIMARY KEY (name)
+        ) {keyed_table}
+        """,
         """
         CREATE TABLE fairlane_idempotency_keys (
             tenant {name} NOT NULL,

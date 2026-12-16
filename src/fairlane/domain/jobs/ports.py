@@ -20,6 +20,10 @@ from fairlane.domain.jobs.retention import RetentionStore
 from fairlane.domain.schedules.ports import ScheduleStore
 from fairlane.domain.scheduling.ports import Candidate
 from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.workers import WorkerStore
+from fairlane.errors import InvalidJobError
+
+LARGEST_PAGE = 500
 
 type Clock = Callable[[], datetime]
 
@@ -87,7 +91,25 @@ class Step:
     result: str | None = field(default=None, repr=False)
 
 
-class JobStore(ScheduleStore, RetentionStore, Protocol):
+@dataclass(frozen=True, slots=True, kw_only=True)
+class JobQuery:
+    """One page of a tenant's jobs, newest first."""
+
+    tenant: str
+    states: Sequence[JobState] = ()
+    """The wanted states. None given means all of them."""
+    kind: str | None = None
+    before: int | None = None
+    """Only jobs with a smaller sequence number, to read the page after this one."""
+    limit: int = 50
+
+    def __post_init__(self) -> None:
+        validate_name("tenant", self.tenant)
+        if not 1 <= self.limit <= LARGEST_PAGE:
+            raise InvalidJobError(f"A page holds from 1 to {LARGEST_PAGE} jobs.")
+
+
+class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
     """Durable job storage. Each call is one short transaction unless a connection is given."""
 
     async def migrate(self) -> None:
@@ -109,6 +131,8 @@ class JobStore(ScheduleStore, RetentionStore, Protocol):
         ...
 
     async def get(self, job_id: str, *, tenant: str) -> Job | None: ...
+
+    async def jobs(self, query: JobQuery) -> Sequence[Job]: ...
 
     async def ready(self, work: WorkFilter) -> ReadyWork:
         """Read candidates from many tenants without scanning the whole backlog.
