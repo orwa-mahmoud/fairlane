@@ -202,7 +202,7 @@ def _mapping(item: _Shape) -> _Shape:
 
 
 def _enumeration(kind: type[Enum]) -> _Shape:
-    if any(type(member.value) not in (str, int) for member in kind):
+    if any(type(member.value) not in (str, int) for member in kind.__members__.values()):
         raise ConfigurationError(f"{kind.__name__} needs text or whole number values.")
 
     def encode(value: Any, path: str) -> JsonValue:
