@@ -5,7 +5,7 @@ import os
 import random
 import sys
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -28,6 +28,7 @@ from fairlane import (
 from fairlane.domain.scheduling.budget import WorkerBudget
 from fairlane.domain.scheduling.roles import WorkerRole
 from fairlane.errors import JobFailedError
+from support.databases import Database
 from support.fault_jobs import Work, read_trace, repeatable
 
 TESTS: Final = Path(__file__).parents[1] / "tests"
@@ -56,16 +57,17 @@ class Site:
     options: Options
     seed: int
     warmup: int
+    database: Database
     scratch: str
     """A folder for files that a workload needs."""
     redis_url: str | None = None
     started: dict[str, float] = field(default_factory=dict)
     """When each job's handler began, by job id."""
 
-    def client(self, **changes: Any) -> Client:
+    def client(self, *, pool_size: int | None = None, **changes: Any) -> Client:
         options = self.options
         settings = Settings(
-            pool_size=options.pool_size,
+            pool_size=pool_size or options.pool_size,
             poll_seconds=options.poll_seconds,
             lease_seconds=options.lease_seconds,
         )
@@ -381,17 +383,3 @@ def _has_begun(trace: Path, job_id: str) -> bool:
 
 def _begins(trace: Path, job_id: str) -> list[float]:
     return [line.at for line in read_trace(trace) if (line.job_id, line.what) == (job_id, "begin")]
-
-
-type Workload = Callable[[Site, Trial], Awaitable[None]]
-
-WORKLOADS: Final[dict[str, Workload]] = {
-    "idle-start": idle_start,
-    "waits": waits,
-    "second-tenant": second_tenant,
-    "ordering": ordering,
-    "delayed": delayed,
-    "renewals": renewals,
-    "replacement": replacement,
-    "failure": failure,
-}

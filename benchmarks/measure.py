@@ -31,6 +31,14 @@ class Trial:
     completed_jobs: int = 0
     elapsed_seconds: float = 0.0
     cost: dict[str, float] = field(default_factory=dict)
+    bounds: dict[str, float] = field(default_factory=dict)
+    """Limits in seconds that were set before the run."""
+    missed_bounds: list[str] = field(default_factory=list)
+    """Limits the run did not keep. The result stays valid and says so."""
+    figures: dict[str, float | bool] = field(default_factory=dict)
+    """Single observations that are not samples."""
+    sample_counts: dict[str, int] = field(default_factory=dict)
+    """Expected samples by name, where they differ from ``expected_samples``."""
     problems: list[str] = field(default_factory=list)
     """Why this trial must not be summarised."""
 
@@ -42,10 +50,11 @@ class Trial:
         if not self.samples:
             self.problems.append("nothing was measured")
         for name, values in self.samples.items():
-            if len(values) != self.expected_samples:
-                self.problems.append(
-                    f"{name}: {len(values)} of {self.expected_samples} samples were taken"
-                )
+            expected = self.sample_counts.get(name, self.expected_samples)
+            if len(values) != expected:
+                self.problems.append(f"{name}: {len(values)} of {expected} samples were taken")
+        for name in self.sample_counts.keys() - self.samples.keys():
+            self.problems.append(f"{name}: no sample was taken")
 
 
 @contextmanager

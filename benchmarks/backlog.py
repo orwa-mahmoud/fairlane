@@ -1,0 +1,92 @@
+"""What one scheduling round costs as the queue and its history grow."""
+
+import time
+from collections.abc import Callable
+from typing import Final
+
+from benchmarks.measure import Trial, measured
+from benchmarks.workloads import Site
+from fairlane import Client, JobState, Lane, Resources
+from fairlane.domain.jobs.entities import JobSubmission
+from fairlane.domain.jobs.ports import Settlement, WorkFilter
+from support.databases import Database
+
+ROUNDS: Final = 20
+ROOM: Final = Resources(cpu_millicores=4000, memory_mib=4096, tasks=1, processes=1)
+WORK: Final = WorkFilter(lanes=dict.fromkeys(Lane, ROOM), kinds=[("wait", 1)])
+
+type Shape = Callable[[int], JobSubmission]
+
+
+def _job(tenant: str, *, kind: str = "wait", key: str | None = None) -> JobSubmission:
+    return JobSubmission(tenant=tenant, kind=kind, payload="{}", ordering_key=key)
+
+
+SHAPES: Final[dict[str, Shape]] = {
+    "one tenant": lambda _: _job("a"),
+    "1,000 tenants": lambda number: _job(f"tenant-{number % 1000}"),
+    "conversations of 100": lambda number: _job("a", key=f"chat-{number // 100}"),
+    "one long conversation": lambda _: _job("a", key="chat"),
+}
+
+
+async def backlog(site: Site, trial: Trial) -> None:
+    """Time rounds, claims and settlements on queues of ``queue_depth`` jobs in four shapes."""
+    trial.expected_samples = ROUNDS
+    database: Database = site.database
+    async with site.client() as client:
+        await client.migrate()
+        for name, shape in SHAPES.items():
+            await _fill(client, database, shape, site.options.queue_depth)
+            with measured(trial, [client]):
+                for _ in range(ROUNDS):
+                    await _round(client, trial, name)
+            await _empty(database)
+
+
+async def history(site: Site, trial: Trial) -> None:
+    """Time rounds on a short queue beside ``queue_depth`` finished jobs that are still kept."""
+    trial.expected_samples = ROUNDS
+    async with site.client() as client:
+        await client.migrate()
+        await _fill(client, site.database, SHAPES["one tenant"], site.options.queue_depth)
+        transaction = await site.database.begin()
+        await transaction.run("UPDATE fairlane_jobs SET state = 'succeeded', finished_at = 0")
+        await transaction.commit()
+        await transaction.close()
+        await _fill(client, site.database, SHAPES["one tenant"], 2 * ROUNDS)
+        with measured(trial, [client]):
+            for _ in range(ROUNDS):
+                await _round(client, trial, "beside history")
+
+
+async def _round(client: Client, trial: Trial, name: str) -> None:
+    """Do what a worker does for one job, and time each part."""
+    started = time.monotonic()
+    view = await client.store.ready(WORK)
+    trial.add(f"{name}: round", time.monotonic() - started)
+    started = time.monotonic()
+    job = await client.store.claim(view.candidates[0].job_id, owner="w", lease_seconds=60)
+    trial.add(f"{name}: claim", time.monotonic() - started)
+    if job is None:
+        trial.problems.append("a candidate could not be claimed")
+        return
+    started = time.monotonic()
+    await client.store.settle(job, Settlement(state=JobState.SUCCEEDED))
+    trial.add(f"{name}: settle", time.monotonic() - started)
+    trial.completed_jobs += 1
+
+
+async def _fill(client: Client, database: Database, shape: Shape, jobs: int) -> None:
+    transaction = await database.begin()
+    for number in range(jobs):
+        await client.store.enqueue(shape(number), connection=transaction.connection)
+    await transaction.commit()
+    await transaction.close()
+
+
+async def _empty(database: Database) -> None:
+    transaction = await database.begin()
+    await transaction.run("DELETE FROM fairlane_jobs")
+    await transaction.commit()
+    await transaction.close()

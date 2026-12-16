@@ -41,11 +41,21 @@ class Resources:
         return value
 
     def __add__(self, other: "Resources") -> "Resources":
-        return _combine(self, other, sign=1)
+        return Resources(
+            cpu_millicores=self.cpu_millicores + other.cpu_millicores,
+            memory_mib=self.memory_mib + other.memory_mib,
+            tasks=self.tasks + other.tasks,
+            processes=self.processes + other.processes,
+        )
 
     def __sub__(self, other: "Resources") -> "Resources":
         """Subtract, stopping at zero in each dimension."""
-        return _combine(self, other, sign=-1)
+        return Resources(
+            cpu_millicores=max(0, self.cpu_millicores - other.cpu_millicores),
+            memory_mib=max(0, self.memory_mib - other.memory_mib),
+            tasks=max(0, self.tasks - other.tasks),
+            processes=max(0, self.processes - other.processes),
+        )
 
     def shortage(self, available: "Resources") -> tuple[Dimension, ...]:
         """Name every dimension in which ``available`` cannot cover this amount."""
@@ -53,9 +63,3 @@ class Resources:
 
     def fits(self, available: "Resources") -> bool:
         return not self.shortage(available)
-
-
-def _combine(left: Resources, right: Resources, *, sign: int) -> Resources:
-    return Resources(
-        **{d.value: max(0, left.amount(d) + sign * right.amount(d)) for d in Dimension}
-    )

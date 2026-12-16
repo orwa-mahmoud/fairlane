@@ -15,19 +15,40 @@ import logging
 import os
 import sys
 import tempfile
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, fields
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from benchmarks import backlog, mixed, workloads
 from benchmarks.measure import Trial, environment
 from benchmarks.report import InvalidComparisonError, as_text, compare, read
-from benchmarks.workloads import WORKLOADS, Options, Site
+from benchmarks.workloads import Options, Site
 from support.engines import ENGINES, missing_target, open_database
 
 REDIS_VARIABLE = "FAIRLANE_TEST_REDIS_URL"
 MISSING_TARGET = 2
+
+type Workload = Callable[[Site, Trial], Awaitable[None]]
+
+WORKLOADS: dict[str, Workload] = {
+    "idle-start": workloads.idle_start,
+    "waits": workloads.waits,
+    "second-tenant": workloads.second_tenant,
+    "ordering": workloads.ordering,
+    "delayed": workloads.delayed,
+    "renewals": workloads.renewals,
+    "replacement": workloads.replacement,
+    "failure": workloads.failure,
+    "backlog": backlog.backlog,
+    "history": backlog.history,
+    "mixed-shared": mixed.mixed_shared,
+    "mixed-dedicated": mixed.mixed_dedicated,
+}
 INCOMPLETE = 1
+DEEP = ("backlog", "history", "mixed-shared", "mixed-dedicated")
+"""Workloads whose main option is the queue depth."""
 
 logger = logging.getLogger("benchmarks")
 
@@ -71,7 +92,8 @@ def _run(arguments: argparse.Namespace) -> int:
         result["trials"].append(asdict(trial))
     arguments.output.mkdir(parents=True, exist_ok=True)
     mode = "-redis" if arguments.redis else ""
-    name = f"{arguments.workload}-{arguments.engine}{mode}-{options.concurrency}.json"
+    varied = options.queue_depth if arguments.workload in DEEP else options.concurrency
+    name = f"{arguments.workload}-{arguments.engine}{mode}-{varied}.json"
     (arguments.output / name).write_text(json.dumps(result, indent=1))
     print(as_text(result))
     return INCOMPLETE if any(trial["problems"] for trial in result["trials"]) else 0
@@ -90,6 +112,7 @@ async def _trial(
                 options=options,
                 seed=arguments.seed,
                 warmup=arguments.warmup,
+                database=database,
                 scratch=folder,
                 redis_url=redis_url,
             )
