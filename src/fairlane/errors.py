@@ -38,6 +38,16 @@ class InvalidResourcesError(InvalidJobError):
     """A resource amount is negative, fractional or impossible."""
 
 
+class CapacityExceededError(FairlaneError):
+    """A reservation would exceed a worker's budget or repeat an existing one."""
+
+    def __init__(self, job_id: str, short_of: tuple[str, ...]) -> None:
+        reason = f"not enough {', '.join(short_of)}" if short_of else "it already holds capacity"
+        super().__init__(f"Cannot reserve capacity for job {job_id}: {reason}.")
+        self.job_id = job_id
+        self.short_of = short_of
+
+
 class InvalidPayloadError(InvalidJobError):
     """A payload or result does not match its registered type."""
 
