@@ -1,0 +1,74 @@
+# Databases and Redis
+
+Jobs, leases, schedules and history live in tables whose names start with `fairlane_`. Create them
+with `fairlane migrate`.
+
+Version 0.1.0 is verified on SQLite. The other adapters and the Redis wake-ups are implemented and
+have not yet been verified against real servers.
+
+| | SQLite | PostgreSQL | MySQL | SQL Server |
+| --- | --- | --- | --- | --- |
+| Driver | standard library | asyncpg | asyncmy | mssql-python |
+| Join your transaction with | `sqlite3.Connection` | asyncpg connection | asyncmy connection | `mssql_python.Connection` |
+| Lend your pool as | `fairlane.sqlite.SqlitePool` | asyncpg pool | asyncmy pool | `fairlane.sqlserver.SqlServerPool` |
+| Registered operations are | plain functions | async functions | async functions | plain functions |
+| Writers at the same time | one | many | many | many |
+| Interrupted upgrade | undone | undone | continued by the next `migrate` | undone |
+
+## Connections
+
+A client opens at most `FAIRLANE_POOL_SIZE` connections. One of them is kept for renewing leases.
+Workers use their client's pool, so more running jobs do not add connections. A PostgreSQL worker
+opens one more, to listen.
+
+For each process: `pool size + 1 for every PostgreSQL worker`. Add up all processes and compare the
+sum with what the database allows.
+
+```python
+client = Client.connect(url, pool=my_pool)
+```
+
+A pool you pass in stays yours and stays open. It needs at least two connections.
+
+## Your own transactions
+
+- **SQLite**: with Python's default mode a transaction starts by itself. With `isolation_level=None`
+  run `BEGIN` first. Fairlane uses the connection on your thread.
+- **PostgreSQL**: be inside `async with connection.transaction()`.
+- **MySQL**: call `await connection.begin()`.
+- **SQL Server**: keep `autocommit` off.
+
+Keep them short. A submission with an ordering key holds a lock until you commit, and other
+submissions with that key wait for it. If the database ends your transaction because of a deadlock,
+you get `StoreConflictError` and repeat your own work. Fairlane never repeats it for you.
+
+## SQLite
+
+One file, on a local disk, for processes on one host. It uses write-ahead logging, so there are two
+more files beside it. Do not put it on a network drive.
+
+## SQL Server
+
+The extra brings Microsoft's ODBC driver. It needs
+[OpenSSL on macOS and libltdl and Kerberos libraries on Linux](https://learn.microsoft.com/en-us/sql/connect/python/mssql-python/installation?view=sql-server-ver17).
+The URL accepts `encrypt`, `trust_server_certificate` and `authentication`.
+
+## Redis
+
+```python
+client = Client.connect(url, redis_url="redis://localhost")
+```
+
+Workers in other processes then start new jobs without waiting for a poll. The command line reads
+`FAIRLANE_REDIS_URL`. A message holds no job data, and losing or repeating one does no harm. When
+Redis is down, workers [go on polling](operations.md#troubleshooting).
+
+Processes that share a queue need the same `redis_namespace`.
+
+## Secrets and trust
+
+- Keep database URLs in the environment. Error messages never repeat them.
+- Payloads and results are stored as readable JSON. Store secrets elsewhere and pass a reference.
+- Payloads are decoded into the registered dataclass and never run code. Their content is still
+  input from outside: check it in the handler.
+- Names are compared exactly, including case and accents, on every database.

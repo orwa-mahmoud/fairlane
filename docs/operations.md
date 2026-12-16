@@ -1,0 +1,117 @@
+# Operating a queue
+
+Every command reads `FAIRLANE_DATABASE_URL` or `--database`. Put `--json` before the command for
+output that other programs can read. Each command is also a method of `Client`.
+
+## Find out why a job is not running
+
+```sh
+fairlane explain JOB_ID --tenant acme
+```
+
+| Reason | What to do |
+| --- | --- |
+| `delayed` | Nothing. `starts_after` says when it is due |
+| `ordering` | Look at the job in `blocked_by` |
+| `queued` | Nothing. Other work goes first |
+| `busy`, `protected` | Wait, or add workers. `short_of` names the scarce resource |
+| `tenant_limit` | Wait, or raise the tenant's limit |
+| `unschedulable` | Start a larger worker, or cancel the job |
+| `no_handler` | Deploy a worker with this kind and payload version |
+| `unserved_lane`, `no_worker` | Start a worker for the lane |
+
+`fairlane workers` lists workers with their load. `lost` means that a worker stopped reporting.
+
+## Repair failed work
+
+```sh
+fairlane list --state failed --tenant acme
+fairlane show JOB_ID --tenant acme
+fairlane retry JOB_ID --tenant acme --generation 3 --actor orla --reason "server repaired"
+```
+
+`show` prints the history and the `generation`. Passing it back makes sure that you act on what you
+saw: if someone was faster, the command is refused. The history records who retried the job and why.
+A complete program: [recovery.py](../examples/recovery.py).
+
+Payloads and results are private and appear only with `--content`.
+
+## Resolve uncertain work
+
+An `uncertain` job was interrupted during a step that must not repeat. Fairlane does not know
+whether the effect happened.
+
+1. Make sure the worker that ran it is gone. A paused process could still act.
+2. Check the other system.
+3. Say what you found: `fairlane resolve JOB_ID OUTCOME --tenant acme --generation 2 --actor orla`
+
+| Outcome | Use it when |
+| --- | --- |
+| `continue` | The effect happened. The job goes on and skips the step |
+| `repeat` | It did not happen. The job runs again, with the step |
+| `succeeded` | Everything the job had to do is done |
+| `failed` | It will not be done |
+
+## Cancel
+
+`fairlane cancel JOB_ID --tenant acme --actor orla` cancels a waiting job at once. A running one is
+asked to stop and becomes `cancelled` when its handler has ended. If it finishes first, its result
+stays.
+
+## Clean up
+
+Nothing is deleted until you ask for it. Without `--delete` the command only counts.
+
+```sh
+fairlane cleanup --all-tenants
+fairlane cleanup --all-tenants --delete
+```
+
+| Rows | Kept for |
+| --- | --- |
+| Succeeded jobs and results | 7 days |
+| Failed and cancelled jobs | 30 days |
+| History | 30 days |
+| Idempotency keys | 30 days |
+
+Waiting, running and uncertain jobs are never deleted. After a key is deleted, the same request
+creates a new job, so keep keys longer than any caller may retry.
+
+## Upgrade
+
+1. Stop the workers.
+2. Run `fairlane migrate` with a database user that may change tables. It is safe to run twice.
+3. Start the new workers.
+
+`fairlane check` tells whether tables and release match. Workers only need to read and write rows.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Done |
+| 1 | `wait`: the job did not succeed |
+| 2 | Wrong input or configuration |
+| 3 | No such job or schedule for this tenant |
+| 4 | Refused, because the job changed or is in another state |
+| 5 | The database is unavailable or its tables do not match |
+| 6 | `wait`: the time ran out |
+
+## Troubleshooting
+
+**Redis is unreachable.** Submissions go on and workers poll, so jobs start up to one poll interval
+later. The log says once that wake-ups are unavailable, and `fairlane_wakeups_degraded` is 1.
+Nothing has to be repaired: workers reconnect and then look for work they missed.
+
+**A job stays `running` after its worker died.** It is taken over when the lease ends, at most
+`FAIRLANE_LEASE_SECONDS` after the last renewal. If no worker is running, nothing takes it over.
+
+**"This worker no longer holds the lease."** The worker was cut off from the database or paused for
+longer than a lease. Its result was discarded and another attempt runs. If it happens often, look
+for code that blocks the event loop.
+
+**"SQLite stayed locked by another writer."** Another process holds a write transaction open. Keep
+your own transactions short. Trying again is safe.
+
+**A child process "ended unexpectedly".** It crashed or the system stopped it for using too much
+memory. Raise the job's `memory_mib` and the container's limit.

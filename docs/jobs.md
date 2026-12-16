@@ -1,0 +1,151 @@
+# Writing jobs
+
+## Register a job
+
+A job has a kind, a dataclass payload and a handler. Payloads and results may hold text, numbers,
+booleans, dates, UUIDs, decimals, enums, lists, dictionaries and other dataclasses.
+
+```python
+@jobs.job("send-invoice", Invoice, max_attempts=5, timeout_seconds=30)
+async def send_invoice(context: JobContext, invoice: Invoice) -> str: ...
+```
+
+When a payload changes shape, register the new one with `version=2` beside the old one. Queued jobs
+of version 1 keep running, and a worker never takes a version it has no handler for.
+
+## Submit a job
+
+```python
+await client.enqueue(
+    send_invoice,
+    Invoice(number=7),
+    tenant="acme",
+    idempotency_key="invoice-7",
+    ordering_key="customer-42",
+    due_at=tomorrow,
+)
+```
+
+- **`tenant`** is required. Reads and changes of a job need its tenant. Tenants separate data by
+  name only: code that can reach the database can reach every tenant.
+- **`idempotency_key`** makes the request repeatable. The same tenant, kind and key return the
+  original job. A different payload raises `IdempotencyConflictError`, which names that job. Use a
+  new key for new work.
+- **`ordering_key`** runs the tenant's jobs with that key one at a time, in order. A retry keeps its
+  place. A failed or cancelled job lets the next one go, and an uncertain one blocks until it is
+  resolved. A job for later joins the order when it becomes due.
+- **`due_at`** needs a time zone.
+- **`correlation_id`** appears in events and audit records.
+
+## Submit inside your own transaction
+
+Pass your connection. Fairlane writes through it and never commits it.
+
+```python
+async with connection.transaction():
+    await connection.execute("INSERT INTO orders ...")
+    await client.enqueue(confirm, Order(1), tenant="acme", connection=connection)
+client.wake()
+```
+
+`client.wake()` after the commit starts the job at once. Without it, the next poll finds the job.
+PostgreSQL needs no call. A complete program:
+[transaction.py](../examples/transaction.py).
+
+## Use the database in a handler
+
+A handler never holds a connection, so waiting for another service cannot exhaust the pool.
+Register each piece of database work, and it runs in a short transaction of its own:
+
+```python
+@jobs.reads("load-order")
+async def load_order(connection, number: int) -> dict[str, str]: ...
+
+
+order = await context.read(load_order, 7)
+```
+
+Operations return plain data. With SQLite and SQL Server they are plain functions, and with
+PostgreSQL and MySQL they are async functions.
+
+## Retries
+
+An exception leads to another attempt after a growing, capped delay. Change that with
+`retry=RetryPolicy(...)`. To decide in the handler:
+
+```python
+raise JobFailedError("no such customer", retry=False)
+raise JobFailedError("rate limited", retry_after_seconds=60)
+```
+
+The text of a `JobFailedError` is stored for operators. Other exceptions are stored by type only,
+because their text may be private. The worker's log has the full error.
+
+## Work that must not happen twice
+
+**A handler can run more than once.** A worker may die after acting and before recording it. There
+are two ways to deal with that.
+
+If the other side accepts an idempotency key, send one that stays the same in every attempt:
+
+```python
+await payments.charge(amount, idempotency_key=context.operation_key("charge"))
+```
+
+If it does not, make the action a step that must not repeat:
+
+```python
+await context.step("send", lambda: mail.send(message), repeatable=False)
+```
+
+The step is recorded before it acts. If anything interrupts it, the job becomes `uncertain` and is
+not run again until [someone resolves it](operations.md#resolve-uncertain-work). When you know that
+nothing happened, for example because the connection was refused, raise `EffectNotAppliedError` and
+the job is retried as usual.
+
+A step without `repeatable=False` is a checkpoint: later attempts reuse its result.
+
+Fairlane cannot detect or undo effects in other systems. It can only refuse to repeat one blindly.
+
+## CPU work
+
+Async handlers share one event loop, so a long computation in one holds up all of them. Give it the
+compute profile and it runs in a child process:
+
+```python
+@jobs.job("render", Report, profile=Profile.COMPUTE, lane=Lane.HEAVY)
+def render(context: ComputeContext, report: Report) -> int: ...
+```
+
+Define compute jobs at the top level of a module that can be imported. The child gets the job's
+identity and payload, and asks its worker to run registered operations.
+
+State what a job needs with
+`demand=Resources(cpu_millicores=1000, memory_mib=512, tasks=1, processes=1)`. These amounts are
+used for planning. The container or operating system has to enforce them.
+
+In an async handler, `async with context.waiting():` lends the job's CPU to others during a long
+wait. Its memory stays reserved.
+
+## Recurring jobs
+
+```python
+await client.schedule(
+    report,
+    Report("daily"),
+    name="daily",
+    tenant="acme",
+    rule="30 8 * * MON-FRI",
+    zone="Europe/London",
+)
+```
+
+The rule has five fields: minute, hour, day of month, month and day of week. Call `schedule` on
+every start of your application if you like: an unchanged rule keeps its next run.
+
+- **When clocks change**, a fixed time still runs once: at the change if the clocks skip it, and the
+  first time if it comes twice. A rule with `*` as its hour follows elapsed time.
+- **After downtime** a schedule runs once for everything it missed. `missed=Missed.SKIP` runs
+  nothing, and `Missed.ALL` runs each, up to the 100 most recent.
+
+`fairlane schedules preview "30 8 * * MON-FRI" Europe/London` shows coming runs.

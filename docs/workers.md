@@ -1,0 +1,95 @@
+# Running workers
+
+Run `fairlane worker app:jobs`, or start one in your own process:
+
+```python
+worker = Worker(client, jobs, role=WorkerRole.shared(budget))
+await worker.run()
+```
+
+A worker checks the tables first and stops with an error when they do not match its release.
+
+## Lanes
+
+A job belongs to a lane: `INTERACTIVE` for work someone is waiting for, `STANDARD`, or `HEAVY`.
+Priority orders one tenant's jobs inside a lane. It never moves a job to another lane or ahead of
+another tenant.
+
+## Budgets
+
+Tell a worker what its container may use:
+
+```python
+budget = WorkerBudget(limit=Resources(cpu_millicores=4000, memory_mib=4096, tasks=60, processes=2))
+```
+
+Fairlane subtracts 100 millicores and 128 MiB for the worker itself and keeps 10% free. A job
+starts only when its CPU, memory, task slot and process slot are all free. On the command line use
+`--cpu-millicores`, `--memory-mib`, `--tasks` and `--processes`.
+
+Measured on SQLite, a worker process used about 40 MiB before any job's own memory, and an export
+that filled 150 MiB used 182 MiB in its child process.
+
+## Roles
+
+- **A shared worker** serves every lane. Each lane is guaranteed a quarter of the CPU, the memory
+  and the slots, and the rest goes to whoever needs it. A guarantee that is not in use stays free,
+  because running jobs are never interrupted.
+- **A dedicated worker** gives everything to one lane: `WorkerRole.dedicated(Lane.HEAVY, budget)` or
+  `--role heavy`.
+
+On SQLite run one shared worker process. Processes take turns on the single write lock and cannot
+wake each other, so dedicated workers made replies slower in the
+[measurements](performance.md#mixed-load).
+
+`Deployment(host=..., workers=[(role, 2)])` checks that planned workers fit their host, and
+`require_room_for(jobs.demands)` that every job has a role that could run it.
+
+## Fairness
+
+Inside a lane the tenant with the fewest running jobs goes first, and level tenants take turns.
+`SchedulingPolicy` can set weights and limits per tenant. Waiting raises a job's priority step by
+step. After 30 seconds the job whose turn it is may collect capacity as other jobs end, so small
+jobs cannot pass a large one for ever.
+
+This holds as long as running jobs end. Give jobs a `timeout_seconds`.
+
+## Leases
+
+A running job is leased to its worker for 30 seconds and renewed every 10. If the worker dies,
+another takes the job over when the lease ends. A worker that cannot renew stops the job, because
+another may have started it. Nothing it does afterwards can change the job in Fairlane, but an
+effect in another system cannot be recalled.
+
+## Shutdown
+
+`worker.stop()`, SIGTERM or Ctrl-C stops intake and lets running jobs finish for up to 30 seconds.
+Jobs still running then are given back without using up an attempt. A second signal stops at once.
+Give the container a grace period longer than `FAIRLANE_DRAIN_SECONDS`.
+
+## Settings
+
+Each can be passed to `Settings(...)` or set as a variable. A value in code wins.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `FAIRLANE_LEASE_SECONDS` | 30 | How long a job stays with a silent worker |
+| `FAIRLANE_POLL_SECONDS` | 1 | How often an idle worker looks at the queue |
+| `FAIRLANE_DRAIN_SECONDS` | 30 | How long a stopping worker waits for its jobs |
+| `FAIRLANE_POOL_SIZE` | 5 | The most connections of one client |
+| `FAIRLANE_DATABASE_WAIT_SECONDS` | 10 | How long to wait for a lock or a connection |
+| `FAIRLANE_REPORT_SECONDS` | 10 | How often a worker reports its load |
+| `FAIRLANE_MAX_PAYLOAD_BYTES` | 65536 | The largest payload or result |
+
+## Metrics and events
+
+```python
+metrics = Metrics()
+worker = Worker(client, jobs, observers=[metrics])
+text = metrics.prometheus()
+```
+
+Serve the text from your own endpoint. Labels are kinds, lanes, outcomes, reasons and workers, never
+tenants or ids. An observer can also be your own function that receives typed events, with the
+correlation id for traces. Observers run in the background: a slow one loses events, which are
+counted, and never delays a job.

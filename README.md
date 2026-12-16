@@ -1,18 +1,103 @@
 # Fairlane
 
-Fair, resource-aware background jobs for asyncio on the database you already run.
+Background jobs for asyncio, kept in the database your application already uses.
 
-Fairlane keeps jobs in your application's own database. SQLite works with the standard library
-alone. Each server database needs one driver, installed through an extra:
+- **Submit a job inside your own transaction.** It exists when you commit and never if you roll
+  back. Repeating a request returns the same job.
+- **Replies stay fast while exports run.** Each kind of work has guaranteed CPU, memory and slots.
+  Tenants take turns, and a large job is never passed over for ever.
+- **Failures are visible and safe to repair.** A lost worker's jobs are taken over. A message whose
+  delivery is unknown waits for a person instead of being sent twice.
 
-| Backend | Install |
-| --- | --- |
-| SQLite | `fairlane` |
-| PostgreSQL | `fairlane[postgres]` |
-| MySQL | `fairlane[mysql]` |
-| SQL Server | `fairlane[sqlserver]` |
+There is no broker to run. Redis can speed up wake-ups and is never required.
 
-The `fairlane[redis]` extra adds the optional Redis client.
+## Quickstart
 
-Check an installation with `fairlane doctor`, and one backend's driver with
-`fairlane doctor --backend postgres`.
+Fairlane needs Python 3.12 or newer. SQLite needs nothing else.
+
+```sh
+pip install fairlane
+export FAIRLANE_DATABASE_URL=sqlite:///jobs.sqlite3
+```
+
+Save this as `app.py`:
+
+```python
+import asyncio
+import os
+from dataclasses import dataclass
+
+from fairlane import Client, JobContext, JobRegistry
+
+jobs = JobRegistry()
+
+
+@dataclass
+class Greeting:
+    name: str
+
+
+@jobs.job("greet", Greeting)
+async def greet(context: JobContext, payload: Greeting) -> str:
+    return f"Hello, {payload.name}!"
+
+
+async def main() -> None:
+    async with Client.connect(os.environ["FAIRLANE_DATABASE_URL"]) as client:
+        await client.migrate()
+        job = await client.enqueue(
+            greet, Greeting("Ada"), tenant="acme", idempotency_key="greet-ada"
+        )
+        print(job.job_id)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+Submit the job. Running it again prints the same id, because the idempotency key is the same.
+
+```sh
+python app.py
+```
+
+Run a worker. Stop it with Ctrl-C: it finishes what is running first.
+
+```sh
+fairlane worker app:jobs
+```
+
+In another terminal, or after the worker has stopped, read the result from the database:
+
+```sh
+fairlane show JOB_ID --tenant acme --content
+```
+
+## Databases
+
+| Database | Install | URL | Workers wake by |
+| --- | --- | --- | --- |
+| SQLite | `fairlane` | `sqlite:///jobs.sqlite3` | polling, at once in the same process |
+| PostgreSQL | `fairlane[postgres]` | `postgres://user:password@host/database` | notification on commit |
+| MySQL 8.0.17 or newer | `fairlane[mysql]` | `mysql://user:password@host/database` | polling |
+| SQL Server 2019 or newer | `fairlane[sqlserver]` | `sqlserver://user:password@host/database` | polling |
+
+`fairlane[redis]` adds wake-ups through Redis to any of them.
+
+**Status:** version 0.1.0 is verified on SQLite. The PostgreSQL, MySQL and SQL Server adapters and
+the Redis wake-ups are implemented and have not yet been verified against real servers. The
+[database guide](docs/databases.md) says what differs between them.
+
+## Learn more
+
+- [Writing jobs](docs/jobs.md): transactions, retries, steps that must not repeat, CPU work,
+  recurring jobs.
+- [Running workers](docs/workers.md): lanes, roles, budgets, shutdown, metrics.
+- [Operating a queue](docs/operations.md): finding and repairing failed work, cleanup, upgrades,
+  troubleshooting.
+- [Databases and Redis](docs/databases.md): connections, pools, caller-owned transactions, limits.
+- [Performance](docs/performance.md): how to measure, and what was measured.
+- [Examples](examples): complete programs.
+
+To work on Fairlane itself, read [AGENTS.md](AGENTS.md) and run
+`uv run --locked python checks.py`.

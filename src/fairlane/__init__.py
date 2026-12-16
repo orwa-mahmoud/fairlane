@@ -18,9 +18,12 @@ from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.jobs.retention import Cleanup, Retention
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence, preview
+from fairlane.domain.scheduling.budget import WorkerBudget
+from fairlane.domain.scheduling.deployment import Deployment
 from fairlane.domain.scheduling.explain import Explanation
 from fairlane.domain.scheduling.ports import SchedulingPolicy, WaitReason
 from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.scheduling.roles import WorkerRole
 from fairlane.domain.workers import StoredWorker, WorkerHealth
 from fairlane.sdk.client import Client
 from fairlane.sdk.metrics import Metrics
@@ -30,6 +33,7 @@ __all__ = [
     "Cleanup",
     "Client",
     "ComputeContext",
+    "Deployment",
     "Explanation",
     "HistoryEntry",
     "Job",
@@ -54,6 +58,8 @@ __all__ = [
     "Submitted",
     "WaitReason",
     "Worker",
+    "WorkerBudget",
     "WorkerHealth",
+    "WorkerRole",
     "preview",
 ]

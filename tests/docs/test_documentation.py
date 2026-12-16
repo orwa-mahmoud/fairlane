@@ -1,11 +1,16 @@
 """The documentation points at things that exist, and its examples run."""
 
+import os
 import re
+import signal
 import subprocess
 import sys
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
+
+from fairlane import Settings
 
 ROOT = Path(__file__).parents[2]
 DOCUMENTS = sorted([*ROOT.glob("*.md"), *ROOT.glob("docs/**/*.md")])
@@ -31,11 +36,92 @@ def test_internal_links_lead_somewhere(document: Path) -> None:
     assert broken == []
 
 
-def test_quickstart_runs_and_finds_its_job_again(tmp_path: Path) -> None:
-    command = [sys.executable, str(ROOT / "examples/quickstart.py"), str(tmp_path / "jobs.sqlite3")]
-    first, second = (
-        subprocess.run(command, capture_output=True, text=True, check=True).stdout for _ in range(2)
+def code_block(document: str, language: str, containing: str) -> str:
+    blocks = re.findall(rf"```{language}\n(.*?)```", (ROOT / document).read_text(), re.DOTALL)
+    (block,) = [block for block in blocks if containing in block]
+    return str(block)
+
+
+def run(*command: str, folder: Path, variables: dict[str, str] | None = None) -> str:
+    return subprocess.run(
+        command,
+        cwd=folder,
+        env=os.environ | (variables or {}),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    ).stdout
+
+
+def test_readme_quickstart_works_as_written(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(code_block("README.md", "python", "async def main"))
+    exported = code_block("README.md", "sh", "export").split("export ")[1].strip()
+    name, _, url = exported.partition("=")
+    variables = {name: url}
+    fairlane = str(Path(sys.executable).with_name("fairlane"))
+
+    job_id = run(sys.executable, "app.py", folder=tmp_path, variables=variables).strip()
+    again = run(sys.executable, "app.py", folder=tmp_path, variables=variables).strip()
+    assert again == job_id
+
+    worker = subprocess.Popen(
+        [fairlane, *code_block("README.md", "sh", "fairlane worker").split()[1:]],
+        cwd=tmp_path,
+        env=os.environ | variables,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     )
-    assert first.startswith("submitted")
-    assert second.startswith("replayed")
-    assert first.split()[1] == second.split()[1]
+    try:
+        run(
+            fairlane,
+            "wait",
+            job_id,
+            "--tenant",
+            "acme",
+            "--timeout",
+            "30",
+            folder=tmp_path,
+            variables=variables,
+        )
+    finally:
+        worker.send_signal(signal.SIGINT)
+        worker.communicate(timeout=30)
+    assert worker.returncode == 0
+
+    show = code_block("README.md", "sh", "fairlane show").replace("JOB_ID", job_id).split()[1:]
+    shown = run(fairlane, *show, folder=tmp_path, variables=variables)
+    assert "Hello, Ada!" in shown
+
+
+@pytest.mark.parametrize(
+    ("example", "expected"),
+    [
+        (
+            "transaction.py",
+            ["rolled back: None", "first job: True", "Confirmed order 2 of 1"],
+        ),
+        (
+            "recovery.py",
+            [
+                "failed: JobFailedError: the printer is out of paper",
+                "after the retry: succeeded",
+                "uncertain: Outcome unknown during step 'send'",
+                "after resolving: succeeded, letters sent: 1",
+            ],
+        ),
+        ("reports.py", ["reply after 0.", "report: succeeded", 'kind="reply"']),
+    ],
+)
+def test_example_shows_what_it_promises(example: str, expected: list[str], tmp_path: Path) -> None:
+    output = run(
+        sys.executable, str(ROOT / "examples" / example), "example.sqlite3", folder=tmp_path
+    )
+    for text in expected:
+        assert text in output
+
+
+def test_settings_table_matches_the_settings() -> None:
+    rows = re.findall(r"\| `FAIRLANE_(\w+)` \| ([\d.]+) \|", (ROOT / "docs/workers.md").read_text())
+    documented = {name.lower(): float(value) for name, value in rows}
+    assert documented == {field.name: field.default for field in fields(Settings)}
