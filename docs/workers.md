@@ -39,8 +39,8 @@ that filled 150 MiB used 182 MiB in its child process.
   `--role heavy`.
 
 Which one is better depends on the database. In the [measurements](performance.md#mixed-load) a
-worker of its own made replies faster on PostgreSQL, and slower on SQLite, where processes take turns
-on the single write lock and cannot wake each other.
+worker of its own made replies faster on PostgreSQL, and on MySQL with Redis. It made them slower on
+SQLite, where processes take turns on the single write lock.
 
 `Deployment(host=..., workers=[(role, 2)])` checks that planned workers fit their host, and
 `require_room_for(jobs.demands)` that every job has a role that could run it.

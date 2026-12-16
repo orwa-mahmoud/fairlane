@@ -41,10 +41,10 @@ The median time of one scheduling round with 100,000 waiting jobs:
 
 | Queue | SQLite | PostgreSQL | MySQL |
 | --- | --- | --- | --- |
-| One tenant | 1 ms | 3 ms | 8 ms |
-| 1,000 tenants | 11 ms | 24 ms | 153 ms |
-| Ordering keys with 100 jobs each | 4 ms | 15 ms | 122 ms |
-| One ordering key with all jobs | 30 ms | 31 ms | 198 ms |
+| One tenant | 1 ms | 3 ms | 6 ms |
+| 1,000 tenants | 11 ms | 24 ms | 29 ms |
+| Ordering keys with 100 jobs each | 4 ms | 15 ms | 28 ms |
+| One ordering key with all jobs | 28 ms | 31 ms | 9 ms |
 
 Finished jobs that are still kept do not slow a round down. After 100,000 jobs finish in one
 transaction, MySQL needs a few seconds to clean up, and a round took up to 43 ms in that time.
@@ -64,12 +64,15 @@ replies was set to 130 ms.
 | SQLite, one worker per lane | 165 ms | 452 ms | 0 of 3 |
 | PostgreSQL, one shared worker | 44 ms | 123 ms | 1 of 3 |
 | PostgreSQL, one worker per lane | 13 ms | 58 ms | 2 of 3 |
-| MySQL, one shared worker | 116 ms | 360 ms | 0 of 3 |
-| MySQL, one worker per lane | 97 ms | 481 ms | 0 of 3 |
+| MySQL, one shared worker | 195 ms | 1,212 ms | 0 of 3 |
+| MySQL, one worker per lane | 74 ms | 424 ms | 0 of 3 |
+| MySQL with Redis, one shared worker | 172 ms | 630 ms | 0 of 3 |
+| MySQL with Redis, one worker per lane | 53 ms | 131 ms | 2 of 3 |
 
 The large job started within 3.4 seconds every time. An earlier series on SQLite, on a much busier
 machine, kept the limit in 4 of 6 trials with a shared worker.
 
 - **SQLite:** run one shared worker process.
 - **PostgreSQL:** give interactive work a worker of its own when replies matter.
-- **MySQL:** neither layout kept replies under 130 ms at this load. Plan for fewer jobs a second.
+- **MySQL:** give interactive work a worker of its own and use Redis, which wakes it at once. Without
+  Redis a reply waits for the next poll.
