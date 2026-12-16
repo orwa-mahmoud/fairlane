@@ -33,12 +33,19 @@ def _mysql(url: str, _folder: Path) -> Database:
     return MysqlDatabase(url, f"fairlane_test_{uuid4().hex}")
 
 
+def _sqlserver(url: str, _folder: Path) -> Database:
+    from support.sqlserver import SqlServerDatabase
+
+    return SqlServerDatabase(url, f"fairlane_test_{uuid4().hex}")
+
+
 ENGINES = {
     engine.name: engine
     for engine in (
         Engine("sqlite", None, lambda _url, folder: SqliteDatabase(folder)),
         Engine("postgres", "FAIRLANE_TEST_POSTGRES_URL", _postgres),
         Engine("mysql", "FAIRLANE_TEST_MYSQL_URL", _mysql),
+        Engine("sqlserver", "FAIRLANE_TEST_SQLSERVER_URL", _sqlserver),
     )
 }
 

@@ -132,8 +132,11 @@ async def test_failed_operation_rolls_back_and_is_named(
             assert ended.outcome.error.startswith(error)
             assert "4111" not in ended.outcome.error
     assert "charge-card" in caplog.text
-    async with pool.lend() as connection:
-        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
+    async with pool.lend() as lent:
+        names = await lent.call(
+            lambda connection: connection.execute("SELECT name FROM sqlite_master").fetchall()
+        )
+    tables = {row[0] for row in names}
     assert tables.isdisjoint({"charges", "sneaky"})
 
 
@@ -142,8 +145,9 @@ async def test_application_pool_outlives_the_client(
 ) -> None:
     async with Client.connect(database.url, pool=pool) as client:
         await client.migrate()
-    async with pool.lend() as connection:
-        assert connection.execute("SELECT 1").fetchone() == (1,)
+    async with pool.lend() as lent:
+        row = await lent.call(lambda connection: connection.execute("SELECT 1").fetchone())
+    assert row == (1,)
 
 
 async def test_delayed_job_wakes_the_worker_when_due(shared: Client) -> None:

@@ -1,0 +1,359 @@
+"""Job storage in SQL Server 2019 or newer, and in Azure SQL Database.
+
+Statements read committed data and take the row locks they need, whether or not the database uses
+row versioning. No database setting is changed. SQL Server has no notifications that fit, so
+workers in other processes find work by polling.
+"""
+
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
+from hashlib import sha256
+from inspect import iscoroutinefunction
+from typing import Any, Final, cast, override
+from urllib.parse import parse_qsl, unquote, urlsplit
+
+import mssql_python
+
+from fairlane.domain.jobs.operations import Operation
+from fairlane.domain.jobs.ports import Clock
+from fairlane.errors import (
+    ConfigurationError,
+    DuplicateRowError,
+    StoreBusyError,
+    StoreConflictError,
+    StoreError,
+)
+from fairlane.infrastructure.persistence.blocking_pool import BlockingPool, Lent
+from fairlane.infrastructure.persistence.schema import TypeNames
+from fairlane.infrastructure.persistence.sql_store import (
+    Row,
+    Session,
+    SqlStore,
+    claimable_job,
+    expand,
+)
+
+DEFAULT_PORT: Final = 1433
+OLDEST_SERVER: Final = 15
+"""The major version of SQL Server 2019."""
+AZURE_EDITIONS: Final = (5, 8)
+"""Azure SQL Database and Managed Instance, whose version number does not follow the product's."""
+URL_OPTIONS: Final = {
+    "encrypt": "Encrypt",
+    "trust_server_certificate": "TrustServerCertificate",
+    "authentication": "Authentication",
+}
+
+# Server error numbers, from the SQL Server error reference.
+_DUPLICATE: Final = (2601, 2627)
+_UNDONE: Final = (1205, 3960)
+_LOCK_TIMEOUT: Final = 1222
+_TIMEOUT_STATES: Final = ("HYT00", "HYT01")
+_EXACT: Final = "COLLATE Latin1_General_100_BIN2"
+_MIGRATION_LOCK: Final = "fairlane:schema"
+
+
+class SqlServerPool(BlockingPool[Any]):
+    """A pool an application can share with Fairlane."""
+
+    def __init__(self, url: str, *, size: int, wait_seconds: float) -> None:
+        self.wait_milliseconds = int(wait_seconds * 1000)
+        options = connection_string(url)
+
+        def connect() -> Any:
+            connection = mssql_python.connect(options, timeout=max(1, int(wait_seconds)))
+            try:
+                _require_supported_server(connection)
+                with connection.cursor() as cursor:
+                    cursor.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                    cursor.execute(f"SET LOCK_TIMEOUT {self.wait_milliseconds}")
+                connection.commit()
+            except BaseException:
+                connection.close()
+                raise
+            return connection
+
+        super().__init__(connect, size=size)
+
+
+def connection_string(url: str) -> str:
+    """Turn ``sqlserver://user:password@host:port/database?encrypt=yes`` into driver options."""
+    parts = urlsplit(url)
+    database = unquote(parts.path.removeprefix("/"))
+    if not parts.hostname or not database:
+        raise ConfigurationError(
+            "A SQL Server URL looks like sqlserver://user:password@host:1433/database."
+        )
+    options = {"Server": f"tcp:{parts.hostname},{parts.port or DEFAULT_PORT}", "Database": database}
+    if parts.username:
+        options |= {"UID": unquote(parts.username), "PWD": unquote(parts.password or "")}
+    for name, value in parse_qsl(parts.query):
+        if name not in URL_OPTIONS:
+            raise ConfigurationError(
+                f"Unknown SQL Server option {name!r}. Use: {', '.join(URL_OPTIONS)}."
+            )
+        options[URL_OPTIONS[name]] = value
+    return "".join(f"{name}={_quoted(value)};" for name, value in options.items())
+
+
+def _quoted(value: str) -> str:
+    """Wrap a value in braces, so that no character in it can start another option."""
+    return "{" + value.replace("}", "}}") + "}"
+
+
+class SqlServerStore(SqlStore):
+    """Keeps jobs in a SQL Server database."""
+
+    types = TypeNames(
+        sequence="BIGINT IDENTITY(1, 1) NOT NULL PRIMARY KEY",
+        code=f"NVARCHAR(64) {_EXACT}",
+        name=f"NVARCHAR(100) {_EXACT}",
+        key=f"NVARCHAR(200) {_EXACT}",
+        text=f"NVARCHAR(MAX) {_EXACT}",
+        number="INT",
+        instant="BIGINT",
+        where_active="WHERE active_key IS NOT NULL",
+    )
+    claimable_job = claimable_job(table_hint=" WITH (UPDLOCK, READPAST, ROWLOCK)")
+
+    def __init__(self, pool: SqlServerPool, *, owns_pool: bool, clock: Clock | None = None) -> None:
+        super().__init__(clock)
+        self._pool = pool
+        self._owns_pool = owns_pool
+
+    @override
+    async def close(self) -> None:
+        if self._owns_pool:
+            await self._pool.close()
+
+    @override
+    async def operate[ResultT](
+        self,
+        operation: Operation[..., ResultT],
+        arguments: Sequence[object],
+        keywords: Mapping[str, object],
+    ) -> ResultT:
+        function = operation.function
+        if iscoroutinefunction(function):
+            raise ConfigurationError(
+                f"Operation {operation.name!r} must be a plain function on SQL Server."
+            )
+        async with self._pool.transaction(_begin) as lent:
+            return await lent.call(
+                lambda connection: cast("ResultT", function(connection, *arguments, **keywords))
+            )
+
+    @override
+    async def listen(self, wake: Callable[[], None]) -> None:
+        """Return at once: workers poll."""
+
+    @override
+    async def _announce(self, session: Session) -> None:
+        """Do nothing: workers poll."""
+
+    @override
+    @asynccontextmanager
+    async def _read(self) -> AsyncIterator[Session]:
+        # The driver opens a transaction with the first statement, so reads end theirs too.
+        async with self._write() as session:
+            yield session
+
+    @override
+    @asynccontextmanager
+    async def _write(self, *, urgent: bool = False) -> AsyncIterator[Session]:
+        with _store_errors():
+            async with self._pool.transaction(_begin, urgent=urgent) as lent:
+                yield _PooledSession(lent)
+
+    @override
+    def _join(self, connection: object) -> Session:
+        if not isinstance(connection, mssql_python.Connection):
+            raise ConfigurationError("The SQL Server backend joins an mssql_python connection.")
+        if connection.autocommit:
+            raise ConfigurationError(
+                "This connection commits every statement on its own. "
+                "Turn autocommit off before enqueueing."
+            )
+        return _CallerSession(connection)
+
+    @override
+    async def _prepare_database(self) -> None:
+        """Nothing precedes the first migration. Each new connection checks the server."""
+
+    @override
+    @asynccontextmanager
+    async def _migrating(self) -> AsyncIterator[Session]:
+        async with self._write() as session:
+            await self._lock(session, _MIGRATION_LOCK)
+            await session.run(
+                "IF OBJECT_ID('fairlane_schema') IS NULL"
+                " CREATE TABLE fairlane_schema (version INT NOT NULL PRIMARY KEY)"
+            )
+            yield session
+
+    @override
+    async def _database_now(self, session: Session) -> int:
+        rows = await session.rows(
+            "SELECT DATEDIFF_BIG(MICROSECOND, '1970-01-01', SYSUTCDATETIME()) AS instant"
+        )
+        now: int = rows[0]["instant"]
+        return now
+
+    @override
+    async def _remember_tenant(self, session: Session, tenant: str, lane: str) -> None:
+        # The hint releases the row at once even when the caller's isolation would keep it
+        # locked, which would hold up the tenant's claims until the caller commits.
+        known = await session.rows(
+            "SELECT 1 AS known FROM fairlane_tenants WITH (READCOMMITTED)"
+            " WHERE tenant = ? AND lane = ?",
+            tenant,
+            lane,
+        )
+        if not known:
+            await session.run(
+                "INSERT INTO fairlane_tenants (tenant, lane) SELECT ?, ? WHERE NOT EXISTS"
+                " (SELECT 1 FROM fairlane_tenants WITH (UPDLOCK, HOLDLOCK)"
+                " WHERE tenant = ? AND lane = ?)",
+                tenant,
+                lane,
+                tenant,
+                lane,
+            )
+
+    @override
+    async def _keep_first_key(self, session: Session, *values: object) -> bool:
+        # The range lock makes a concurrent submission of the same key wait here. Nothing
+        # fails, because an error would end a caller's transaction when XACT_ABORT is on.
+        inserted = await session.run(
+            "INSERT INTO fairlane_idempotency_keys"
+            " (tenant, kind, idempotency_key, fingerprint, job_id, created_at)"
+            " SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS"
+            " (SELECT 1 FROM fairlane_idempotency_keys WITH (UPDLOCK, HOLDLOCK)"
+            " WHERE tenant = ? AND kind = ? AND idempotency_key = ?)",
+            *values,
+            *values[:3],
+        )
+        return inserted == 1
+
+    @override
+    async def _existing_key(self, session: Session, tenant: str, kind: str, key: str) -> list[Row]:
+        return await session.rows(
+            "SELECT fingerprint, job_id FROM fairlane_idempotency_keys WITH (READCOMMITTEDLOCK)"
+            " WHERE tenant = ? AND kind = ? AND idempotency_key = ?",
+            tenant,
+            kind,
+            key,
+        )
+
+    @override
+    async def _lock_ordering_key(self, session: Session, tenant: str, key: str) -> None:
+        digest = sha256(f"{len(tenant)}:{tenant}:{key}".encode()).hexdigest()
+        await self._lock(session, f"fairlane:order:{digest}")
+
+    async def _lock(self, session: Session, name: str) -> None:
+        """Take an application lock that the server releases when the transaction ends."""
+        rows = await session.rows(
+            "SET NOCOUNT ON; DECLARE @granted INT;"
+            " EXEC @granted = sp_getapplock @Resource = ?, @LockMode = 'Exclusive',"
+            " @LockOwner = 'Transaction', @LockTimeout = ?;"
+            " SELECT @granted AS granted; SET NOCOUNT OFF;",
+            name,
+            self._pool.wait_milliseconds,
+        )
+        if rows[0]["granted"] < 0:
+            raise StoreBusyError("Another SQL Server transaction kept a lock for too long.")
+
+
+class _PooledSession:
+    """A pooled connection, used from its own thread."""
+
+    def __init__(self, lent: Lent[Any]) -> None:
+        self._lent = lent
+
+    async def run(self, sql: str, *values: object) -> int:
+        return await self._lent.call(lambda connection: _run(connection, sql, values))
+
+    async def rows(self, sql: str, *values: object) -> list[Row]:
+        return await self._lent.call(lambda connection: _rows(connection, sql, values))
+
+
+class _CallerSession:
+    """A caller's connection, used on the caller's thread."""
+
+    def __init__(self, connection: Any) -> None:
+        self._connection = connection
+
+    async def run(self, sql: str, *values: object) -> int:
+        with _store_errors():
+            return _run(self._connection, sql, values)
+
+    async def rows(self, sql: str, *values: object) -> list[Row]:
+        with _store_errors():
+            return _rows(self._connection, sql, values)
+
+
+def _begin(connection: Any) -> None:
+    """Open the transaction by reading a table.
+
+    With autocommit off the server opens one by itself at the first read. BEGIN TRANSACTION would
+    nest a second one inside it, and a single commit would then leave the work uncommitted.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT TOP (1) schema_id FROM sys.schemas")
+        cursor.fetchall()
+
+
+def _statement(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
+    """Use the paging words of SQL Server, which has no LIMIT."""
+    text, flat = expand(sql, values)
+    return text.replace("LIMIT ?", "OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY"), flat
+
+
+def _run(connection: Any, sql: str, values: Sequence[object]) -> int:
+    text, flat = _statement(sql, values)
+    with connection.cursor() as cursor:
+        cursor.execute(text, *flat)
+        return cast("int", cursor.rowcount)
+
+
+def _rows(connection: Any, sql: str, values: Sequence[object]) -> list[Row]:
+    text, flat = _statement(sql, values)
+    with connection.cursor() as cursor:
+        cursor.execute(text, *flat)
+        names = [column[0] for column in cursor.description]
+        return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+
+
+def _require_supported_server(connection: Any) -> None:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS INT),"
+            " CAST(SERVERPROPERTY('EngineEdition') AS INT)"
+        )
+        version, edition = cursor.fetchone()
+    if edition not in AZURE_EDITIONS and version < OLDEST_SERVER:
+        raise ConfigurationError(
+            f"Fairlane needs SQL Server 2019 (version {OLDEST_SERVER}) or newer. "
+            f"This server is version {version}."
+        )
+
+
+@contextmanager
+def _store_errors() -> Iterator[None]:
+    try:
+        yield
+    except mssql_python.Error as exc:
+        raise _translated(exc) from exc
+
+
+def _translated(error: Any) -> StoreError:
+    if error.native_error in _DUPLICATE:
+        return DuplicateRowError("SQL Server refused a duplicate row.")
+    if error.native_error in _UNDONE:
+        return StoreConflictError("SQL Server undid a transaction that met another one.")
+    if error.native_error == _LOCK_TIMEOUT or error.sqlstate in _TIMEOUT_STATES:
+        return StoreBusyError("SQL Server could not serve the request in time.")
+    return StoreError(
+        f"SQL Server could not complete the operation (error {error.native_error}, "
+        f"state {error.sqlstate})."
+    )

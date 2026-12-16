@@ -194,8 +194,10 @@ def validate_name(name: str, value: object, *, limit: int = MAX_NAME_LENGTH) -> 
     """Accept only text that every supported database stores and compares exactly."""
     if not isinstance(value, str) or not value:
         raise InvalidJobError(f"{name} must be text that is not empty.")
-    if len(value) > limit:
-        raise InvalidJobError(f"{name} is {len(value)} characters long. The limit is {limit}.")
+    # Some databases measure text in UTF-16 units, where an emoji counts as two.
+    length = len(value.encode("utf-16-le", "surrogatepass")) // 2
+    if length > limit:
+        raise InvalidJobError(f"{name} is {length} characters long. The limit is {limit}.")
     if value != value.strip() or not value.isprintable():
         raise InvalidJobError(
             f"{name} must not start or end with spaces or contain control characters."

@@ -56,7 +56,7 @@ class MysqlPool:
     def __init__(
         self, url: str, *, size: int, wait_seconds: float, pool: Pool | None = None
     ) -> None:
-        self._url = url
+        self._options = connection_options(url)
         self._wait_seconds = wait_seconds
         self._given = pool
         self._pool = pool
@@ -107,7 +107,7 @@ class MysqlPool:
                     charset="utf8mb4",
                     connect_timeout=self._wait_seconds,
                     init_command=f"SET innodb_lock_wait_timeout = {lock_wait}",
-                    **connection_options(self._url),
+                    **self._options,
                 )
         return self._pool
 

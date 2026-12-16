@@ -167,6 +167,8 @@ def test_profile_must_match_the_handler() -> None:
         {"tenant": "acme "},
         {"tenant": "a\x00b"},
         {"kind": "k" * 101},
+        {"kind": "👋" * 51},
+        {"kind": "\ud800"},
         {"ordering_key": "k" * 201},
         {"priority": 101},
         {"max_attempts": 0},

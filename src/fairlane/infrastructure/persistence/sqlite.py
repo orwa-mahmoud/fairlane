@@ -19,13 +19,21 @@ from fairlane.errors import (
     StoreBusyError,
     StoreError,
 )
+from fairlane.infrastructure.persistence.blocking_pool import Lent
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_store import Row, Session, SqlStore, expand
 from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 
-# Taking the write lock first means a write transaction never fails half way through.
-_WRITE: Final = "BEGIN IMMEDIATE"
-_READ: Final = "BEGIN"
+
+def _begin_write(connection: sqlite3.Connection) -> None:
+    # Taking the write lock first means the transaction never fails half way through.
+    connection.execute("BEGIN IMMEDIATE")
+
+
+def _begin_read(connection: sqlite3.Connection) -> None:
+    connection.execute("BEGIN")
+
+
 _DUPLICATE_ROW: Final = (sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
 
 
@@ -59,9 +67,9 @@ class SqliteStore(SqlStore):
     @override
     async def _prepare_database(self) -> None:
         with _store_errors():
-            async with self._pool.lend() as connection:
+            async with self._pool.lend() as lent:
                 wait = self._pool.busy_timeout_seconds
-                await self._pool.call(lambda: _use_write_ahead_log(connection, wait))
+                await lent.call(lambda connection: _use_write_ahead_log(connection, wait))
 
     @override
     @asynccontextmanager
@@ -98,22 +106,22 @@ class SqliteStore(SqlStore):
             finally:
                 connection.execute("PRAGMA query_only = 0")
 
-        async with self._pool.transaction(_WRITE if writes else _READ) as connection:
-            return await self._pool.call(lambda: work(connection))
+        async with self._pool.transaction(_begin_write if writes else _begin_read) as lent:
+            return await lent.call(work)
 
     @override
     @asynccontextmanager
     async def _read(self) -> AsyncIterator[Session]:
         with _store_errors():
-            async with self._pool.lend() as connection:
-                yield _PooledSession(self._pool, connection)
+            async with self._pool.lend() as lent:
+                yield _PooledSession(lent)
 
     @override
     @asynccontextmanager
     async def _write(self, *, urgent: bool = False) -> AsyncIterator[Session]:
         with _store_errors():
-            async with self._pool.transaction(_WRITE, urgent=urgent) as connection:
-                yield _PooledSession(self._pool, connection)
+            async with self._pool.transaction(_begin_write, urgent=urgent) as lent:
+                yield _PooledSession(lent)
 
     @override
     def _join(self, connection: object) -> Session:
@@ -165,17 +173,16 @@ class SqliteStore(SqlStore):
 
 
 class _PooledSession:
-    """A pooled connection, used from the pool's threads."""
+    """A pooled connection, used from its own thread."""
 
-    def __init__(self, pool: SqlitePool, connection: sqlite3.Connection) -> None:
-        self._pool = pool
-        self._connection = connection
+    def __init__(self, lent: Lent[sqlite3.Connection]) -> None:
+        self._lent = lent
 
     async def run(self, sql: str, *values: object) -> int:
-        return await self._pool.call(lambda: _run(self._connection, sql, values))
+        return await self._lent.call(lambda connection: _run(connection, sql, values))
 
     async def rows(self, sql: str, *values: object) -> list[Row]:
-        return await self._pool.call(lambda: _rows(self._connection, sql, values))
+        return await self._lent.call(lambda connection: _rows(connection, sql, values))
 
 
 class _CallerSession:

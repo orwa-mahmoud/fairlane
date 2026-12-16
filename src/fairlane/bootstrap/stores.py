@@ -31,8 +31,8 @@ def open_store(
             return _postgres(url, settings, pool, clock)
         case Backend.MYSQL:
             return _mysql(url, settings, pool, clock)
-        case _:
-            raise ConfigurationError(f"The {backend} backend is not available in this release.")
+        case Backend.SQLSERVER:
+            return _sqlserver(url, settings, pool, clock)
 
 
 def _sqlite(
@@ -78,6 +78,19 @@ def _mysql(
         url, size=settings.pool_size, wait_seconds=settings.database_wait_seconds, pool=pool
     )
     return MysqlStore(chosen, clock=clock)
+
+
+def _sqlserver(
+    url: str, settings: "Settings", pool: object | None, clock: "Clock | None"
+) -> "JobStore":
+    from fairlane.infrastructure.persistence.sqlserver import SqlServerPool, SqlServerStore
+
+    if pool is not None and not isinstance(pool, SqlServerPool):
+        raise ConfigurationError("The SQL Server backend accepts a fairlane SqlServerPool.")
+    chosen = pool or SqlServerPool(
+        url, size=settings.pool_size, wait_seconds=settings.database_wait_seconds
+    )
+    return SqlServerStore(chosen, owns_pool=pool is None, clock=clock)
 
 
 def _sqlite_path(url: str) -> Path:
