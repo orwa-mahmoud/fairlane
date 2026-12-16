@@ -104,6 +104,9 @@ class PostgresStore(SqlStore):
         instant="BIGINT",
     )
     claimable_job = claimable_job(suffix=" FOR UPDATE OF j SKIP LOCKED")
+    # Adding zero keeps PostgreSQL from walking the whole table in order of its primary key, which
+    # it prefers when it expects to meet a matching row soon.
+    lowest_sequence = "MIN(sequence + 0)"
 
     def __init__(self, pool: PostgresPool, *, clock: Clock | None = None) -> None:
         super().__init__(clock)

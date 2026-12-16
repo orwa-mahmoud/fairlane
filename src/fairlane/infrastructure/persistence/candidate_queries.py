@@ -38,10 +38,8 @@ _WITHOUT_KEYS: Final = " AND (j.ordering_key IS NULL OR j.ordering_key NOT IN (?
 _MOST_URGENT: Final = " ORDER BY j.priority DESC, j.sequence LIMIT ?) bounded"
 _OLDEST: Final = " ORDER BY j.sequence LIMIT ?) bounded"
 _THESE: Final = " AND j.sequence IN (?)) bounded"
-# Adding zero keeps PostgreSQL from walking the whole table in order of its primary key, which it
-# prefers when it expects to meet a matching row soon.
 _FIRST_OF_KEYS: Final = (
-    "SELECT tenant, ordering_key, MIN(sequence + 0) AS first_waiting FROM fairlane_jobs"
+    " AS first_waiting FROM fairlane_jobs"
     " WHERE tenant = ? AND ordering_key IN (?) AND state = 'waiting' GROUP BY tenant, ordering_key"
 )
 _STARTED_KEYS: Final = (
@@ -96,6 +94,8 @@ class CandidateQueries(SqlBase):
     oldest_job_hint: ClassVar[str] = ""
     """Follows the table name when the oldest job is looked for, if a database needs telling to
     use the index for it."""
+    lowest_sequence: ClassVar[str] = "MIN(sequence)"
+    """The first waiting job of an ordering key, written so that the index answers it."""
 
     async def _candidates(
         self, session: Session, work: WorkFilter, tenants: Sequence[Row]
@@ -132,7 +132,7 @@ class CandidateQueries(SqlBase):
     ) -> None:
         """Take the jobs on a page that may start, and the first job of every new key."""
         new = [(search.tenant, tuple(keys)) for search in searches if (keys := search.take(rows))]
-        heads = await _first_of_free_keys(session, new)
+        heads = await self._first_of_free_keys(session, new)
         # A key's first job may be in another lane or need another worker, so it is checked again.
         wanted = [
             (eligible + _THESE, (*search.scope, *kinds, tuple(heads[search.tenant])))
@@ -143,19 +143,19 @@ class CandidateQueries(SqlBase):
         for search in searches:
             search.keep(startable)
 
-
-async def _first_of_free_keys(
-    session: Session, keys: Sequence[tuple[str, tuple[str, ...]]]
-) -> dict[str, list[int]]:
-    """Return, for each tenant, the first waiting job of every key that no started job holds."""
-    first = await _combined(session, [(_FIRST_OF_KEYS, pair) for pair in keys])
-    started = await _combined(session, [(_STARTED_KEYS, pair) for pair in keys])
-    held = {(row["tenant"], row["active_key"]) for row in started}
-    heads: dict[str, list[int]] = {}
-    for row in first:
-        if (row["tenant"], row["ordering_key"]) not in held:
-            heads.setdefault(row["tenant"], []).append(row["first_waiting"])
-    return heads
+    async def _first_of_free_keys(
+        self, session: Session, keys: Sequence[tuple[str, tuple[str, ...]]]
+    ) -> dict[str, list[int]]:
+        """Return, for each tenant, the first waiting job of every key that no started job holds."""
+        lookup = "SELECT tenant, ordering_key, " + self.lowest_sequence + _FIRST_OF_KEYS
+        first = await _combined(session, [(lookup, pair) for pair in keys])
+        started = await _combined(session, [(_STARTED_KEYS, pair) for pair in keys])
+        held = {(row["tenant"], row["active_key"]) for row in started}
+        heads: dict[str, list[int]] = {}
+        for row in first:
+            if (row["tenant"], row["ordering_key"]) not in held:
+                heads.setdefault(row["tenant"], []).append(row["first_waiting"])
+        return heads
 
 
 def _search(row: Row, work: WorkFilter) -> _Search:

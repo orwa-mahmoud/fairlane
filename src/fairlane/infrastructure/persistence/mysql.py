@@ -31,7 +31,11 @@ from fairlane.errors import (
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import Row, Session, expand
-from fairlane.infrastructure.persistence.sql_store import SqlStore, claimable_job
+from fairlane.infrastructure.persistence.sql_store import (
+    SqlStore,
+    claimable_job,
+    waiting_tenants,
+)
 
 # Server error numbers, from the MySQL error reference.
 TABLE_EXISTS: Final = 1050
@@ -176,6 +180,8 @@ class MysqlStore(SqlStore):
     claimable_job = claimable_job(suffix=" FOR UPDATE OF j SKIP LOCKED")
     # Otherwise MySQL may read the table by age and pass every finished job that is still kept.
     oldest_job_hint = " FORCE INDEX (fairlane_jobs_oldest)"
+    # Otherwise MySQL collects the tenants of every waiting job first.
+    waiting_tenants = waiting_tenants(hint="/*+ NO_SEMIJOIN() */")
 
     def __init__(self, pool: MysqlPool, *, clock: Clock | None = None) -> None:
         super().__init__(clock)

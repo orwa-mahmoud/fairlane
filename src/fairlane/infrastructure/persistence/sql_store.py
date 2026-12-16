@@ -100,11 +100,28 @@ def claimable_job(*, table_hint: str = "", suffix: str = "") -> str:
     return "".join(parts)
 
 
+def waiting_tenants(*, hint: str = "") -> str:
+    """Build the query for the tenants of a lane with waiting jobs, longest without a start first.
+
+    The hint is for a database that would otherwise read every waiting job to answer it.
+    """
+    parts = (
+        "SELECT t.tenant, t.lane, t.last_started_at FROM fairlane_tenants t"
+        " WHERE t.lane = ? AND EXISTS (SELECT ",
+        hint,
+        " 1 FROM fairlane_jobs j"
+        " WHERE j.state = 'waiting' AND j.lane = t.lane AND j.tenant = t.tenant)"
+        " ORDER BY t.last_started_at, t.tenant LIMIT ?",
+    )
+    return "".join(parts)
+
+
 class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQueries):
     """Job storage over any database that provides sessions."""
 
     types: ClassVar[TypeNames]
     claimable_job: ClassVar[str] = claimable_job()
+    waiting_tenants: ClassVar[str] = waiting_tenants()
     """Finds a job to claim. Databases with row locks skip a job another worker is claiming."""
 
     async def enqueue(
@@ -540,10 +557,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         tenants = []
         for lane in work.lanes:
             tenants += await session.rows(
-                "SELECT t.tenant, t.lane, t.last_started_at FROM fairlane_tenants t"
-                " WHERE t.lane = ? AND EXISTS (SELECT 1 FROM fairlane_jobs j"
-                " WHERE j.state = 'waiting' AND j.lane = t.lane AND j.tenant = t.tenant)"
-                " ORDER BY t.last_started_at, t.tenant LIMIT ?",
+                self.waiting_tenants,
                 lane.value,
                 TENANTS_PER_ROUND,
             )
