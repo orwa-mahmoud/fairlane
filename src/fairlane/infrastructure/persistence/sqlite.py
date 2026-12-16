@@ -14,10 +14,17 @@ from pathlib import Path
 from typing import Final, override
 
 from fairlane.domain.jobs.ports import Clock
-from fairlane.errors import ConfigurationError, SchemaError, StoreBusyError, StoreError
+from fairlane.errors import (
+    ConfigurationError,
+    DuplicateRowError,
+    SchemaError,
+    StoreBusyError,
+    StoreError,
+)
 from fairlane.infrastructure.persistence.schema import SCHEMA_VERSION
-from fairlane.infrastructure.persistence.sql_store import Row, Session, SqlStore
+from fairlane.infrastructure.persistence.sql_store import Row, Session, SqlStore, expand
 
+_DUPLICATE_ROW: Final = (sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
 _MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
     1: (
         """
@@ -45,11 +52,31 @@ _MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
             lease_owner TEXT,
             lease_expires_at INTEGER,
             cancel_requested INTEGER NOT NULL DEFAULT 0,
+            started_at INTEGER,
             finished_at INTEGER,
+            active_key TEXT,
             result TEXT,
             error TEXT
         )
         """,
+        # One unfinished, started job per tenant and ordering key.
+        "CREATE UNIQUE INDEX fairlane_jobs_active ON fairlane_jobs (tenant, active_key)",
+        "CREATE INDEX fairlane_jobs_urgent"
+        " ON fairlane_jobs (state, lane, tenant, priority DESC, sequence)",
+        "CREATE INDEX fairlane_jobs_oldest ON fairlane_jobs (state, lane, tenant, sequence)",
+        "CREATE INDEX fairlane_jobs_ordered"
+        " ON fairlane_jobs (tenant, ordering_key, state, sequence)",
+        "CREATE INDEX fairlane_jobs_due ON fairlane_jobs (state, due_at, sequence)",
+        "CREATE INDEX fairlane_jobs_leased ON fairlane_jobs (state, lease_expires_at, sequence)",
+        """
+        CREATE TABLE fairlane_tenants (
+            tenant TEXT NOT NULL,
+            lane TEXT NOT NULL,
+            last_started_at INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (tenant, lane)
+        ) WITHOUT ROWID
+        """,
+        "CREATE INDEX fairlane_tenants_turn ON fairlane_tenants (lane, last_started_at, tenant)",
         """
         CREATE TABLE fairlane_idempotency_keys (
             tenant TEXT NOT NULL,
@@ -86,6 +113,7 @@ class SqliteStore(SqlStore):
     @override
     async def migrate(self) -> None:
         async with self._lend() as connection:
+            await self._call(lambda: _use_write_ahead_log(connection, self._busy_timeout))
             await self._call(lambda: _migrate(connection))
 
     @override
@@ -127,6 +155,15 @@ class SqliteStore(SqlStore):
     async def _database_now(self, session: Session) -> int:
         # The file and the process share one host clock.
         return time.time_ns() // 1000
+
+    @override
+    async def _remember_tenant(self, session: Session, tenant: str, lane: str) -> None:
+        await session.run(
+            "INSERT INTO fairlane_tenants (tenant, lane) VALUES (?, ?)"
+            " ON CONFLICT (tenant, lane) DO NOTHING",
+            tenant,
+            lane,
+        )
 
     @override
     async def _keep_first_key(self, session: Session, *values: object) -> bool:
@@ -178,7 +215,6 @@ class SqliteStore(SqlStore):
         connection = sqlite3.connect(
             self._path, timeout=self._busy_timeout, isolation_level=None, check_same_thread=False
         )
-        connection.execute("PRAGMA journal_mode = WAL")
         connection.execute("PRAGMA synchronous = FULL")
         return connection
 
@@ -211,13 +247,13 @@ class _CallerSession:
 
 
 def _run(connection: sqlite3.Connection, sql: str, values: tuple[object, ...]) -> int:
-    return connection.execute(sql, values).rowcount
+    return connection.execute(*expand(sql, values)).rowcount
 
 
 def _rows(connection: sqlite3.Connection, sql: str, values: tuple[object, ...]) -> list[Row]:
     cursor = connection.cursor()
     cursor.row_factory = None  # A caller's connection may have its own row type.
-    cursor.execute(sql, values)
+    cursor.execute(*expand(sql, values))
     names = [column[0] for column in cursor.description]
     return [dict(zip(names, row, strict=True)) for row in cursor]
 
@@ -236,7 +272,26 @@ def _store_errors() -> Iterator[None]:
             raise StoreBusyError("SQLite stayed locked by another writer.") from exc
         raise StoreError(f"SQLite could not complete the operation: {exc}") from exc
     except sqlite3.DatabaseError as exc:
+        if exc.sqlite_errorcode in _DUPLICATE_ROW:
+            raise DuplicateRowError(f"SQLite refused a duplicate: {exc}") from exc
         raise StoreError(f"SQLite refused the operation: {exc}") from exc
+
+
+def _use_write_ahead_log(connection: sqlite3.Connection, wait_seconds: float) -> None:
+    """Switch the file to write-ahead logging, which it remembers.
+
+    SQLite does not apply its busy timeout to this switch, so wait for other processes.
+    """
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            connection.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+        else:
+            return
 
 
 def _migrate(connection: sqlite3.Connection) -> None:

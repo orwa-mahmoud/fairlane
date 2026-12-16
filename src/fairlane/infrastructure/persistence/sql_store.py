@@ -5,9 +5,12 @@ that databases write differently.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from asyncio import sleep
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from typing import Any, Protocol
+from datetime import datetime, timedelta
+from random import SystemRandom
+from typing import Any, Final, Protocol
 from uuid import uuid4
 
 from fairlane.domain.idempotency.entities import fingerprint
@@ -19,12 +22,57 @@ from fairlane.domain.jobs.entities import (
     Lease,
     Outcome,
 )
-from fairlane.domain.jobs.ports import Clock, Submitted
+from fairlane.domain.jobs.policies import FINISHED, require_transition, state_after_lost_lease
+from fairlane.domain.jobs.ports import (
+    Clock,
+    ReadyWork,
+    Settlement,
+    Submitted,
+    WorkFilter,
+)
+from fairlane.domain.scheduling.ports import Candidate
 from fairlane.domain.scheduling.resources import Resources
-from fairlane.errors import IdempotencyConflictError
+from fairlane.errors import (
+    DuplicateRowError,
+    IdempotencyConflictError,
+    LeaseLostError,
+    StoreConflictError,
+)
 from fairlane.infrastructure.persistence.schema import from_micros, to_micros
 
 type Row = Mapping[str, Any]
+
+TENANTS_PER_ROUND: Final = 50
+"""Tenants considered per lane and round, longest without a start first."""
+JOBS_PER_TENANT: Final = 8
+"""Jobs considered per tenant and lane by priority. The oldest one is always added."""
+DUE_PER_ROUND: Final = 500
+"""Delayed jobs made ready per round."""
+MAX_PARAMETERS: Final = 2000
+"""Values bound per statement. SQL Server accepts 2,100."""
+TRANSACTION_TRIES: Final = 4
+"""How often a transaction that the database undid is run."""
+
+_JITTER: Final = SystemRandom()
+_ITS_TURN: Final = (
+    " AND (j.ordering_key IS NULL OR j.active_key IS NOT NULL OR ("
+    "NOT EXISTS (SELECT 1 FROM fairlane_jobs a"
+    " WHERE a.tenant = j.tenant AND a.active_key = j.ordering_key)"
+    " AND NOT EXISTS (SELECT 1 FROM fairlane_jobs e WHERE e.tenant = j.tenant"
+    " AND e.ordering_key = j.ordering_key AND e.state = 'waiting'"
+    " AND e.sequence < j.sequence)))"
+)
+"""A job with an ordering key starts once no earlier one is waiting and none is unfinished."""
+
+_WAITING_JOB: Final = (
+    "SELECT j.generation FROM fairlane_jobs j WHERE j.id = ? AND j.state = 'waiting'"
+)
+_CANDIDATES: Final = (
+    "SELECT * FROM (SELECT j.id, j.sequence, j.tenant, j.lane, j.priority, j.due_at,"
+    " j.cpu_millicores, j.memory_mib, j.processes, j.ordering_key FROM fairlane_jobs j"
+    " WHERE j.state = 'waiting' AND j.lane = ? AND j.tenant = ?"
+    " AND j.cpu_millicores <= ? AND j.memory_mib <= ? AND j.processes <= ?"
+)
 
 
 class Session(Protocol):
@@ -48,8 +96,7 @@ class SqlStore(ABC):
     ) -> Submitted:
         if connection is not None:
             return await self._enqueue(self._join(connection), submission)
-        async with self._write() as session:
-            return await self._enqueue(session, submission)
+        return await self._transact(lambda session: self._enqueue(session, submission))
 
     async def get(self, job_id: str, *, tenant: str) -> Job | None:
         async with self._read() as session:
@@ -57,6 +104,108 @@ class SqlStore(ABC):
                 "SELECT * FROM fairlane_jobs WHERE id = ? AND tenant = ?", job_id, tenant
             )
         return _job(rows[0]) if rows else None
+
+    async def ready(self, work: WorkFilter) -> ReadyWork:
+        async with self._read() as session:
+            now = await self._now(session)
+            due = await session.rows(
+                "SELECT sequence FROM fairlane_jobs WHERE state IN ('scheduled', 'retrying')"
+                " AND due_at <= ? ORDER BY due_at, sequence LIMIT ?",
+                now,
+                DUE_PER_ROUND,
+            )
+        if due:
+            await self._make_ready(sorted(row["sequence"] for row in due), now)
+        async with self._read() as session:
+            tenants = await self._waiting_tenants(session, work)
+            candidates = await self._candidates(session, work, tenants)
+            running = await session.rows(
+                "SELECT tenant, lane, COUNT(*) AS jobs FROM fairlane_jobs"
+                " WHERE state = 'running' GROUP BY tenant, lane"
+            )
+            upcoming = await session.rows(
+                "SELECT MIN(due_at) AS due_at FROM fairlane_jobs"
+                " WHERE state IN ('scheduled', 'retrying')"
+            )
+        next_due = upcoming[0]["due_at"]
+        return ReadyWork(
+            now=from_micros(now),
+            candidates=candidates,
+            running={(row["tenant"], Lane(row["lane"])): row["jobs"] for row in running},
+            last_started={
+                (row["tenant"], Lane(row["lane"])): from_micros(row["last_started_at"])
+                for row in tenants
+                if row["last_started_at"]
+            },
+            next_due_at=None if next_due is None else from_micros(next_due),
+        )
+
+    async def claim(
+        self, job_id: str, *, owner: str, lease_seconds: float, tenant_limit: int | None = None
+    ) -> Job | None:
+        async def work(session: Session) -> Job:
+            return await self._claim(session, job_id, owner, lease_seconds, tenant_limit)
+
+        try:
+            return await self._transact(work)
+        except (_NotClaimableError, DuplicateRowError):
+            # The unique active key refuses a second running job of one ordering key.
+            return None
+
+    async def renew(self, jobs: Sequence[Job], *, lease_seconds: float) -> Mapping[str, Job]:
+        async def work(session: Session) -> dict[str, Job]:
+            now = await self._now(session)
+            kept = {}
+            for job in sorted(jobs, key=lambda j: j.sequence):
+                renewed = await session.run(
+                    "UPDATE fairlane_jobs SET lease_expires_at = ? WHERE id = ?"
+                    " AND state = 'running' AND lease_owner = ? AND generation = ?"
+                    " AND lease_expires_at > ?",
+                    now + _micros(lease_seconds),
+                    *_fence(job),
+                    now,
+                )
+                if renewed:
+                    kept[job.id] = await self._load(session, job.id)
+            return kept
+
+        return await self._transact(work)
+
+    async def settle(self, job: Job, settlement: Settlement) -> None:
+        require_transition(job.state, settlement.state)
+
+        async def work(session: Session) -> None:
+            now = await self._now(session)
+            finished = settlement.state in FINISHED
+            changed = await session.run(
+                "UPDATE fairlane_jobs SET state = ?, result = ?, error = ?, due_at = ?,"
+                " finished_at = ?, active_key = ?, lease_owner = NULL, lease_expires_at = NULL"
+                " WHERE id = ? AND state = 'running' AND lease_owner = ? AND generation = ?"
+                " AND lease_expires_at > ?",
+                settlement.state.value,
+                settlement.result,
+                settlement.error,
+                to_micros(settlement.retry_at or job.due_at),
+                now if finished else None,
+                None if finished else job.submission.ordering_key,
+                *_fence(job),
+                now,
+            )
+            if not changed:
+                raise LeaseLostError(job.id)
+
+        await self._transact(work)
+
+    async def reclaim(self, *, limit: int) -> Sequence[str]:
+        async with self._read() as session:
+            now = await self._now(session)
+            expired = await session.rows(
+                "SELECT * FROM fairlane_jobs WHERE state = 'running' AND lease_expires_at <= ?"
+                " ORDER BY lease_expires_at, sequence LIMIT ?",
+                now,
+                limit,
+            )
+        return [job.id for job in map(_job, expired) if await self._reclaim(job)]
 
     @abstractmethod
     async def migrate(self) -> None: ...
@@ -81,6 +230,10 @@ class SqlStore(ABC):
         """Read the database host's clock in microseconds."""
 
     @abstractmethod
+    async def _remember_tenant(self, session: Session, tenant: str, lane: str) -> None:
+        """Insert a tenant and lane that have no row yet. Leave an existing row alone."""
+
+    @abstractmethod
     async def _keep_first_key(self, session: Session, *values: object) -> bool:
         """Insert an idempotency record, or return False when its key exists.
 
@@ -101,6 +254,138 @@ class SqlStore(ABC):
             return to_micros(self._clock())
         return await self._database_now(session)
 
+    async def _transact[T](self, work: Callable[[Session], Awaitable[T]]) -> T:
+        """Run work in its own transaction, repeating it when the database undid it whole.
+
+        Only transactions the store owns are repeated. A lost connection is never retried here,
+        because its commit may have succeeded.
+        """
+        for _ in range(TRANSACTION_TRIES - 1):
+            try:
+                async with self._write() as session:
+                    return await work(session)
+            except StoreConflictError:
+                await sleep(_JITTER.uniform(0.005, 0.05))
+        async with self._write() as session:
+            return await work(session)
+
+    async def _make_ready(self, sequences: Sequence[int], now: int) -> None:
+        async def work(session: Session) -> None:
+            await session.run(
+                "UPDATE fairlane_jobs SET state = 'waiting' WHERE sequence IN (?)"
+                " AND state IN ('scheduled', 'retrying') AND due_at <= ?",
+                tuple(sequences),
+                now,
+            )
+
+        await self._transact(work)
+
+    async def _waiting_tenants(self, session: Session, work: WorkFilter) -> list[Row]:
+        tenants = []
+        for lane in work.lanes:
+            tenants += await session.rows(
+                "SELECT t.tenant, t.lane, t.last_started_at FROM fairlane_tenants t"
+                " WHERE t.lane = ? AND EXISTS (SELECT 1 FROM fairlane_jobs j"
+                " WHERE j.state = 'waiting' AND j.lane = t.lane AND j.tenant = t.tenant)"
+                " ORDER BY t.last_started_at, t.tenant LIMIT ?",
+                lane.value,
+                TENANTS_PER_ROUND,
+            )
+        return tenants
+
+    async def _candidates(
+        self, session: Session, work: WorkFilter, tenants: Sequence[Row]
+    ) -> list[Candidate]:
+        if not work.kinds:
+            return []
+        handled = " OR ".join(["j.kind = ? AND j.payload_version = ?"] * len(work.kinds))
+        eligible = _CANDIDATES + " AND (" + handled + ")" + _ITS_TURN
+        urgent = eligible + " ORDER BY j.priority DESC, j.sequence LIMIT ?) bounded"
+        oldest = eligible + " ORDER BY j.sequence LIMIT ?) bounded"
+        kinds = [part for kind in work.kinds for part in kind]
+        found = {}
+        for batch in _batches(tenants, 2 * (len(kinds) + 6)):
+            values: list[object] = []
+            for row in batch:
+                most = work.lanes[Lane(row["lane"])]
+                limits = (most.cpu_millicores, most.memory_mib, most.processes)
+                shared = (row["lane"], row["tenant"], *limits, *kinds)
+                values += [*shared, JOBS_PER_TENANT, *shared, 1]
+            sql = " UNION ALL ".join([urgent, oldest] * len(batch))
+            for row in await session.rows(sql, *values):
+                found[row["id"]] = _candidate(row)
+        return list(found.values())
+
+    async def _claim(
+        self,
+        session: Session,
+        job_id: str,
+        owner: str,
+        lease_seconds: float,
+        tenant_limit: int | None,
+    ) -> Job:
+        now = await self._now(session)
+        found = await session.rows("SELECT tenant, lane FROM fairlane_jobs WHERE id = ?", job_id)
+        if not found:
+            raise _NotClaimableError
+        tenant, lane = found[0]["tenant"], found[0]["lane"]
+        # Locking the tenant's row first makes concurrent claims count running jobs in turn.
+        await session.run(
+            "UPDATE fairlane_tenants SET last_started_at = ? WHERE tenant = ? AND lane = ?",
+            now,
+            tenant,
+            lane,
+        )
+        if tenant_limit is not None:
+            running = await session.rows(
+                "SELECT COUNT(*) AS jobs FROM fairlane_jobs"
+                " WHERE state = 'running' AND lane = ? AND tenant = ?",
+                lane,
+                tenant,
+            )
+            if running[0]["jobs"] >= tenant_limit:
+                raise _NotClaimableError
+        its_turn = await session.rows(_WAITING_JOB + _ITS_TURN, job_id)
+        if not its_turn:
+            raise _NotClaimableError
+        claimed = await session.run(
+            "UPDATE fairlane_jobs SET state = 'running', attempts = attempts + 1,"
+            " generation = generation + 1, active_key = ordering_key, lease_owner = ?,"
+            " lease_expires_at = ?, started_at = ?"
+            " WHERE id = ? AND state = 'waiting' AND generation = ?",
+            owner,
+            now + _micros(lease_seconds),
+            now,
+            job_id,
+            its_turn[0]["generation"],
+        )
+        if not claimed:
+            raise _NotClaimableError
+        return await self._load(session, job_id)
+
+    async def _reclaim(self, job: Job) -> bool:
+        state = state_after_lost_lease(job)
+        finished = state in FINISHED
+
+        async def work(session: Session) -> int:
+            now = await self._now(session)
+            return await session.run(
+                "UPDATE fairlane_jobs SET state = ?, error = ?, finished_at = ?, active_key = ?,"
+                " lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND state = 'running'"
+                " AND lease_owner = ? AND generation = ? AND lease_expires_at <= ?",
+                state.value,
+                "The worker stopped responding and its lease expired.",
+                now if finished else None,
+                None if finished else job.submission.ordering_key,
+                *_fence(job),
+                now,
+            )
+
+        return await self._transact(work) == 1
+
+    async def _load(self, session: Session, job_id: str) -> Job:
+        return _job((await session.rows("SELECT * FROM fairlane_jobs WHERE id = ?", job_id))[0])
+
     async def _enqueue(self, session: Session, job: JobSubmission) -> Submitted:
         job_id = str(uuid4())
         now = await self._now(session)
@@ -112,6 +397,7 @@ class SqlStore(ABC):
                 if existing["fingerprint"] != digest:
                     raise IdempotencyConflictError(job.idempotency_key, existing["job_id"])
                 return Submitted(job_id=existing["job_id"], replayed=True)
+        await self._remember_tenant(session, job.tenant, job.lane.value)
         if job.ordering_key is not None:
             await self._lock_ordering_key(session, job.tenant, job.ordering_key)
         due = now if job.due_at is None else to_micros(job.due_at)
@@ -142,8 +428,57 @@ class SqlStore(ABC):
         return Submitted(job_id=job_id, replayed=False)
 
 
+class _NotClaimableError(Exception):
+    """Undoes a claim that lost a race."""
+
+
+def expand(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
+    """Give each tuple value as many placeholders as it has members, for ``IN (?)``."""
+    parts = sql.split("?")
+    flat: list[object] = []
+    text = parts[0]
+    for value, following in zip(values, parts[1:], strict=True):
+        members = value if isinstance(value, tuple) else (value,)
+        flat += members
+        text += ", ".join(["?"] * len(members)) + following
+    return text, flat
+
+
+def _batches(rows: Sequence[Row], parameters_each: int) -> Iterator[Sequence[Row]]:
+    size = max(1, MAX_PARAMETERS // parameters_each)
+    for start in range(0, len(rows), size):
+        yield rows[start : start + size]
+
+
+def _micros(seconds: float) -> int:
+    return timedelta(seconds=seconds) // timedelta(microseconds=1)
+
+
+def _fence(job: Job) -> tuple[str, str, int]:
+    """Identify one attempt: the job, its owner and the generation of its lease."""
+    if job.lease is None:
+        raise LeaseLostError(job.id)
+    return job.id, job.lease.owner, job.lease.generation
+
+
+def _candidate(row: Row) -> Candidate:
+    return Candidate(
+        job_id=row["id"],
+        sequence=row["sequence"],
+        tenant=row["tenant"],
+        lane=Lane(row["lane"]),
+        demand=_demand(row),
+        ready_at=from_micros(row["due_at"]),
+        priority=row["priority"],
+        ordering_key=row["ordering_key"],
+    )
+
+
+def _instant(value: int | None) -> datetime | None:
+    return None if value is None else from_micros(value)
+
+
 def _job(row: Row) -> Job:
-    scheduled_for, finished_at = row["scheduled_for"], row["finished_at"]
     submission = JobSubmission(
         tenant=row["tenant"],
         kind=row["kind"],
@@ -153,7 +488,7 @@ def _job(row: Row) -> Job:
         priority=row["priority"],
         demand=_demand(row),
         max_attempts=row["max_attempts"],
-        due_at=None if scheduled_for is None else from_micros(scheduled_for),
+        due_at=_instant(row["scheduled_for"]),
         ordering_key=row["ordering_key"],
         idempotency_key=row["idempotency_key"],
     )
@@ -175,7 +510,8 @@ def _job(row: Row) -> Job:
         generation=row["generation"],
         lease=lease,
         cancel_requested=bool(row["cancel_requested"]),
-        finished_at=None if finished_at is None else from_micros(finished_at),
+        started_at=_instant(row["started_at"]),
+        finished_at=_instant(row["finished_at"]),
         outcome=Outcome(result=row["result"], error=row["error"]),
     )
 

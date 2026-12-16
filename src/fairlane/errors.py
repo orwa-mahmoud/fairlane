@@ -107,6 +107,24 @@ class StoreBusyError(StoreError):
     """The database was busy for longer than the configured wait. Trying again is safe."""
 
 
+class StoreConflictError(StoreBusyError):
+    """The database undid a transaction that collided with another one."""
+
+
+class DuplicateRowError(StoreError):
+    """A write would break a uniqueness rule."""
+
+
+class LeaseLostError(FairlaneError):
+    """An attempt no longer owns its job, so its outcome was not recorded."""
+
+    def __init__(self, job_id: str) -> None:
+        super().__init__(
+            f"This worker no longer holds the lease of job {job_id}. Its outcome was not recorded."
+        )
+        self.job_id = job_id
+
+
 class SchemaError(StoreError):
     """The stored tables do not match what this release understands."""
 

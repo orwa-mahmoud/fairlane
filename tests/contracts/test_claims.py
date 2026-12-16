@@ -1,0 +1,214 @@
+"""Claiming, ordering and fencing, on every database."""
+
+import asyncio
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+from fairlane.domain.jobs.entities import Job, JobState, JobSubmission, Lane
+from fairlane.domain.jobs.ports import JobStore, Settlement, WorkFilter
+from fairlane.domain.scheduling.resources import Resources
+from fairlane.errors import InvalidTransitionError, LeaseLostError
+from support.clock import ManualClock
+
+LARGE = Resources(cpu_millicores=4000, memory_mib=4096, tasks=1, processes=1)
+EVERYTHING = WorkFilter(lanes=dict.fromkeys(Lane, LARGE), kinds=[("reply", 1)])
+LEASE = 30.0
+DONE = Settlement(state=JobState.SUCCEEDED, result="null")
+
+
+async def add(store: JobStore, **options: Any) -> str:
+    submission = JobSubmission(**({"tenant": "acme", "kind": "reply", "payload": "{}"} | options))
+    return (await store.enqueue(submission)).job_id
+
+
+async def ready_ids(store: JobStore, work: WorkFilter = EVERYTHING) -> list[str]:
+    view = await store.ready(work)
+    return [c.job_id for c in sorted(view.candidates, key=lambda c: c.sequence)]
+
+
+async def claim(store: JobStore, job_id: str, owner: str = "worker", **options: Any) -> Job:
+    job = await store.claim(job_id, owner=owner, lease_seconds=LEASE, **options)
+    assert job is not None
+    return job
+
+
+async def state(store: JobStore, job_id: str) -> JobState:
+    job = await store.get(job_id, tenant="acme")
+    assert job is not None
+    return job.state
+
+
+async def test_competing_workers_claim_each_job_once(
+    store: JobStore, other_store: JobStore
+) -> None:
+    jobs = [await add(store, tenant=f"tenant-{number % 3}") for number in range(12)]
+    claims = await asyncio.gather(
+        *(
+            contender.claim(job_id, owner="same-name", lease_seconds=LEASE)
+            for job_id in jobs
+            for contender in (store, other_store)
+        )
+    )
+    winners = [job.id for job in claims if job is not None]
+    assert sorted(winners) == sorted(jobs)
+
+
+async def test_one_conversation_never_overlaps_and_others_progress(
+    store: JobStore, other_store: JobStore
+) -> None:
+    first, second, third = [await add(store, ordering_key="chat") for _ in range(3)]
+    unrelated = await add(store, ordering_key="other")
+    same_key_elsewhere = await add(store, tenant="globex", ordering_key="chat")
+    assert await ready_ids(store) == [first, unrelated, same_key_elsewhere]
+    raced = await asyncio.gather(
+        *(
+            contender.claim(job_id, owner="w", lease_seconds=LEASE)
+            for job_id in (third, second, first)
+            for contender in (store, other_store)
+        )
+    )
+    running = [job for job in raced if job is not None]
+    assert [job.id for job in running] == [first]
+    await claim(store, unrelated)
+    await store.settle(running[0], DONE)
+    assert await ready_ids(store) == [second, same_key_elsewhere]
+
+
+async def test_retry_keeps_its_place_in_the_conversation(
+    store: JobStore, clock: ManualClock
+) -> None:
+    first = await add(store, ordering_key="chat")
+    second = await add(store, ordering_key="chat")
+    job = await claim(store, first)
+    retry_at = clock.now + timedelta(seconds=60)
+    await store.settle(job, Settlement(state=JobState.RETRYING, error="busy", retry_at=retry_at))
+    assert await ready_ids(store) == []
+    assert await store.claim(second, owner="w", lease_seconds=LEASE) is None
+    assert (await store.ready(EVERYTHING)).next_due_at == retry_at
+    clock.advance(60)
+    assert await ready_ids(store) == [first]
+    retried = await claim(store, first)
+    assert (retried.attempts, retried.generation) == (2, 2)
+    await store.settle(retried, Settlement(state=JobState.FAILED, error="still busy"))
+    assert await ready_ids(store) == [second]
+
+
+async def test_unresolved_outcome_blocks_its_conversation(store: JobStore) -> None:
+    first = await add(store, ordering_key="chat")
+    await add(store, ordering_key="chat")
+    await store.settle(await claim(store, first), Settlement(state=JobState.UNCERTAIN))
+    assert await ready_ids(store) == []
+
+
+async def test_future_job_does_not_block_its_conversation(
+    store: JobStore, clock: ManualClock
+) -> None:
+    """A reminder for next week must not hold back today's replies."""
+    reminder = await add(store, ordering_key="chat", due_at=clock.now + timedelta(days=7))
+    reply = await add(store, ordering_key="chat")
+    assert await ready_ids(store) == [reply]
+    job = await claim(store, reply)
+    clock.advance(timedelta(days=7).total_seconds())
+    assert await store.claim(reminder, owner="w", lease_seconds=LEASE) is None
+    assert await store.renew([job], lease_seconds=LEASE) == {}
+
+
+async def test_delayed_job_cannot_start_early(store: JobStore, clock: ManualClock) -> None:
+    job_id = await add(store, due_at=clock.now + timedelta(seconds=10))
+    clock.advance(9.999)
+    assert await ready_ids(store) == []
+    assert await store.claim(job_id, owner="w", lease_seconds=LEASE) is None
+    clock.advance(0.001)
+    assert await ready_ids(store) == [job_id]
+
+
+async def test_stale_worker_cannot_touch_the_current_attempt(
+    store: JobStore, other_store: JobStore, clock: ManualClock
+) -> None:
+    job_id = await add(store, ordering_key="chat")
+    stale = await claim(store, job_id, owner="worker-1")
+    clock.advance(LEASE)
+    assert await store.reclaim(limit=10) == [job_id]
+    # A replacement process may well reuse the old worker's name.
+    current = await claim(other_store, job_id, owner="worker-1")
+    with pytest.raises(LeaseLostError):
+        await store.settle(stale, DONE)
+    with pytest.raises(LeaseLostError):
+        await store.settle(stale, Settlement(state=JobState.WAITING))
+    assert await store.renew([stale], lease_seconds=LEASE) == {}
+    assert await state(store, job_id) is JobState.RUNNING
+    await other_store.settle(current, DONE)
+    assert await state(store, job_id) is JobState.SUCCEEDED
+
+
+async def test_expired_lease_cannot_settle_before_anyone_reclaims_it(
+    store: JobStore, clock: ManualClock
+) -> None:
+    job = await claim(store, await add(store))
+    clock.advance(LEASE)
+    with pytest.raises(LeaseLostError):
+        await store.settle(job, DONE)
+
+
+async def test_renewed_lease_survives_reclaiming(store: JobStore, clock: ManualClock) -> None:
+    job = await claim(store, await add(store))
+    clock.advance(LEASE - 1)
+    renewed = await store.renew([job], lease_seconds=LEASE)
+    clock.advance(LEASE - 1)
+    assert await store.reclaim(limit=10) == []
+    await store.settle(renewed[job.id], DONE)
+
+
+async def test_job_that_keeps_losing_its_worker_ends_as_failed(
+    store: JobStore, clock: ManualClock
+) -> None:
+    job_id = await add(store, max_attempts=2)
+    for _ in range(2):
+        await claim(store, job_id)
+        clock.advance(LEASE)
+        await store.reclaim(limit=10)
+    assert await state(store, job_id) is JobState.FAILED
+
+
+async def test_tenant_limit_holds_across_workers(store: JobStore, other_store: JobStore) -> None:
+    jobs = [await add(store) for _ in range(6)]
+    claims = await asyncio.gather(
+        *(
+            contender.claim(job_id, owner="w", lease_seconds=LEASE, tenant_limit=2)
+            for job_id, contender in zip(jobs, [store, other_store] * 3, strict=True)
+        )
+    )
+    assert sum(job is not None for job in claims) == 2
+
+
+async def test_flood_does_not_hide_small_tenants_or_old_jobs(store: JobStore) -> None:
+    old = await add(store, tenant="flood", priority=-5)
+    for _ in range(30):
+        await add(store, tenant="flood", priority=50)
+    small = await add(store, tenant="small")
+    view = await store.ready(EVERYTHING)
+    assert {old, small} <= {candidate.job_id for candidate in view.candidates}
+    assert len(view.candidates) < 15
+    started = await claim(store, small)
+    view = await store.ready(EVERYTHING)
+    assert view.running == {("small", Lane.STANDARD): 1}
+    assert started.started_at == view.now
+
+
+async def test_jobs_this_worker_cannot_run_do_not_fill_the_view(store: JobStore) -> None:
+    for _ in range(10):
+        await add(store, demand=Resources(cpu_millicores=9000, memory_mib=1, tasks=1), priority=100)
+        await add(store, payload_version=2, priority=100)
+        await add(store, kind="unknown", priority=100)
+        await add(store, lane=Lane.HEAVY, priority=100)
+    runnable = await add(store)
+    work = WorkFilter(lanes={Lane.STANDARD: LARGE}, kinds=[("reply", 1)])
+    assert await ready_ids(store, work) == [runnable]
+
+
+async def test_running_job_cannot_settle_into_an_impossible_state(store: JobStore) -> None:
+    job = await claim(store, await add(store))
+    with pytest.raises(InvalidTransitionError):
+        await store.settle(job, Settlement(state=JobState.SCHEDULED))

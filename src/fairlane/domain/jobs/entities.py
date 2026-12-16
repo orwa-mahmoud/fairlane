@@ -124,6 +124,8 @@ class Job:
     generation: int = 0
     lease: Lease | None = None
     cancel_requested: bool = False
+    started_at: datetime | None = None
+    """When the latest attempt started."""
     finished_at: datetime | None = None
     outcome: Outcome = Outcome()
 

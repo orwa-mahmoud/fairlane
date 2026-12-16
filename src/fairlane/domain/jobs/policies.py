@@ -2,7 +2,7 @@
 
 from typing import Final
 
-from fairlane.domain.jobs.entities import JobState
+from fairlane.domain.jobs.entities import Job, JobState
 from fairlane.errors import InvalidTransitionError
 
 _ALLOWED: Final = {
@@ -27,6 +27,13 @@ _ALLOWED: Final = {
 
 FINISHED: Final = frozenset({JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED})
 """States in which nothing more happens unless an operator acts."""
+
+
+def state_after_lost_lease(job: Job) -> JobState:
+    """Decide what follows when a worker vanished during an attempt."""
+    if job.attempts >= job.submission.max_attempts:
+        return JobState.FAILED
+    return JobState.WAITING
 
 
 def require_transition(current: JobState, target: JobState) -> None:

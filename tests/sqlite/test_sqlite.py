@@ -2,11 +2,16 @@
 
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from fairlane import Client, Settings
+from fairlane import Client, JobState, Lane, Settings
+from fairlane.bootstrap.stores import open_store
+from fairlane.domain.jobs.entities import JobSubmission
+from fairlane.domain.jobs.ports import Settlement, WorkFilter
 from fairlane.errors import ConfigurationError, SchemaError, StoreBusyError, StoreError
+from support.clock import ManualClock
 from support.databases import SqliteDatabase
 from support.jobs import Message, reply
 
@@ -47,7 +52,7 @@ async def test_long_writer_gives_a_retryable_error(database: SqliteDatabase) -> 
 
 async def test_missing_tables_and_newer_schemas_are_reported(database: SqliteDatabase) -> None:
     async with Client.connect(database.url) as client:
-        with pytest.raises(StoreError, match="fairlane_jobs"):
+        with pytest.raises(StoreError, match="no such table"):
             await client.enqueue(reply, Message("hi"), tenant="acme")
         await client.migrate()
         connection = sqlite3.connect(database.path)
@@ -71,3 +76,45 @@ async def test_relative_path_is_resolved_from_the_working_directory(
     async with Client.connect("sqlite:///jobs.db") as client:
         await client.migrate()
     assert (tmp_path / "jobs.db").exists()
+
+
+async def test_queue_operations_never_scan_the_backlog(
+    database: SqliteDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scan would make every round slower as the backlog grows."""
+    statements: set[str] = set()
+    connect = sqlite3.connect
+
+    def traced(*arguments: Any, **options: Any) -> sqlite3.Connection:
+        connection: sqlite3.Connection = connect(*arguments, **options)
+        connection.set_trace_callback(statements.add)
+        return connection
+
+    clock = ManualClock()
+    store = open_store(database.url, Settings(), clock=clock)
+    await store.migrate()
+    await store.close()
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    store = open_store(database.url, Settings(), clock=clock)
+    submission = JobSubmission(tenant="acme", kind="reply", payload="{}", ordering_key="chat")
+    submitted = await store.enqueue(submission)
+    work = WorkFilter(lanes={Lane.STANDARD: submission.demand}, kinds=[("reply", 1)])
+    await store.ready(work)
+    job = await store.claim(submitted.job_id, owner="w", lease_seconds=1, tenant_limit=1)
+    assert job is not None
+    await store.settle(job, Settlement(state=JobState.SUCCEEDED))
+    await store.reclaim(limit=1)
+    await store.close()
+    monkeypatch.undo()
+
+    connection = sqlite3.connect(database.path)
+    scans = [
+        (detail, sql)
+        for sql in statements
+        if sql.startswith(("SELECT", "UPDATE"))
+        for *_, detail in connection.execute("EXPLAIN QUERY PLAN " + sql)
+        if detail.startswith("SCAN") and detail != "SCAN bounded"
+    ]
+    connection.close()
+    assert len(statements) > 8
+    assert scans == []
