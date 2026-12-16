@@ -4,9 +4,11 @@ import asyncio
 from collections.abc import Sequence
 from datetime import datetime
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Self
+from typing import Any, Self
 
+from fairlane.application.wakeup import WakeSignal, WakeTransport
 from fairlane.bootstrap.stores import open_store
+from fairlane.bootstrap.wakeups import open_redis
 from fairlane.configuration.settings import Settings
 from fairlane.domain.jobs.entities import HistoryEntry, Job, JobSubmission, Resolution
 from fairlane.domain.jobs.policies import SETTLED
@@ -14,19 +16,18 @@ from fairlane.domain.jobs.ports import Clock, JobStore, OperatorAction, Submitte
 from fairlane.domain.jobs.registration import JobDefinition
 from fairlane.errors import JobNotFoundError
 
-if TYPE_CHECKING:
-    from fairlane.application.wakeup import WakeSignal
-
-
 FIRST_PAUSE_SECONDS = 0.01
 
 
 class Client:
     """A producer's connection to the queue. Use it as an async context manager."""
 
-    def __init__(self, store: JobStore, settings: Settings) -> None:
+    def __init__(
+        self, store: JobStore, settings: Settings, transport: WakeTransport | None = None
+    ) -> None:
         self.store = store
         self.settings = settings
+        self.transport = transport
         self.signals: set[WakeSignal] = set()
 
     @classmethod
@@ -36,15 +37,22 @@ class Client:
         *,
         settings: Settings | None = None,
         pool: object | None = None,
+        redis_url: str | None = None,
+        redis_namespace: str = "default",
         clock: Clock | None = None,
     ) -> Self:
         """Open the database at ``url``. Connections are made on first use.
 
         Pass ``pool`` to share one your application already has. It stays open when the client
         closes.
+
+        ``redis_url`` adds wake-ups through Redis, so that workers in other processes start new
+        jobs without waiting for their next poll. Processes that share a queue must share the
+        ``redis_namespace``. Jobs are never stored in Redis and do not depend on it.
         """
         chosen = settings or Settings.load()
-        return cls(open_store(url, chosen, pool=pool, clock=clock), chosen)
+        transport = open_redis(redis_url, namespace=redis_namespace) if redis_url else None
+        return cls(open_store(url, chosen, pool=pool, clock=clock), chosen, transport)
 
     async def migrate(self) -> None:
         """Create or upgrade Fairlane's tables."""
@@ -95,6 +103,8 @@ class Client:
         """
         for signal in self.signals:
             signal.wake()
+        if self.transport is not None:
+            self.transport.publish()
 
     async def get(self, job_id: str, *, tenant: str) -> Job | None:
         """Read one job, or None when the tenant has no such job."""
@@ -163,6 +173,8 @@ class Client:
                 pause = min(2 * pause, self.settings.poll_seconds)
 
     async def close(self) -> None:
+        if self.transport is not None:
+            await self.transport.close()
         await self.store.close()
 
     async def __aenter__(self) -> Self:

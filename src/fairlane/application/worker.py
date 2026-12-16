@@ -11,7 +11,7 @@ from fairlane import _jitter
 from fairlane.application.claim import Intake
 from fairlane.application.execute import Executor, run_attempt, unconfirmed
 from fairlane.application.recover import RECLAIMED_PER_ROUND, LeaseKeeper
-from fairlane.application.wakeup import WakeSignal
+from fairlane.application.wakeup import WakeSignal, WakeTransport
 from fairlane.domain.jobs.context import JobContext
 from fairlane.domain.jobs.entities import Job, JobState, Profile
 from fairlane.domain.jobs.operations import Operation
@@ -60,6 +60,7 @@ class WorkerRunner:
         signal: WakeSignal,
         name: str,
         executors: Mapping[Profile, Executor],
+        transport: WakeTransport | None = None,
     ) -> None:
         self.name = name
         self._store = store
@@ -67,6 +68,7 @@ class WorkerRunner:
         self._timing = timing
         self._signal = signal
         self._executors = executors
+        self._transport = transport
         self._ledger = ResourceLedger(role.budget.usable)
         self._capacity_freed = asyncio.Condition()
         self._stopping = False
@@ -102,6 +104,8 @@ class WorkerRunner:
             asyncio.create_task(self._leases.run()),
             asyncio.create_task(self._store.listen(self._signal.wake)),
         ]
+        if self._transport is not None:
+            background.append(asyncio.create_task(self._transport.listen(self._signal.wake)))
         try:
             while not self._stopping:
                 await self._signal.wait(await self._round())

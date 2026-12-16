@@ -55,7 +55,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "examples/*" = ["T20"] # Examples print what they show.
 "src/fairlane/cli/*" = ["T20"] # The command line interface writes to the terminal.
-"src/fairlane/bootstrap/stores.py" = ["PLC0415"] # Loads only the selected backend's adapter.
+"src/fairlane/bootstrap/{stores,wakeups}.py" = ["PLC0415"] # Loads only what was selected.
 "src/fairlane/infrastructure/execution/child.py" = ["BLE001"] # Reports every handler error.
 "tests/support/engines.py" = ["PLC0415"] # Loads only the driver under test.
 "tests/**" = [
@@ -89,4 +89,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 filterwarnings = ["error"]
 strict_xfail = true
-markers = ["engine(*names): the test is written for these databases only"]
+markers = [
+    "engine(*names): the test is written for these databases only",
+    "redis: the test needs a Redis server and runs with --redis",
+]

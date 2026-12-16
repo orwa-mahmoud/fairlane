@@ -1,6 +1,8 @@
 """Tells an idle worker that it should look at the queue again."""
 
 import asyncio
+from collections.abc import Callable
+from typing import Protocol
 
 
 class WakeSignal:
@@ -24,3 +26,22 @@ class WakeSignal:
         except TimeoutError:
             return
         self._event.clear()
+
+
+class WakeTransport(Protocol):
+    """Carries hints between processes. Losing or repeating one must do no harm."""
+
+    @property
+    def degraded(self) -> bool:
+        """Whether hints currently fail to get through."""
+        ...
+
+    def publish(self) -> None:
+        """Send a hint soon, without waiting and without ever failing the caller."""
+        ...
+
+    async def listen(self, wake: Callable[[], None]) -> None:
+        """Call ``wake`` on every hint until cancelled."""
+        ...
+
+    async def close(self) -> None: ...

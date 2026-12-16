@@ -1,5 +1,6 @@
 """Fixtures for tests that need a real database."""
 
+import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -18,6 +19,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--engine", choices=list(ENGINES), default="sqlite", help="the database to test"
     )
+    parser.addoption("--redis", action="store_true", help="also run the tests that need Redis")
+
+
+REDIS_VARIABLE = "FAIRLANE_TEST_REDIS_URL"
 
 
 def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
@@ -31,11 +36,20 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     chosen = config.getoption("--engine")
     if problem := missing_target(chosen):
         raise pytest.UsageError(problem)
+    with_redis = config.getoption("--redis")
+    if with_redis and not os.environ.get(REDIS_VARIABLE):
+        raise pytest.UsageError(
+            f"The Redis tests need {REDIS_VARIABLE} to hold the URL of a Redis database set "
+            "aside for them. Nothing was tested with Redis."
+        )
     kept: list[pytest.Item] = []
     dropped: list[pytest.Item] = []
     for item in items:
         marker = item.get_closest_marker("engine")
-        (kept if marker is None or chosen in marker.args else dropped).append(item)
+        wanted = marker is None or chosen in marker.args
+        if item.get_closest_marker("redis") and not with_redis:
+            wanted = False
+        (kept if wanted else dropped).append(item)
     items[:] = kept
     config.hook.pytest_deselected(items=dropped)
 
@@ -59,6 +73,11 @@ async def client(database: Database) -> AsyncIterator[Client]:
     async with Client.connect(database.url) as connected:
         await connected.migrate()
         yield connected
+
+
+@pytest.fixture
+def redis_url() -> str:
+    return os.environ[REDIS_VARIABLE]
 
 
 @pytest.fixture

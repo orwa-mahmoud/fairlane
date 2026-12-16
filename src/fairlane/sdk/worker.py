@@ -58,6 +58,7 @@ class Worker:
                 drain_seconds=settings.drain_seconds,
             ),
             signal=self._signal,
+            transport=client.transport,
             name=self.name,
             executors=_executors(registry, chosen, settings.max_payload_bytes),
         )
