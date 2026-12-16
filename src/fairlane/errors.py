@@ -85,3 +85,39 @@ class InvalidTransitionError(FairlaneError):
         super().__init__(f"A job that is {current} cannot become {target}.")
         self.current = current
         self.target = target
+
+
+class IdempotencyConflictError(FairlaneError):
+    """An idempotency key was reused for different work."""
+
+    def __init__(self, key: str, job_id: str) -> None:
+        super().__init__(
+            f"The idempotency key already belongs to job {job_id} with different input. "
+            "Use a new key for new work."
+        )
+        self.key = key
+        self.job_id = job_id
+
+
+class StoreError(FairlaneError):
+    """The database could not complete an operation."""
+
+
+class StoreBusyError(StoreError):
+    """The database was busy for longer than the configured wait. Trying again is safe."""
+
+
+class SchemaError(StoreError):
+    """The stored tables do not match what this release understands."""
+
+    def __init__(self, found: int, supported: int) -> None:
+        super().__init__(
+            f"The database has Fairlane schema version {found} and this release uses {supported}. "
+            + (
+                "Upgrade Fairlane before using this database."
+                if found > supported
+                else "Run 'fairlane migrate' first."
+            )
+        )
+        self.found = found
+        self.supported = supported

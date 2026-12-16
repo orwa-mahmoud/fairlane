@@ -43,7 +43,7 @@ def pick(candidates: list[Candidate], free: Resources) -> Decision:
 
 
 def test_random_mixtures_fill_the_worker_without_overcommitting() -> None:
-    random_source = random.Random(7)  # noqa: S311 - a reproducible workload, not a secret.
+    random_source = random.Random(7)
     for _ in range(200):
         ledger = ResourceLedger(USABLE)
         waiting = [

@@ -1,0 +1,109 @@
+"""Submitting jobs, on every database."""
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from fairlane import Client, JobState
+from fairlane.errors import IdempotencyConflictError
+from support.databases import Database
+from support.jobs import Message, export, reply
+
+AWKWARD_TEXT = "مرحبا 👋 'quoted' \"double\" \\ back\nline"
+
+
+async def test_stored_job_reads_back_exactly(client: Client) -> None:
+    due = datetime.now(UTC) + timedelta(days=1, microseconds=1)
+    submitted = await client.enqueue(
+        reply,
+        Message(AWKWARD_TEXT),
+        tenant="acme",
+        due_at=due,
+        priority=7,
+        ordering_key="chat-é",
+        idempotency_key="request-1",
+    )
+    job = await client.get(submitted.job_id, tenant="acme")
+    assert job is not None
+    assert reply.payloads.decode(job.submission.payload) == Message(AWKWARD_TEXT)
+    assert (job.state, job.due_at, job.submission.due_at) == (JobState.SCHEDULED, due, due)
+    assert job.submission.demand == reply.options.demand
+    assert (job.submission.priority, job.submission.ordering_key) == (7, "chat-é")
+
+
+async def test_job_is_invisible_to_other_tenants(client: Client) -> None:
+    submitted = await client.enqueue(reply, Message("hi"), tenant="acme")
+    assert await client.get(submitted.job_id, tenant="globex") is None
+
+
+@pytest.mark.parametrize("commit", [True, False])
+async def test_job_shares_the_fate_of_the_business_row(
+    client: Client, database: Database, commit: bool
+) -> None:
+    setup = await database.begin()
+    await setup.run("CREATE TABLE orders (number INTEGER)")
+    await setup.commit()
+    await setup.close()
+
+    transaction = await database.begin()
+    await transaction.run("INSERT INTO orders (number) VALUES (1)")
+    submitted = await client.enqueue(
+        reply,
+        Message("order 1"),
+        tenant="acme",
+        idempotency_key="order-1",
+        connection=transaction.connection,
+    )
+    assert await client.get(submitted.job_id, tenant="acme") is None
+    await (transaction.commit() if commit else transaction.rollback())
+    await transaction.close()
+
+    stored = await client.get(submitted.job_id, tenant="acme")
+    orders = await database.rows("SELECT number FROM orders")
+    assert (stored is not None, len(orders)) == (commit, int(commit))
+    repeated = await client.enqueue(
+        reply, Message("order 1"), tenant="acme", idempotency_key="order-1"
+    )
+    assert repeated.replayed is commit
+    assert (repeated.job_id == submitted.job_id) is commit
+
+
+async def test_racing_duplicates_create_one_job(client: Client, database: Database) -> None:
+    async with Client.connect(database.url) as other:
+        results = await asyncio.gather(
+            *(
+                producer.enqueue(reply, Message("hi"), tenant="acme", idempotency_key="k")
+                for producer in (client, other) * 10
+            )
+        )
+    assert len({result.job_id for result in results}) == 1
+    assert sum(not result.replayed for result in results) == 1
+    assert await database.rows("SELECT COUNT(*) FROM fairlane_jobs") == [(1,)]
+
+
+async def test_reused_key_with_new_payload_is_refused(client: Client) -> None:
+    first = await client.enqueue(reply, Message("a"), tenant="acme", idempotency_key="k")
+    with pytest.raises(IdempotencyConflictError) as caught:
+        await client.enqueue(reply, Message("b"), tenant="acme", idempotency_key="k")
+    assert caught.value.job_id == first.job_id
+
+
+async def test_keys_are_scoped_exactly(client: Client) -> None:
+    """Tenant, kind, letter case and accents all separate one key from another."""
+    results = [
+        await client.enqueue(reply, Message("a"), tenant="acme", idempotency_key="key"),
+        await client.enqueue(reply, Message("b"), tenant="globex", idempotency_key="key"),
+        await client.enqueue(export, Message("c"), tenant="acme", idempotency_key="key"),
+        await client.enqueue(reply, Message("d"), tenant="acme", idempotency_key="KEY"),
+        await client.enqueue(reply, Message("e"), tenant="acme", idempotency_key="kéy"),
+        await client.enqueue(reply, Message("f"), tenant="Acme", idempotency_key="key"),
+    ]
+    assert not any(result.replayed for result in results)
+
+
+async def test_migrating_from_two_processes_at_once_is_safe(database: Database) -> None:
+    async with Client.connect(database.url) as first, Client.connect(database.url) as second:
+        await asyncio.gather(first.migrate(), second.migrate())
+        await first.migrate()
+        await second.enqueue(reply, Message("hi"), tenant="acme")

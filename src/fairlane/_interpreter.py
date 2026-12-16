@@ -1,4 +1,7 @@
-"""Interpreter check. Keep the syntax readable by interpreters older than the supported range."""
+"""Refuses an unsupported interpreter when the package is imported.
+
+Keep this file readable by interpreters older than the supported range.
+"""
 
 import re
 import sys
@@ -16,11 +19,8 @@ def unsupported_interpreter_message(requires_python, running):
     )
 
 
-def require_supported_interpreter():
-    # type: () -> None
-    """Stop the import with a readable message on an unsupported interpreter."""
-    message = unsupported_interpreter_message(
-        metadata("fairlane")["Requires-Python"], (sys.version_info[0], sys.version_info[1])
-    )
-    if message is not None:
-        raise RuntimeError(message)
+_message = unsupported_interpreter_message(
+    metadata("fairlane")["Requires-Python"], (sys.version_info[0], sys.version_info[1])
+)
+if _message is not None:
+    raise RuntimeError(_message)

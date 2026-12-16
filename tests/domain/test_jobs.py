@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
+from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -171,19 +172,20 @@ def test_profile_must_match_the_handler() -> None:
         {"max_attempts": 0},
         {"payload_version": True},
         {"demand": Resources(tasks=2)},
-        {"due_at": datetime(2026, 1, 1)},  # noqa: DTZ001 - a time without a zone is the case.
+        {"due_at": datetime.fromisoformat("2026-01-01T00:00:00")},
         {"due_at": datetime(2026, 3, 29, 1, 30, tzinfo=ZoneInfo("Europe/London"))},
     ],
 )
-def test_impossible_submission_is_rejected(change: dict[str, object]) -> None:
+def test_impossible_submission_is_rejected(change: dict[str, Any]) -> None:
+    valid = {"tenant": "acme", "kind": "reply", "payload": "{}"}
     with pytest.raises(InvalidJobError):
-        JobSubmission(**{"tenant": "acme", "kind": "reply", "payload": "{}"} | change)  # type: ignore[arg-type]
+        JobSubmission(**(valid | change))
 
 
 @pytest.mark.parametrize("amount", [-1, 1.5, True])
-def test_impossible_resource_amount_is_rejected(amount: float) -> None:
+def test_impossible_resource_amount_is_rejected(amount: Any) -> None:
     with pytest.raises(InvalidResourcesError, match="memory_mib"):
-        Resources(memory_mib=amount)  # type: ignore[arg-type]
+        Resources(memory_mib=amount)
 
 
 def test_finished_work_cannot_run_again_without_an_operator() -> None:

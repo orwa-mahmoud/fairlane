@@ -21,6 +21,10 @@ class Settings:
     """Limits and intervals. Names end in their unit."""
 
     max_payload_bytes: int = 64 * 1024
+    pool_size: int = 5
+    """Connections one process opens for short reads and writes."""
+    database_wait_seconds: float = 10.0
+    """How long to wait for a lock held by another writer."""
 
     def __post_init__(self) -> None:
         for field in fields(self):
