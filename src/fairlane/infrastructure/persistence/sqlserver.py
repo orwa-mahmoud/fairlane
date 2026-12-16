@@ -187,6 +187,15 @@ class SqlServerStore(SqlStore):
             yield session
 
     @override
+    async def _has_schema(self, session: Session) -> bool:
+        rows = await session.rows("SELECT OBJECT_ID('fairlane_schema') AS found")
+        return rows[0]["found"] is not None
+
+    @override
+    def delete_from(self, table: str) -> str:
+        return " ".join(("DELETE x FROM", table, "x"))
+
+    @override
     async def _database_now(self, session: Session) -> int:
         rows = await session.rows(
             "SELECT DATEDIFF_BIG(MICROSECOND, '1970-01-01', SYSUTCDATETIME()) AS instant"

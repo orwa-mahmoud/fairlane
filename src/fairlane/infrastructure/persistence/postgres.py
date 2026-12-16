@@ -198,6 +198,11 @@ class PostgresStore(SqlStore):
             yield session
 
     @override
+    async def _has_schema(self, session: Session) -> bool:
+        rows = await session.rows("SELECT to_regclass('fairlane_schema') IS NOT NULL AS found")
+        return bool(rows[0]["found"])
+
+    @override
     async def _database_now(self, session: Session) -> int:
         # clock_timestamp moves during a transaction, so time spent waiting for a lock counts.
         rows = await session.rows(

@@ -16,6 +16,7 @@ from fairlane.domain.jobs.entities import (
     validate_name,
 )
 from fairlane.domain.jobs.operations import Operation
+from fairlane.domain.jobs.retention import RetentionStore
 from fairlane.domain.schedules.ports import ScheduleStore
 from fairlane.domain.scheduling.ports import Candidate
 from fairlane.domain.scheduling.resources import Resources
@@ -86,11 +87,15 @@ class Step:
     result: str | None = field(default=None, repr=False)
 
 
-class JobStore(ScheduleStore, Protocol):
+class JobStore(ScheduleStore, RetentionStore, Protocol):
     """Durable job storage. Each call is one short transaction unless a connection is given."""
 
     async def migrate(self) -> None:
         """Create or upgrade the tables. Safe to run from several processes at once."""
+        ...
+
+    async def check_schema(self) -> None:
+        """Raise ``SchemaError`` unless the tables are exactly what this release uses."""
         ...
 
     async def enqueue(

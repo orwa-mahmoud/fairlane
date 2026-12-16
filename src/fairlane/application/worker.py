@@ -100,7 +100,8 @@ class WorkerRunner:
         self._signal.wake()
 
     async def run(self) -> None:
-        """Work until stopped, then drain."""
+        """Work until stopped, then drain. Nothing is touched when the schema does not fit."""
+        await self._store.check_schema()
         background = [
             asyncio.create_task(self._leases.run()),
             asyncio.create_task(self._store.listen(self._signal.wake)),

@@ -1,0 +1,57 @@
+"""How long finished work is kept."""
+
+from dataclasses import dataclass, fields
+from typing import Protocol
+
+from fairlane.errors import ConfigurationError
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Retention:
+    """Ages in days after which stored rows may be deleted. None keeps them for ever.
+
+    Work that is unfinished or uncertain is never deleted, and neither is its history or its
+    idempotency key, whatever their age.
+    """
+
+    succeeded_days: float | None = 7
+    """Succeeded jobs with their results, counted from when they finished."""
+    failed_days: float | None = 30
+    """Failed and cancelled jobs, counted from when they ended. They cannot be retried after."""
+    history_days: float | None = 30
+    """Ended attempts and operator actions. They may outlive their job."""
+    key_days: float | None = 30
+    """Idempotency keys, counted from the submission. They may outlive their job, and the key of a
+    failed job lasts at least as long as the job, which can still be retried."""
+
+    def __post_init__(self) -> None:
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if value is not None and not value >= 0:
+                raise ConfigurationError(f"{field.name} cannot be negative.")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Cleanup:
+    """How many rows a cleanup deleted, or would delete."""
+
+    succeeded: int = 0
+    failed: int = 0
+    history: int = 0
+    keys: int = 0
+
+
+class RetentionStore(Protocol):
+    """Deletes what a retention policy no longer needs."""
+
+    async def preview_cleanup(self, retention: Retention, *, tenant: str | None) -> Cleanup:
+        """Count what ``clean_up`` would delete now."""
+        ...
+
+    async def clean_up(self, retention: Retention, *, tenant: str | None) -> Cleanup:
+        """Delete expired rows in small transactions. Stopping half way loses nothing.
+
+        Each deletion checks again that the row is still expired, so a job that was retried
+        since it was found stays.
+        """
+        ...

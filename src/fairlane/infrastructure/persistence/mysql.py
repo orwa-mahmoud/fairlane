@@ -246,6 +246,14 @@ class MysqlStore(SqlStore):
             return
 
     @override
+    async def _has_schema(self, session: Session) -> bool:
+        return bool(await session.rows("SHOW TABLES LIKE 'fairlane\\_schema'"))
+
+    @override
+    def delete_from(self, table: str) -> str:
+        return " ".join(("DELETE x FROM", table, "x"))
+
+    @override
     async def _database_now(self, session: Session) -> int:
         rows = await session.rows(
             "SELECT TIMESTAMPDIFF(MICROSECOND, '1970-01-01', UTC_TIMESTAMP(6)) AS instant"

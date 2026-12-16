@@ -14,6 +14,7 @@ from fairlane.domain.jobs.entities import HistoryEntry, Job, JobSubmission, Reso
 from fairlane.domain.jobs.policies import SETTLED
 from fairlane.domain.jobs.ports import Clock, JobStore, OperatorAction, Submitted
 from fairlane.domain.jobs.registration import JobDefinition
+from fairlane.domain.jobs.retention import Cleanup, Retention
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
 from fairlane.errors import JobNotFoundError
@@ -202,6 +203,18 @@ class Client:
     async def delete_schedule(self, name: str, *, tenant: str) -> None:
         """End a schedule. Cancel jobs it already submitted with ``cancel``."""
         await self.store.delete_schedule(name, tenant=tenant)
+
+    async def preview_cleanup(self, retention: Retention, *, tenant: str | None = None) -> Cleanup:
+        """Count the rows ``clean_up`` would delete, for one tenant or for all."""
+        return await self.store.preview_cleanup(retention, tenant=tenant)
+
+    async def clean_up(self, retention: Retention, *, tenant: str | None = None) -> Cleanup:
+        """Delete finished work that is older than ``retention`` allows.
+
+        Run it regularly, for example from a recurring job. It works in small transactions and
+        can be stopped and repeated at any time.
+        """
+        return await self.store.clean_up(retention, tenant=tenant)
 
     async def wait(self, job_id: str, *, tenant: str, timeout_seconds: float | None = None) -> Job:
         """Return the job once it has finished or needs an operator.

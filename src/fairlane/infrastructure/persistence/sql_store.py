@@ -49,6 +49,7 @@ from fairlane.errors import (
     StaleJobError,
     StoreConflictError,
 )
+from fairlane.infrastructure.persistence.retention_queries import RetentionQueries
 from fairlane.infrastructure.persistence.schedule_queries import ScheduleQueries
 from fairlane.infrastructure.persistence.schema import (
     SCHEMA_VERSION,
@@ -111,7 +112,7 @@ def claimable_job(*, table_hint: str = "", suffix: str = "") -> str:
     return "".join(parts)
 
 
-class SqlStore(ScheduleQueries):
+class SqlStore(ScheduleQueries, RetentionQueries):
     """Job storage over any database that provides sessions."""
 
     types: ClassVar[TypeNames]
@@ -422,6 +423,17 @@ class SqlStore(ScheduleQueries):
 
         The version table exists. Where the database allows it, everything is one transaction.
         """
+
+    async def check_schema(self) -> None:
+        async with self._read() as session:
+            exists = await self._has_schema(session)
+            current = await self._schema_version(session) if exists else 0
+        if current != SCHEMA_VERSION:
+            raise SchemaError(current, SCHEMA_VERSION)
+
+    @abstractmethod
+    async def _has_schema(self, session: Session) -> bool:
+        """Tell whether the version table exists."""
 
     async def _schema_version(self, session: Session) -> int:
         rows = await session.rows("SELECT MAX(version) AS version FROM fairlane_schema")

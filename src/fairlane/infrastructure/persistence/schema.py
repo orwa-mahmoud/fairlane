@@ -85,6 +85,7 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
         " ON fairlane_jobs (tenant, ordering_key, state, sequence)",
         "CREATE INDEX fairlane_jobs_due ON fairlane_jobs (state, due_at, sequence)",
         "CREATE INDEX fairlane_jobs_leased ON fairlane_jobs (state, lease_expires_at, sequence)",
+        "CREATE INDEX fairlane_jobs_finished ON fairlane_jobs (state, finished_at)",
         """
         CREATE TABLE fairlane_history (
             sequence {sequence},
@@ -99,6 +100,7 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
             started_at {instant} NULL
         ) {table}
         """,
+        "CREATE INDEX fairlane_history_age ON fairlane_history (at, sequence)",
         "CREATE INDEX fairlane_history_job ON fairlane_history (job_id, sequence)",
         """
         CREATE TABLE fairlane_steps (
@@ -154,6 +156,7 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
             PRIMARY KEY (tenant, kind, idempotency_key)
         ) {keyed_table}
         """,
+        "CREATE INDEX fairlane_keys_age ON fairlane_idempotency_keys (created_at)",
     ),
 }
 

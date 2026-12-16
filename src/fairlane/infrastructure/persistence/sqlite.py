@@ -135,6 +135,14 @@ class SqliteStore(SqlStore):
         return _CallerSession(connection)
 
     @override
+    async def _has_schema(self, session: Session) -> bool:
+        return bool(
+            await session.rows(
+                "SELECT 1 AS found FROM sqlite_master WHERE name = 'fairlane_schema'"
+            )
+        )
+
+    @override
     async def _database_now(self, session: Session) -> int:
         # The file and the process share one host clock.
         return time.time_ns() // 1000
