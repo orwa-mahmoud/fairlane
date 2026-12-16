@@ -7,6 +7,7 @@ not tested.
 """
 
 import argparse
+import asyncio
 import hashlib
 import os
 import shutil
@@ -17,15 +18,18 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from support.engines import ENGINES, missing_target, open_database
+
 ROOT = Path(__file__).parents[1]
 PYTHONS = ("3.12", "3.14")
 """The oldest and the newest supported version."""
 EXTRAS = {
-    "postgres": ("asyncpg", "FAIRLANE_TEST_POSTGRES_URL"),
-    "mysql": ("asyncmy", "FAIRLANE_TEST_MYSQL_URL"),
-    "sqlserver": ("mssql_python", "FAIRLANE_TEST_SQLSERVER_URL"),
-    "redis": ("redis", None),
+    "postgres": "asyncpg",
+    "mysql": "asyncmy",
+    "sqlserver": "mssql_python",
+    "redis": "redis",
 }
+"""The module that each extra installs."""
 FORBIDDEN_PARTS = (".env", ".git", ".venv", "__pycache__", "tests", "benchmarks", "AGENTS.md")
 
 
@@ -99,23 +103,32 @@ def consume(work: Path, interpreter: Path, url: str) -> str:
 
 def check_extra(work: Path, wheel: Path, extra: str) -> str:
     """Install one extra and prove that it brings its own driver and no other."""
-    module, variable = EXTRAS[extra]
+    module = EXTRAS[extra]
     interpreter = environment(
         work, f"extra-{extra}", PYTHONS[0], f"fairlane[{extra}] @ {wheel.as_uri()}"
     )
     program = (
         "from importlib.util import find_spec;"
-        f"print(' '.join(m for m in {[m for m, _ in EXTRAS.values()]!r} if find_spec(m)))"
+        f"print(' '.join(m for m in {[*EXTRAS.values()]!r} if find_spec(m)))"
     )
     found = run(str(interpreter), "-c", program, folder=work).split()
     if found != [module]:
         raise RehearsalError(f"fairlane[{extra}] brought {found} instead of {module} alone")
-    if variable is None:
+    if extra not in ENGINES:
         return "installs alone"
-    url = os.environ.get(variable)
-    if not url:
-        return f"installs alone. NOT TESTED on a server: {variable} is not set"
-    return f"installs alone, {consume(work, interpreter, url)}"
+    if missing := missing_target(extra):
+        return f"installs alone. NOT TESTED on a server: {missing}"
+    return f"installs alone, {asyncio.run(_consume_on_server(work, interpreter, extra))}"
+
+
+async def _consume_on_server(work: Path, interpreter: Path, engine: str) -> str:
+    """Use a database that is created for this rehearsal and dropped after it."""
+    database = open_database(engine, work)
+    await database.create()
+    try:
+        return await asyncio.to_thread(consume, work, interpreter, database.url)
+    finally:
+        await database.drop()
 
 
 def main() -> int:
