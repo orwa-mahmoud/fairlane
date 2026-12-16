@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Final
 
@@ -205,8 +206,7 @@ async def second_tenant(site: Site, trial: Trial) -> None:
         await client.migrate()
         await _submit(client, jobs, [Request("flood", None)] * site.options.queue_depth)
         async with working(client, jobs, tasks=site.options.concurrency):
-            while not site.started:
-                await asyncio.sleep(0)
+            await _until(lambda: bool(site.started))
             with measured(trial, [client]):
                 for _ in range(trial.expected_samples):
                     before = time.monotonic()
@@ -309,10 +309,7 @@ async def replacement(site: Site, trial: Trial) -> None:
                 async with worker_command(site, f"first-{number}") as first:
                     work = Work(str(trace), 0.5)
                     submitted = await client.enqueue(repeatable, work, tenant="a")
-                    while True:
-                        if _begins(trace, submitted.job_id):
-                            break
-                        await asyncio.sleep(0.01)
+                    await _until(partial(_has_begun, trace, submitted.job_id))
                     async with worker_command(site, f"second-{number}"):
                         first.kill()
                         killed = time.monotonic()
@@ -367,6 +364,19 @@ async def worker_command(site: Site, name: str) -> AsyncIterator[asyncio.subproc
         if process.returncode is None:
             process.kill()
         await process.wait()
+
+
+async def _until(condition: Callable[[], bool]) -> None:
+    """Wait for something that another task or process is about to make true."""
+    async with asyncio.timeout(60):
+        while True:
+            if condition():
+                return
+            await asyncio.sleep(0.001)
+
+
+def _has_begun(trace: Path, job_id: str) -> bool:
+    return bool(_begins(trace, job_id))
 
 
 def _begins(trace: Path, job_id: str) -> list[float]:
