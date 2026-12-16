@@ -18,10 +18,10 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-postgres = ["asyncpg>=0.31"]
-mysql = ["asyncmy>=0.2.11"]
-sqlserver = ["mssql-python>=1.10"]
-redis = ["redis>=7.1"]
+postgres = ["asyncpg>=0.32"]
+mysql = ["asyncmy>=0.3"]
+sqlserver = ["mssql-python>=1.19"]
+redis = ["redis>=8.2"]
 
 [project.scripts]
 fairlane = "fairlane.cli.main:main"
@@ -53,7 +53,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"checks.py" = ["PLW1510", "S603", "T20"] # Runs fixed commands and reads their status itself.
+"{checks,tools/*}.py" = ["PLW1510", "S603", "T20"] # Runs fixed commands and reads their status itself.
 "benchmarks/*" = ["S311", "S603", "T20"] # A developer's tool that prints and runs fixed commands.
 "examples/*" = ["T20"] # Examples print what they show.
 "src/fairlane/cli/*" = ["T20"] # The command line interface writes to the terminal.

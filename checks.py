@@ -21,7 +21,7 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).parent
 PYTHON = sys.executable
-CODE = ("src", "tests", "benchmarks", "examples", "checks.py")
+CODE = ("src", "tests", "tools", "benchmarks", "examples", "checks.py")
 DOCUMENT_SUFFIXES = (".md",)
 DOCUMENT_FOLDERS = ("docs", "examples")
 
@@ -59,7 +59,7 @@ def engine(name: str, variable: str, module: str) -> Group:
 STYLE = (
     (PYTHON, "-m", "ruff", "format", "--check", *CODE),
     (PYTHON, "-m", "ruff", "check", *CODE),
-    (PYTHON, "-m", "mypy", "src", "tests", "benchmarks", "examples", "checks.py"),
+    (PYTHON, "-m", "mypy", *CODE),
 )
 
 GROUPS = {
@@ -111,6 +111,11 @@ GROUPS = {
             (PYTHON, "-m", "benchmarks", "run", workload, "--trials", "1", "--jobs", "40")
             for workload in ("idle-start", "waits", "ordering", "delayed", "failure")
         ),
+    ),
+    "distribution": Group(
+        proves="that the built archives install and work outside the repository",
+        commands=((PYTHON, "-m", "tools.distribution"),),
+        programs=("uv",),
     ),
     "workflows": Group(
         proves="the syntax of the CI workflows",
