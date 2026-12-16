@@ -36,6 +36,10 @@ from fairlane.domain.scheduling.roles import WorkerRole
 
 jobs = JobRegistry()
 
+LARGE_DELAY: Final = "large job start delay"
+REPLY_DELAY: Final = "reply start delay"
+REPLY_P95: Final = "p95 reply start delay"
+
 REPLY_SECONDS: Final = 0.03
 BULK_SECONDS: Final = 0.02
 EXPORT_SECONDS: Final = 0.8
@@ -126,16 +130,16 @@ def bounds() -> dict[str, float]:
     its hold begins and then for the longest running job.
     """
     return {
-        "p95 reply start delay": REPLY_SECONDS + ROUND_ALLOWANCE_SECONDS,
-        "large job start delay": HOLD_SECONDS + EXPORT_SECONDS + 1.0,
+        REPLY_P95: REPLY_SECONDS + ROUND_ALLOWANCE_SECONDS,
+        LARGE_DELAY: HOLD_SECONDS + EXPORT_SECONDS + 1.0,
     }
 
 
 async def mixed(site: Site, trial: Trial, roles: Sequence[WorkerRole]) -> None:
     trial.bounds = bounds()
     trial.sample_counts = {
-        "reply start delay": REPLIES,
-        "large job start delay": 1,
+        REPLY_DELAY: REPLIES,
+        LARGE_DELAY: 1,
         "export start delay": EXPORTS,
         "scheduled job start delay": SCHEDULES,
     }
@@ -217,7 +221,7 @@ async def _drive(site: Site, client: Client, trial: Trial) -> None:
     if large_job is None or stuck is None:
         raise AssertionError
     waited = await _finished(client, "large", large_job.job_id)
-    trial.add("large job start delay", _start_delay(waited))
+    trial.add(LARGE_DELAY, _start_delay(waited))
 
     explanation = await client.explain(stuck.job_id, tenant="large")
     if explanation.reason is not WaitReason.UNSCHEDULABLE:
@@ -226,7 +230,7 @@ async def _drive(site: Site, client: Client, trial: Trial) -> None:
     last_start: dict[int, Any] = {}
     for tenant, conversation, job_id in replies:
         job = await _finished(client, tenant, job_id)
-        trial.add("reply start delay", _start_delay(job))
+        trial.add(REPLY_DELAY, _start_delay(job))
         started = job.started_at
         if conversation in last_start and started < last_start[conversation]:
             trial.problems.append(f"conversation {conversation} ran out of order")
@@ -284,10 +288,10 @@ async def _sample_children(trial: Trial) -> None:
 
 def _judge(trial: Trial) -> None:
     """Compare the samples with the bounds that were set before the run."""
-    replies = sorted(trial.samples.get("reply start delay", [float("inf")]))
+    replies = sorted(trial.samples.get(REPLY_DELAY, [float("inf")]))
     achieved = {
-        "p95 reply start delay": replies[int(0.95 * len(replies)) - 1],
-        "large job start delay": max(trial.samples.get("large job start delay", [float("inf")])),
+        REPLY_P95: replies[int(0.95 * len(replies)) - 1],
+        LARGE_DELAY: max(trial.samples.get(LARGE_DELAY, [float("inf")])),
     }
     trial.figures |= {f"achieved {name}": value for name, value in achieved.items()}
     trial.missed_bounds = [

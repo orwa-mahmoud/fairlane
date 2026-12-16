@@ -3,6 +3,7 @@
 from dataclasses import dataclass, fields
 from typing import Protocol
 
+from fairlane._numbers import is_zero_or_more
 from fairlane.errors import ConfigurationError
 
 
@@ -27,7 +28,7 @@ class Retention:
     def __post_init__(self) -> None:
         for field in fields(self):
             value = getattr(self, field.name)
-            if value is not None and not value >= 0:
+            if value is not None and not is_zero_or_more(value):
                 raise ConfigurationError(f"{field.name} cannot be negative.")
 
 

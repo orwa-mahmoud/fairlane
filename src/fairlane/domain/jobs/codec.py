@@ -212,7 +212,7 @@ def _enumeration(kind: type[Enum]) -> _Shape:
         return raw
 
     def decode(value: Any, path: str) -> Enum:
-        for member in kind:
+        for member in kind.__members__.values():
             if type(member.value) is type(value) and member.value == value:
                 return member
         raise _wrong(path, f"a {kind.__name__}")

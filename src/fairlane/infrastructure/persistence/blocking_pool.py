@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Any, Protocol
 
+from fairlane._finish import finish
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 
 logger = logging.getLogger("fairlane.store")
@@ -31,11 +32,9 @@ class Lent[ConnectionT: BlockingConnection]:
         self._thread = thread
 
     async def call[T](self, work: Callable[[ConnectionT], T]) -> T:
-        """Run blocking work on the connection's thread, and wait for its end even if cancelled.
-
-        A cancelled caller must not hand the connection back while its thread still uses it.
-        """
-        return await _finish(self._thread, lambda: work(self.raw))
+        """Run blocking work on the connection's thread, and wait for its end even if cancelled."""
+        loop = asyncio.get_running_loop()
+        return await finish(loop.run_in_executor(self._thread, work, self.raw))
 
     async def close(self) -> None:
         try:
@@ -93,7 +92,8 @@ class BlockingPool[ConnectionT: BlockingConnection]:
     async def _open(self) -> Lent[ConnectionT]:
         thread = ThreadPoolExecutor(1, thread_name_prefix="fairlane-database")
         try:
-            return Lent(await _finish(thread, self._connect), thread)
+            loop = asyncio.get_running_loop()
+            return Lent(await finish(loop.run_in_executor(thread, self._connect)), thread)
         except BaseException:
             thread.shutdown(wait=False)
             raise
@@ -106,17 +106,3 @@ async def _roll_back(lent: Lent[Any]) -> None:
     except Exception:
         lent.broken = True
         logger.exception("A connection could not roll back and is replaced.")
-
-
-async def _finish[T](thread: ThreadPoolExecutor, work: Callable[[], T]) -> T:
-    future = asyncio.get_running_loop().run_in_executor(thread, work)
-    try:
-        return await asyncio.shield(future)
-    except asyncio.CancelledError:
-        while not future.done():
-            try:
-                await asyncio.wait([future])
-            except asyncio.CancelledError:
-                continue
-        future.exception()
-        raise

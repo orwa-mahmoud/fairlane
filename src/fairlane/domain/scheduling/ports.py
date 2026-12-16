@@ -6,6 +6,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
+from fairlane._numbers import is_positive
 from fairlane.domain.jobs.entities import Lane
 from fairlane.domain.scheduling.resources import Dimension, Resources
 from fairlane.errors import ConfigurationError
@@ -66,7 +67,7 @@ class SchedulingPolicy:
     """Relative shares. A tenant that is not listed weighs 1."""
 
     def __post_init__(self) -> None:
-        if not self.aging_seconds > 0 or not self.hold_after_seconds > 0:
+        if not (is_positive(self.aging_seconds) and is_positive(self.hold_after_seconds)):
             raise ConfigurationError("Aging and hold times must be greater than zero.")
         if any(
             limit < 1 for limit in (*self.tenant_limits.values(), *self.tenant_weights.values())

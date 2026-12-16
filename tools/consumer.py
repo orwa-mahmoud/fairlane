@@ -11,6 +11,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+JOBS = "application:jobs"
 APPLICATION = """
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,7 +47,7 @@ def fairlane(*arguments: str, expect: int = 0) -> dict[str, object]:
 
 def with_worker(action: str, job_id: str, *, expect: int = 0) -> None:
     """Start a worker, wait for one job and stop the worker again."""
-    command = [str(Path(sys.executable).with_name("fairlane")), "worker", "application:jobs"]
+    command = [str(Path(sys.executable).with_name("fairlane")), "worker", JOBS]
     worker = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         fairlane(action, job_id, "--tenant", "acme", "--timeout", "40", expect=expect)
@@ -71,7 +72,7 @@ def main() -> None:
     if not isinstance(runs, list) or datetime.fromisoformat(runs[0]) <= datetime.now(UTC):
         raise SystemExit("the time zone data does not work")
 
-    job = str(fairlane("enqueue", "application:jobs", "guarded", payload, *tenant)["job_id"])
+    job = str(fairlane("enqueue", JOBS, "guarded", payload, *tenant)["job_id"])
     with_worker("wait", job, expect=1)
     failed = fairlane("show", job, *tenant)
     flag.touch()
@@ -82,7 +83,7 @@ def main() -> None:
     if (shown["state"], shown["result"]) != ("succeeded", "done"):
         raise SystemExit(f"unexpected job: {shown}")
 
-    computed = fairlane("enqueue", "application:jobs", "compute", payload, *tenant)
+    computed = fairlane("enqueue", JOBS, "compute", payload, *tenant)
     with_worker("wait", str(computed["job_id"]))
     backend = os.environ["FAIRLANE_DATABASE_URL"].partition(":")[0]
     print(f"round trip, repair and child process work on {backend}")

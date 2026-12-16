@@ -1,6 +1,6 @@
 """How much a worker may use, and the ledger of what its jobs hold."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from fairlane.domain.jobs.entities import Lane
 from fairlane.domain.scheduling.resources import Dimension, Resources
@@ -38,10 +38,11 @@ class WorkerBudget:
         """What jobs may reserve."""
         remaining = self.limit - self.overhead
         keep = PERCENT - self.headroom_percent
-        return replace(
-            remaining,
+        return Resources(
             cpu_millicores=remaining.cpu_millicores * keep // PERCENT,
             memory_mib=remaining.memory_mib * keep // PERCENT,
+            tasks=remaining.tasks,
+            processes=remaining.processes,
         )
 
 
@@ -119,4 +120,4 @@ class ResourceLedger:
 def _held(reservation: _Reservation) -> Resources:
     if reservation.cpu_held:
         return reservation.demand
-    return replace(reservation.demand, cpu_millicores=0)
+    return reservation.demand - Resources(cpu_millicores=reservation.demand.cpu_millicores)

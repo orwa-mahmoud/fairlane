@@ -36,6 +36,7 @@ async def print_message(context: JobContext, message: Message) -> str:
 @jobs.job("post", Message)
 async def post_letter(context: JobContext, message: Message) -> str:
     async def send() -> None:
+        await asyncio.sleep(0.01)  # The time the post office needs.
         Outside.letters_sent += 1
         raise ConnectionResetError  # The letter went out, but no answer came back.
 

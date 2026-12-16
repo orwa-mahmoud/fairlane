@@ -77,14 +77,11 @@ class Recurrence:
         recurrence = cls(
             rule=" ".join(fields),
             zone=zone,
-            _minutes=tuple(sorted(_members("minute", minute, 0, 59))),
-            _hours=tuple(sorted(_members("hour", hour, 0, 23))),
-            _days=_members("day of month", day, 1, 31),
-            _months=_members("month", month, 1, 12, _MONTHS),
-            _weekdays=frozenset(
-                number % _SUNDAY
-                for number in _members("day of week", weekday, 0, _SUNDAY, _WEEKDAYS)
-            ),
+            _minutes=tuple(sorted(_MINUTE.members(minute))),
+            _hours=tuple(sorted(_HOUR.members(hour))),
+            _days=_DAY_OF_MONTH.members(day),
+            _months=_MONTH.members(month),
+            _weekdays=frozenset(number % _SUNDAY for number in _DAY_OF_WEEK.members(weekday)),
             _either_day=not day.startswith("*") and not weekday.startswith("*"),
             _every_hour=hour == "*",
         )
@@ -173,33 +170,57 @@ def _clock_change(low: datetime, high: datetime, zone: ZoneInfo) -> datetime:
     return high.replace(microsecond=0)
 
 
-def _members(
-    name: str, text: str, low: int, high: int, names: tuple[str, ...] | None = None
-) -> frozenset[int]:
-    """Expand one field into the numbers it allows."""
-    offset = low if names is _MONTHS else 0
+@dataclass(frozen=True, slots=True)
+class _Field:
+    """The numbers one field may hold and the names that stand for them."""
 
-    def number(part: str) -> int:
-        if names is not None and part.upper() in names:
-            return names.index(part.upper()) + offset
-        if not part.isascii() or not part.isdigit() or not low <= int(part) <= high:
-            raise ConfigurationError(f"The {name} {part!r} is not a number from {low} to {high}.")
-        return int(part)
+    name: str
+    low: int
+    high: int
+    names: tuple[str, ...] = ()
+    """Names in order, starting at ``low``."""
 
-    found: set[int] = set()
-    for item in text.split(","):
+    def members(self, text: str) -> frozenset[int]:
+        """Expand a field into the numbers it allows."""
+        return frozenset(number for item in text.split(",") for number in self._item(item))
+
+    def _item(self, item: str) -> range:
+        """Expand one entry of a list: a star, a number or a range, with an optional step."""
         span, slash, step = item.partition("/")
-        if span == "*":
-            first, last = low, high
-        elif "-" in span:
-            start, _, end = span.partition("-")
-            first, last = number(start), number(end)
-        else:
-            first = number(span)
-            last = high if slash else first
-        if slash and (not step.isascii() or not step.isdigit() or int(step) == 0):
-            raise ConfigurationError(f"The {name} step {step!r} is not a whole number above zero.")
+        if slash and (not _is_number(step) or int(step) == 0):
+            raise ConfigurationError(
+                f"The {self.name} step {step!r} is not a whole number above zero."
+            )
+        first, last = self._span(span)
+        if slash and "-" not in span:
+            last = self.high  # "5/15" starts at 5 and goes on to the end.
         if first > last:
-            raise ConfigurationError(f"The {name} range {span!r} runs backwards.")
-        found.update(range(first, last + 1, int(step) if slash else 1))
-    return frozenset(found)
+            raise ConfigurationError(f"The {self.name} range {span!r} runs backwards.")
+        return range(first, last + 1, int(step) if slash else 1)
+
+    def _span(self, span: str) -> tuple[int, int]:
+        if span == "*":
+            return self.low, self.high
+        start, dash, end = span.partition("-")
+        first = self._number(start)
+        return first, self._number(end) if dash else first
+
+    def _number(self, text: str) -> int:
+        if text.upper() in self.names:
+            return self.low + self.names.index(text.upper())
+        if not _is_number(text) or not self.low <= int(text) <= self.high:
+            raise ConfigurationError(
+                f"The {self.name} {text!r} is not a number from {self.low} to {self.high}."
+            )
+        return int(text)
+
+
+def _is_number(text: str) -> bool:
+    return text.isascii() and text.isdigit()
+
+
+_MINUTE: Final = _Field("minute", 0, 59)
+_HOUR: Final = _Field("hour", 0, 23)
+_DAY_OF_MONTH: Final = _Field("day of month", 1, 31)
+_MONTH: Final = _Field("month", 1, 12, _MONTHS)
+_DAY_OF_WEEK: Final = _Field("day of week", 0, _SUNDAY, _WEEKDAYS)

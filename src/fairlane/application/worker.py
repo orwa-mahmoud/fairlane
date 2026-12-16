@@ -236,6 +236,7 @@ class WorkerRunner:
                 settlement = _settlement_when_stopped(reason, context)
                 if await self._settle(job, settlement):
                     outcome = EVENT_OF_STATE[settlement.state]
+            raise
         finally:
             self._stop_reasons.pop(job.id, None)
             self._leases.drop(job.id)

@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable, Collection, Coroutine
 from dataclasses import dataclass, field, is_dataclass
 from typing import Any, Concatenate, cast, get_type_hints, overload
 
+from fairlane._numbers import is_positive
 from fairlane.domain.jobs.codec import Codec
 from fairlane.domain.jobs.context import ComputeContext, JobContext
 from fairlane.domain.jobs.entities import DEFAULT_DEMAND, JobSubmission, Lane, Profile
@@ -155,7 +156,7 @@ class JobRegistry:
                 f"Job {options.kind!r} must use one process slot if it is a compute job "
                 "and none if it is an I/O job."
             )
-        if options.timeout_seconds is not None and not options.timeout_seconds > 0:
+        if options.timeout_seconds is not None and not is_positive(options.timeout_seconds):
             raise ConfigurationError(f"Job {options.kind!r} needs a timeout greater than zero.")
         key = (options.kind, options.version)
         if key in self._definitions:

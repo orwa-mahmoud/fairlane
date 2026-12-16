@@ -8,6 +8,7 @@ import os
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Any, Self
 
+from fairlane._numbers import is_positive
 from fairlane.errors import ConfigurationError
 
 if TYPE_CHECKING:
@@ -40,7 +41,7 @@ class Settings:
     def __post_init__(self) -> None:
         for field in fields(self):
             value = getattr(self, field.name)
-            if type(value) not in (int, float) or not value > 0:
+            if type(value) not in (int, float) or not is_positive(value):
                 raise ConfigurationError(f"{field.name} must be a number greater than zero.")
 
     @classmethod

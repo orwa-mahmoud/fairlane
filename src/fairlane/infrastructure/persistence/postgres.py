@@ -38,6 +38,8 @@ logger = logging.getLogger("fairlane.worker")
 CHANNEL: Final = "fairlane_work"
 LONGEST_RECONNECT_SECONDS: Final = 30.0
 LISTENER_CHECK_SECONDS: Final = 30.0
+_EXACT: Final = 'TEXT COLLATE "C"'
+"""Text that compares by its exact characters."""
 _MIGRATION_LOCK: Final = 0x666169726C616E65
 """The advisory lock held while the schema changes: "fairlane" in ASCII."""
 
@@ -94,9 +96,9 @@ class PostgresStore(SqlStore):
 
     types = TypeNames(
         sequence="BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY",
-        code='TEXT COLLATE "C"',
-        name='TEXT COLLATE "C"',
-        key='TEXT COLLATE "C"',
+        code=_EXACT,
+        name=_EXACT,
+        key=_EXACT,
         text="TEXT",
         number="INTEGER",
         instant="BIGINT",
@@ -154,7 +156,7 @@ class PostgresStore(SqlStore):
                     await _until_ended(connection, ended)
                 finally:
                     connection.terminate()
-            except (OSError, TimeoutError, asyncpg.PostgresError, asyncpg.InterfaceError):
+            except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError):
                 logger.warning("Lost the notification connection. Polling goes on.", exc_info=True)
             failures += 1
             longest = min(LONGEST_RECONNECT_SECONDS, 2.0 ** min(failures, 10))

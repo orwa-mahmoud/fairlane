@@ -11,6 +11,7 @@ from multiprocessing.connection import Connection
 from multiprocessing.context import SpawnProcess
 from typing import Any
 
+from fairlane._finish import finish
 from fairlane.domain.jobs.context import JobContext
 from fairlane.domain.jobs.entities import Job, Profile
 from fairlane.domain.jobs.operations import Access
@@ -63,7 +64,7 @@ class ProcessExecutor:
         done = None
         try:
             child = self._idle.pop() if self._idle else await self._blocking(self._start)
-            done = await self._converse(child, job, context)
+            done = await self._converse(child, job, definition, context)
         except (EOFError, OSError) as exc:
             raise HandlerProcessLostError(job.id) from exc
         finally:
@@ -82,14 +83,16 @@ class ProcessExecutor:
             await self._stop(self._idle.pop())
         self._threads.shutdown()
 
-    async def _converse(self, child: _Child, job: Job, context: JobContext) -> Done:
+    async def _converse(
+        self, child: _Child, job: Job, definition: JobDefinition[Any, Any], context: JobContext
+    ) -> Done:
         submission = job.submission
         message: Run | Answer = Run(
             job_id=job.id,
             tenant=submission.tenant,
             attempt=job.attempts,
-            kind=submission.kind,
-            version=submission.payload_version,
+            kind=definition.options.kind,
+            version=definition.options.version,
             payload=submission.payload,
         )
         while True:
@@ -132,16 +135,7 @@ class ProcessExecutor:
             child.process.close()
             child.connection.close()
 
-        stopping = asyncio.get_running_loop().run_in_executor(self._threads, stop)
-        cancelled = False
-        while not stopping.done():
-            try:
-                await asyncio.shield(stopping)
-            except asyncio.CancelledError:
-                cancelled = True
-        stopping.result()
-        if cancelled:
-            raise asyncio.CancelledError
+        await finish(asyncio.get_running_loop().run_in_executor(self._threads, stop))
 
     async def _blocking[T](self, work: Callable[[], T]) -> T:
         return await asyncio.get_running_loop().run_in_executor(self._threads, work)

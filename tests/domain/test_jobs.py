@@ -212,3 +212,10 @@ def test_settings_precedence_and_units() -> None:
 def test_due_time_accepts_a_delay_from_now() -> None:
     due = datetime.now(UTC) + timedelta(hours=1)
     assert JobSubmission(tenant="a", kind="b", payload="{}", due_at=due).due_at == due
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-1"])
+def test_setting_that_is_no_usable_number_is_refused(value: str) -> None:
+    """NaN compares false with everything, so a lease of NaN seconds would never end."""
+    with pytest.raises(ConfigurationError, match="lease_seconds"):
+        Settings.load({"FAIRLANE_LEASE_SECONDS": value})

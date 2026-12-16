@@ -15,6 +15,8 @@ ROUNDS: Final = 20
 ROOM: Final = Resources(cpu_millicores=4000, memory_mib=4096, tasks=1, processes=1)
 WORK: Final = WorkFilter(lanes=dict.fromkeys(Lane, ROOM), kinds=[("wait", 1)])
 
+ONE_TENANT: Final = "one tenant"
+
 type Shape = Callable[[int], JobSubmission]
 
 
@@ -23,7 +25,7 @@ def _job(tenant: str, *, kind: str = "wait", key: str | None = None) -> JobSubmi
 
 
 SHAPES: Final[dict[str, Shape]] = {
-    "one tenant": lambda _: _job("a"),
+    ONE_TENANT: lambda _: _job("a"),
     "1,000 tenants": lambda number: _job(f"tenant-{number % 1000}"),
     "conversations of 100": lambda number: _job("a", key=f"chat-{number // 100}"),
     "one long conversation": lambda _: _job("a", key="chat"),
@@ -49,12 +51,12 @@ async def history(site: Site, trial: Trial) -> None:
     trial.expected_samples = ROUNDS
     async with site.client() as client:
         await client.migrate()
-        await _fill(client, site.database, SHAPES["one tenant"], site.options.queue_depth)
+        await _fill(client, site.database, SHAPES[ONE_TENANT], site.options.queue_depth)
         transaction = await site.database.begin()
         await transaction.run("UPDATE fairlane_jobs SET state = 'succeeded', finished_at = 0")
         await transaction.commit()
         await transaction.close()
-        await _fill(client, site.database, SHAPES["one tenant"], 2 * ROUNDS)
+        await _fill(client, site.database, SHAPES[ONE_TENANT], 2 * ROUNDS)
         with measured(trial, [client]):
             for _ in range(ROUNDS):
                 await _round(client, trial, "beside history")
