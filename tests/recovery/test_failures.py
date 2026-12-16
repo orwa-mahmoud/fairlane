@@ -35,7 +35,9 @@ type Handler = Callable[[JobContext], Awaitable[None]]
 
 @pytest_asyncio.fixture
 async def client(database: Database) -> AsyncIterator[Client]:
-    settings = Settings(poll_seconds=0.02, lease_seconds=0.5, database_wait_seconds=0.05)
+    # The outages below lock a SQLite file. A server needs longer than that to accept a login.
+    wait = 0.05 if isinstance(database, SqliteDatabase) else 5
+    settings = Settings(poll_seconds=0.02, lease_seconds=0.5, database_wait_seconds=wait)
     async with Client.connect(database.url, settings=settings) as connected:
         await connected.migrate()
         yield connected

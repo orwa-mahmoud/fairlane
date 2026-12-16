@@ -153,15 +153,16 @@ async def test_worker_runs_a_schedule_and_knows_which_run_it_is(database: Databa
     async def tick(context: JobContext, payload: Message) -> None:
         runs.append(context.scheduled_for)
 
-    # This clock is set so that a minute turns shortly after the test starts.
-    started = datetime.now(UTC)
-    turn = started.replace(second=0, microsecond=0) + timedelta(minutes=1)
-    ahead = turn - started - timedelta(seconds=0.3)
+    ahead = timedelta()
 
     async with Client.connect(
         database.url, settings=Settings(poll_seconds=60), clock=lambda: datetime.now(UTC) + ahead
     ) as client:
         await client.migrate()
+        # Move the clock so that a minute turns shortly after the schedule is stored.
+        now = datetime.now(UTC)
+        turn = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        ahead = turn - now - timedelta(seconds=0.5)
         stored = await client.schedule(
             tick, Message("a"), name="tick", tenant="acme", rule="* * * * *", zone="UTC"
         )

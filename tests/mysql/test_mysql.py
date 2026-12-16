@@ -65,6 +65,8 @@ async def test_deadlock_undoes_a_callers_job_with_the_rest_of_its_work(
     client: Client, database: MysqlDatabase
 ) -> None:
     """MySQL undoes one of the two transactions whole, including its job."""
+    # The first job of a new tenant would make the second caller wait for the first to commit.
+    await client.enqueue(reply, Message("a"), tenant="acme")
     callers = [await database.begin() for _ in range(2)]
     both_hold_one = asyncio.Barrier(2)
 
@@ -87,11 +89,12 @@ async def test_deadlock_undoes_a_callers_job_with_the_rest_of_its_work(
         await caller.run(locks[1 - number])
         await caller.commit()
 
-    results = await asyncio.gather(cross(0), cross(1), return_exceptions=True)
+    async with asyncio.timeout(20):
+        results = await asyncio.gather(cross(0), cross(1), return_exceptions=True)
     for caller in callers:
         await caller.close()
     assert sum(isinstance(result, Exception) for result in results) == 1
-    assert await database.rows("SELECT COUNT(*) FROM fairlane_jobs") == [(1,)]
+    assert await database.rows("SELECT COUNT(*) FROM fairlane_jobs") == [(2,)]
 
 
 async def test_interrupted_migration_is_completed_by_the_next_one(

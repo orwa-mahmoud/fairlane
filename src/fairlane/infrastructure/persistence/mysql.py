@@ -6,12 +6,13 @@ points. MySQL has no notifications: workers in other processes find work by poll
 """
 
 import asyncio
+import ssl
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from inspect import isawaitable
 from typing import Any, Final, cast, override
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 import asyncmy
 from asyncmy import errors as mysql_errors
@@ -39,7 +40,11 @@ DUPLICATE_ROW: Final = 1062
 LOCK_WAIT_TIMEOUT: Final = 1205
 DEADLOCK: Final = 1213
 
+KEY_RETRIEVAL_REFUSED: Final = 2061
+"""Raised by the driver itself, before it sends a password over an open connection."""
+
 DEFAULT_PORT: Final = 3306
+URL_OPTIONS: Final = ("encrypt", "trust_server_certificate", "allow_public_key_retrieval")
 ORDERING_LOCKS: Final = 512
 """Rows that stand for ordering keys. Keys that share one only wait for each other's commit."""
 _EXACT: Final = "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin"
@@ -108,22 +113,38 @@ class MysqlPool:
 
 
 def connection_options(url: str) -> dict[str, Any]:
-    """Split ``mysql://user:password@host:port/database`` into driver options."""
+    """Split ``mysql://user:password@host:port/database?encrypt=yes`` into driver options."""
     parts = urlsplit(url)
     database = unquote(parts.path.removeprefix("/"))
     if not parts.hostname or not database:
         raise ConfigurationError("A MySQL URL looks like mysql://user:password@host:3306/database.")
-    if parts.query:
+    options = dict(parse_qsl(parts.query, keep_blank_values=True))
+    if unknown := options.keys() - URL_OPTIONS or set(options.values()) - {"yes", "no"}:
         raise ConfigurationError(
-            "A MySQL URL takes no options. Pass a pool of your own to set TLS or other options."
+            f"A MySQL URL accepts {', '.join(URL_OPTIONS)}, each with yes or no. "
+            f"It has {', '.join(sorted(unknown))}."
         )
-    return {
+    encryption: dict[str, Any] = {}
+    if options.get("encrypt") == "yes":
+        encryption["ssl"] = _tls(trust=options.get("trust_server_certificate") == "yes")
+    if options.get("allow_public_key_retrieval") == "yes":
+        encryption["allow_public_key_retrieval"] = True
+    return encryption | {
         "host": parts.hostname,
         "port": parts.port or DEFAULT_PORT,
         "user": unquote(parts.username or ""),
         "password": unquote(parts.password or ""),
         "database": database,
     }
+
+
+def _tls(*, trust: bool) -> ssl.SSLContext:
+    """Encrypt, and check who the server is unless its certificate is to be trusted as it is."""
+    context = ssl.create_default_context()
+    if trust:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    return context
 
 
 class MysqlStore(SqlStore):
@@ -319,6 +340,11 @@ _MEANINGS: Final[dict[object, tuple[type[StoreError], str]]] = {
     DUPLICATE_ROW: (DuplicateRowError, "MySQL refused a duplicate row."),
     LOCK_WAIT_TIMEOUT: (StoreBusyError, "A MySQL row stayed locked by another transaction."),
     DEADLOCK: (StoreConflictError, "MySQL undid a transaction to end a deadlock."),
+    KEY_RETRIEVAL_REFUSED: (
+        StoreError,
+        "MySQL wants an encrypted connection for this login. Add ?encrypt=yes to the URL, with "
+        "&trust_server_certificate=yes if the server signed its own certificate.",
+    ),
 }
 
 

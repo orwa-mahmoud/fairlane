@@ -39,13 +39,19 @@ A pool you pass in stays yours and stays open. It needs at least two connections
 - **SQL Server**: keep `autocommit` off.
 
 Keep them short. A submission with an ordering key holds a lock until you commit, and other
-submissions with that key wait for it. If the database ends your transaction because of a deadlock,
+submissions with that key wait for it. The same goes for the first job a new tenant ever submits. If the database ends your transaction because of a deadlock,
 you get `StoreConflictError` and repeat your own work. Fairlane never repeats it for you.
 
 ## SQLite
 
 One file, on a local disk, for processes on one host. It uses write-ahead logging, so there are two
 more files beside it. Do not put it on a network drive.
+
+## MySQL
+
+The default login of MySQL 8 needs an encrypted connection. Add `?encrypt=yes` to the URL. If the
+server signed its own certificate, as a fresh container does, add `&trust_server_certificate=yes`
+and use it only on a network you trust. `allow_public_key_retrieval=yes` logs in without encryption.
 
 ## SQL Server
 
