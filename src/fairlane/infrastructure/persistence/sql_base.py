@@ -73,14 +73,11 @@ class SqlBase(ABC):
         Only transactions the store owns are repeated. A lost connection is never retried here,
         because its commit may have succeeded.
         """
-        for _ in range(TRANSACTION_TRIES - 1):
-            try:
-                async with self._write(urgent=urgent) as session:
-                    return await work(session)
-            except StoreConflictError:
-                await sleep(_jitter.between(0.005, 0.05))
-        async with self._write(urgent=urgent) as session:
-            return await work(session)
+        return await _repeated(lambda: self._write(urgent=urgent), work)
+
+    async def _look[T](self, work: Callable[[Session], Awaitable[T]]) -> T:
+        """Read, and read again when the database undid the read in favour of a writer."""
+        return await _repeated(self._read, work)
 
 
 def expand(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
@@ -110,3 +107,17 @@ def demand(row: Row) -> Resources:
         tasks=1,
         processes=row["processes"],
     )
+
+
+async def _repeated[T](
+    lend: Callable[[], AbstractAsyncContextManager[Session]],
+    work: Callable[[Session], Awaitable[T]],
+) -> T:
+    for _ in range(TRANSACTION_TRIES - 1):
+        try:
+            async with lend() as session:
+                return await work(session)
+        except StoreConflictError:
+            await sleep(_jitter.between(0.005, 0.05))
+    async with lend() as session:
+        return await work(session)

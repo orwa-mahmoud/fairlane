@@ -41,6 +41,9 @@ URL_OPTIONS: Final = {
     "authentication": "Authentication",
 }
 
+MOST_UNITS: Final = 4000
+"""The longest NVARCHAR that is not NVARCHAR(MAX), in UTF-16 units."""
+
 # Server error numbers, from the SQL Server error reference.
 _DUPLICATE: Final = (2601, 2627)
 _UNDONE: Final = (1205, 3960)
@@ -331,14 +334,41 @@ class _CallerSession:
 
 
 def _statement(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
-    """Use the paging words of SQL Server, which has no LIMIT."""
+    """Use the paging words of SQL Server, which has no LIMIT, and keep the lock on a job's id.
+
+    An update finds a job through the index of ids and lets go of that entry at once. A second
+    update in the same transaction needs it again, and would deadlock with another writer that
+    took it in between and waits for the row.
+    """
     text, flat = expand(sql, values)
+    text = text.replace("UPDATE fairlane_jobs SET", "UPDATE fairlane_jobs WITH (UPDLOCK) SET")
     return text.replace("LIMIT ?", "OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY"), flat
+
+
+def _sizes(values: Sequence[object]) -> list[tuple[int, int, int]] | None:
+    """Declare the same types whatever the values are.
+
+    The driver would otherwise size each parameter by its value, and SQL Server would plan a
+    statement again for every new length of a name.
+    """
+    if any(isinstance(value, str) and _units(value) > MOST_UNITS for value in values):
+        return None
+    return [
+        (mssql_python.SQL_BIGINT, 0, 0)
+        if isinstance(value, int)
+        else (mssql_python.SQL_WVARCHAR, MOST_UNITS, 0)
+        for value in values
+    ]
+
+
+def _units(text: str) -> int:
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
 def _run(connection: Any, sql: str, values: Sequence[object]) -> int:
     text, flat = _statement(sql, values)
     with connection.cursor() as cursor:
+        cursor.setinputsizes(_sizes(flat))
         cursor.execute(text, *flat)
         return cast("int", cursor.rowcount)
 
@@ -346,6 +376,7 @@ def _run(connection: Any, sql: str, values: Sequence[object]) -> int:
 def _rows(connection: Any, sql: str, values: Sequence[object]) -> list[Row]:
     text, flat = _statement(sql, values)
     with connection.cursor() as cursor:
+        cursor.setinputsizes(_sizes(flat))
         cursor.execute(text, *flat)
         names = [column[0] for column in cursor.description]
         return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]

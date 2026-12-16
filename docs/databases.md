@@ -62,6 +62,17 @@ The extra brings Microsoft's ODBC driver. It needs
 [OpenSSL on macOS and libltdl and Kerberos libraries on Linux](https://learn.microsoft.com/en-us/sql/connect/python/mssql-python/installation?view=sql-server-ver17).
 The URL accepts `encrypt`, `trust_server_certificate` and `authentication`.
 
+Turn on row versions for the database, as Azure SQL does by default. Fairlane never changes the
+setting itself:
+
+```sql
+ALTER DATABASE app SET READ_COMMITTED_SNAPSHOT ON
+```
+
+Fairlane also works without it, with these differences. Looking up a job that another transaction has
+not committed yet waits for that commit. Listing jobs can meet a worker's write in a deadlock, which
+SQL Server may take several seconds to end, so a lost worker's job can be taken over later.
+
 ## Redis
 
 ```python

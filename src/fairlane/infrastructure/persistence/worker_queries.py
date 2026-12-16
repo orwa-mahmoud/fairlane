@@ -23,7 +23,7 @@ class WorkerQueries(SqlBase):
     async def report_worker(self, report: WorkerReport, *, next_in_seconds: float) -> None:
         text = json.dumps(_document(report))
 
-        async def work(session: Session) -> None:
+        async def work(session: Session) -> bool:
             now = await self._now(session)
             expected_at = now + micros(REPORTS_MISSED * next_in_seconds)
             updated = await session.run(
@@ -35,7 +35,7 @@ class WorkerQueries(SqlBase):
                 report.name,
             )
             if updated:
-                return
+                return False
             await session.run(
                 "INSERT INTO fairlane_workers (name, started_at, seen_at, expected_at, report)"
                 " VALUES (?, ?, ?, ?, ?)",
@@ -45,12 +45,17 @@ class WorkerQueries(SqlBase):
                 expected_at,
                 text,
             )
+            return True
+
+        async def forget_the_lost(session: Session) -> None:
             await session.run(
                 "DELETE FROM fairlane_workers WHERE expected_at < ?",
-                now - micros(LOST_KEPT_SECONDS),
+                await self._now(session) - micros(LOST_KEPT_SECONDS),
             )
 
-        await self._transact(work)
+        if await self._transact(work):
+            # Apart from the insert, or workers that start together could wait for each other.
+            await self._transact(forget_the_lost)
 
     async def remove_worker(self, name: str) -> None:
         async def work(session: Session) -> None:

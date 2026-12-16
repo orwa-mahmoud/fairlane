@@ -88,9 +88,14 @@ async def test_one_commit_ends_a_pooled_transaction(
     database: SqlServerDatabase, pool: SqlServerPool
 ) -> None:
     """Otherwise the next borrower would keep the locks and lose the work."""
+
+    def order(connection: Any) -> None:
+        with connection.cursor() as cursor:
+            cursor.execute("INSERT INTO orders VALUES (1)")
+
     await database.rows("CREATE TABLE orders (number INT)")
     async with pool.transaction() as lent:
-        await lent.call(lambda c: c.cursor().execute("INSERT INTO orders VALUES (1)"))
+        await lent.call(order)
     assert await database.rows("SELECT number FROM orders WITH (READCOMMITTEDLOCK)") == [(1,)]
 
 

@@ -228,7 +228,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         await self._transact(work)
 
     async def reclaim(self, *, limit: int) -> Sequence[str]:
-        async with self._read() as session:
+        async with self._read_queue() as session:
             now = await self._now(session)
             expired = await session.rows(
                 "SELECT * FROM fairlane_jobs WHERE state = 'running' AND lease_expires_at <= ?"
@@ -256,7 +256,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         return await self._transact(work)
 
     async def cancel_requests(self, owner: str) -> Sequence[str]:
-        async with self._read() as session:
+        async with self._read_queue() as session:
             rows = await session.rows(
                 "SELECT id FROM fairlane_jobs"
                 " WHERE state = 'running' AND cancel_requested = 1 AND lease_owner = ?",
@@ -433,8 +433,9 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         key, tenant = job.submission.ordering_key, job.submission.tenant
         if key is None:
             return None
-        async with self._read() as session:
-            rows = await session.rows(
+
+        async def work(session: Session) -> list[Row]:
+            return await session.rows(
                 "SELECT * FROM fairlane_jobs WHERE tenant = ? AND active_key = ?", tenant, key
             ) or await session.rows(
                 "SELECT * FROM fairlane_jobs WHERE tenant = ? AND ordering_key = ?"
@@ -444,6 +445,8 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
                 job.sequence,
                 1,
             )
+
+        rows = await self._look(work)
         return _job(rows[0]) if rows and rows[0]["id"] != job.id else None
 
     async def running_jobs(self, *, tenant: str, lane: Lane) -> int:
@@ -474,8 +477,8 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
             values += [query.tenant, state.value, query.before or LARGEST_SEQUENCE]
             values += [] if query.kind is None else [query.kind]
             values.append(query.limit)
-        async with self._read() as session:
-            rows = await session.rows(" UNION ALL ".join([one_state] * len(states)), *values)
+        every_state = " UNION ALL ".join([one_state] * len(states))
+        rows = await self._look(lambda session: session.rows(every_state, *values))
         newest = sorted(rows, key=lambda row: row["sequence"], reverse=True)
         return [_job(row) for row in newest[: query.limit]]
 
