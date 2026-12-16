@@ -6,7 +6,7 @@ urgent jobs names some keys, the first waiting job of each key is its only candi
 page leaves those keys out.
 """
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -64,6 +64,22 @@ class _Search:
     def page(self) -> int:
         return LATER_PAGE if self.keys else JOBS_PER_TENANT
 
+    def take(self, rows: Sequence[Row]) -> set[str]:
+        """Keep the jobs on a page that need no key looked up, and return the new keys on it."""
+        self.keep(
+            row for row in rows if row["ordering_key"] is None or row["active_key"] is not None
+        )
+        on_page = {row["ordering_key"] for row in self.mine(rows)} - {None}
+        new = on_page - self.keys
+        self.keys |= new
+        return new
+
+    def keep(self, rows: Iterable[Row]) -> None:
+        self.found |= {row["sequence"]: row for row in self.mine(rows)}
+
+    def mine(self, rows: Iterable[Row]) -> list[Row]:
+        return [row for row in rows if (row["lane"], row["tenant"]) == self.scope[:2]]
+
     def candidates(self) -> list[Row]:
         """Keep the most urgent jobs and the oldest one, which its priority could hide."""
         by_age = sorted(self.found.values(), key=lambda row: row["sequence"])
@@ -85,7 +101,7 @@ class CandidateQueries(SqlBase):
         eligible = _WAITING + " AND (" + handled + ")"
         first_page = True
         while open_searches := [search for search in searches if not search.finished]:
-            asked = {id(search): search.page for search in open_searches}
+            asked = [search.page for search in open_searches]
             pages = [_page(search, eligible, kinds) for search in open_searches]
             if first_page:
                 pages += [
@@ -94,10 +110,9 @@ class CandidateQueries(SqlBase):
                 first_page = False
             rows = await _combined(session, pages)
             await self._follow_keys(session, open_searches, rows, eligible, kinds)
-            for search in open_searches:
-                read = sum((row["lane"], row["tenant"]) == search.scope[:2] for row in rows)
+            for search, limit in zip(open_searches, asked, strict=True):
                 enough = len(search.found) >= JOBS_PER_TENANT or len(search.keys) >= MOST_KEYS
-                search.finished = enough or read < asked[id(search)]
+                search.finished = enough or len(search.mine(rows)) < limit
         return [_candidate(row) for search in searches for row in search.candidates()]
 
     async def _follow_keys(
@@ -109,23 +124,8 @@ class CandidateQueries(SqlBase):
         kinds: tuple[object, ...],
     ) -> None:
         """Take the jobs on a page that may start, and the first job of every new key."""
-        new_keys: dict[int, set[str]] = {}
-        for index, search in enumerate(searches):
-            mine = [row for row in rows if (row["lane"], row["tenant"]) == search.scope[:2]]
-            for row in mine:
-                if row["ordering_key"] is None or row["active_key"] is not None:
-                    search.found[row["sequence"]] = row
-            keys = {row["ordering_key"] for row in mine if row["ordering_key"] is not None}
-            new_keys[index] = keys - search.keys
-            search.keys |= keys
-        asked = [(searches[index].tenant, tuple(keys)) for index, keys in new_keys.items() if keys]
-        first = await _combined(session, [(_FIRST_OF_KEYS, pair) for pair in asked])
-        started = await _combined(session, [(_STARTED_KEYS, pair) for pair in asked])
-        blocked = {(row["tenant"], row["active_key"]) for row in started}
-        heads: dict[str, list[int]] = {}
-        for row in first:
-            if (row["tenant"], row["ordering_key"]) not in blocked:
-                heads.setdefault(row["tenant"], []).append(row["first_waiting"])
+        new = [(search.tenant, tuple(keys)) for search in searches if (keys := search.take(rows))]
+        heads = await _first_of_free_keys(session, new)
         # A key's first job may be in another lane or need another worker, so it is checked again.
         wanted = [
             (eligible + _THESE, (*search.scope, *kinds, tuple(heads[search.tenant])))
@@ -134,9 +134,21 @@ class CandidateQueries(SqlBase):
         ]
         startable = await _combined(session, wanted)
         for search in searches:
-            for row in startable:
-                if (row["lane"], row["tenant"]) == search.scope[:2]:
-                    search.found[row["sequence"]] = row
+            search.keep(startable)
+
+
+async def _first_of_free_keys(
+    session: Session, keys: Sequence[tuple[str, tuple[str, ...]]]
+) -> dict[str, list[int]]:
+    """Return, for each tenant, the first waiting job of every key that no started job holds."""
+    first = await _combined(session, [(_FIRST_OF_KEYS, pair) for pair in keys])
+    started = await _combined(session, [(_STARTED_KEYS, pair) for pair in keys])
+    held = {(row["tenant"], row["active_key"]) for row in started}
+    heads: dict[str, list[int]] = {}
+    for row in first:
+        if (row["tenant"], row["ordering_key"]) not in held:
+            heads.setdefault(row["tenant"], []).append(row["first_waiting"])
+    return heads
 
 
 def _search(row: Row, work: WorkFilter) -> _Search:
