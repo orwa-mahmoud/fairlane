@@ -1,0 +1,377 @@
+"""Job storage in MySQL 8 with InnoDB.
+
+Transactions the store owns run at read committed, so each statement sees what other workers
+have committed and InnoDB locks only the rows it changes. Names compare by their exact code
+points. MySQL has no notifications: workers in other processes find work by polling.
+"""
+
+import asyncio
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
+from hashlib import sha256
+from inspect import isawaitable
+from typing import Any, Final, cast, override
+from urllib.parse import unquote, urlsplit
+
+import asyncmy
+from asyncmy import errors as mysql_errors
+from asyncmy.connection import Connection
+from asyncmy.pool import Pool
+
+from fairlane.domain.jobs.operations import Access, Operation
+from fairlane.domain.jobs.ports import Clock
+from fairlane.errors import (
+    ConfigurationError,
+    DuplicateRowError,
+    StoreBusyError,
+    StoreConflictError,
+    StoreError,
+)
+from fairlane.infrastructure.persistence.gate import ConnectionGate
+from fairlane.infrastructure.persistence.schema import TypeNames
+from fairlane.infrastructure.persistence.sql_store import (
+    Row,
+    Session,
+    SqlStore,
+    claimable_job,
+    expand,
+)
+
+# Server error numbers, from the MySQL error reference.
+TABLE_EXISTS: Final = 1050
+DUPLICATE_INDEX_NAME: Final = 1061
+DUPLICATE_ROW: Final = 1062
+LOCK_WAIT_TIMEOUT: Final = 1205
+DEADLOCK: Final = 1213
+
+DEFAULT_PORT: Final = 3306
+ORDERING_LOCKS: Final = 512
+"""Rows that stand for ordering keys. Keys that share one only wait for each other's commit."""
+_EXACT: Final = "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin"
+
+
+class MysqlPool:
+    """Opens an asyncmy pool on first use, or uses one the application owns."""
+
+    def __init__(
+        self, url: str, *, size: int, wait_seconds: float, pool: Pool | None = None
+    ) -> None:
+        self._url = url
+        self._wait_seconds = wait_seconds
+        self._given = pool
+        self._pool = pool
+        self._gate = ConnectionGate(size if pool is None else pool.maxsize)
+        self._opening = asyncio.Lock()
+
+    @asynccontextmanager
+    async def lend(self, *, urgent: bool = False) -> AsyncIterator[Connection]:
+        """Lend a connection. The pool discards one that comes back inside a transaction."""
+        async with self._gate.enter(urgent=urgent):
+            pool = await self._open()
+            async with asyncio.timeout(self._wait_seconds):
+                connection = await pool.acquire()
+            try:
+                yield connection
+            finally:
+                pool.release(connection)
+
+    @asynccontextmanager
+    async def transaction(
+        self, *, urgent: bool = False, read_only: bool = False
+    ) -> AsyncIterator[Connection]:
+        async with self.lend(urgent=urgent) as connection:
+            await _execute(connection, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            access = "READ ONLY" if read_only else "READ WRITE"
+            await _execute(connection, f"START TRANSACTION {access}")
+            try:
+                yield connection
+                await connection.commit()
+            except BaseException:
+                if connection.connected:
+                    await connection.rollback()
+                raise
+
+    async def close(self) -> None:
+        if self._given is None and self._pool is not None:
+            self._pool.close()
+            await self._pool.wait_closed()
+
+    async def _open(self) -> Pool:
+        async with self._opening:
+            if self._pool is None:
+                lock_wait = max(1, int(self._wait_seconds))  # MySQL accepts whole seconds only.
+                self._pool = await asyncmy.create_pool(
+                    minsize=0,
+                    maxsize=self._gate.size,
+                    autocommit=True,
+                    charset="utf8mb4",
+                    connect_timeout=self._wait_seconds,
+                    init_command=f"SET innodb_lock_wait_timeout = {lock_wait}",
+                    **connection_options(self._url),
+                )
+        return self._pool
+
+
+def connection_options(url: str) -> dict[str, Any]:
+    """Split ``mysql://user:password@host:port/database`` into driver options."""
+    parts = urlsplit(url)
+    database = unquote(parts.path.removeprefix("/"))
+    if not parts.hostname or not database:
+        raise ConfigurationError("A MySQL URL looks like mysql://user:password@host:3306/database.")
+    if parts.query:
+        raise ConfigurationError(
+            "A MySQL URL takes no options. Pass a pool of your own to set TLS or other options."
+        )
+    return {
+        "host": parts.hostname,
+        "port": parts.port or DEFAULT_PORT,
+        "user": unquote(parts.username or ""),
+        "password": unquote(parts.password or ""),
+        "database": database,
+    }
+
+
+class MysqlStore(SqlStore):
+    """Keeps jobs in a MySQL database."""
+
+    types = TypeNames(
+        sequence="BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY",
+        code=f"VARCHAR(64) {_EXACT}",
+        name=f"VARCHAR(100) {_EXACT}",
+        key=f"VARCHAR(200) {_EXACT}",
+        text=f"LONGTEXT {_EXACT}",
+        number="INT",
+        instant="BIGINT",
+        keyed_table="ENGINE=InnoDB",
+        table="ENGINE=InnoDB",
+        extra=(
+            "CREATE TABLE fairlane_ordering_locks (slot INT NOT NULL PRIMARY KEY) ENGINE=InnoDB",
+            "INSERT IGNORE INTO fairlane_ordering_locks (slot) WITH RECURSIVE numbers (n) AS"
+            " (SELECT 1 UNION ALL SELECT n + 1 FROM numbers"
+            " WHERE n < :slots) SELECT n FROM numbers".replace(":slots", str(ORDERING_LOCKS)),
+        ),
+    )
+    claimable_job = claimable_job(suffix=" FOR UPDATE OF j SKIP LOCKED")
+
+    def __init__(self, pool: MysqlPool, *, clock: Clock | None = None) -> None:
+        super().__init__(clock)
+        self._pool = pool
+
+    @override
+    async def close(self) -> None:
+        await self._pool.close()
+
+    @override
+    async def operate[ResultT](
+        self,
+        operation: Operation[..., ResultT],
+        arguments: Sequence[object],
+        keywords: Mapping[str, object],
+    ) -> ResultT:
+        read_only = operation.access is Access.READ
+        async with self._pool.transaction(read_only=read_only) as connection:
+            result = operation.function(connection, *arguments, **keywords)
+            if not isawaitable(result):
+                raise ConfigurationError(
+                    f"Operation {operation.name!r} must be an async function on MySQL."
+                )
+            return cast("ResultT", await result)
+
+    @override
+    async def listen(self, wake: Callable[[], None]) -> None:
+        """Return at once: MySQL has no notifications."""
+
+    @override
+    async def _announce(self, session: Session) -> None:
+        """Do nothing: MySQL has no notifications."""
+
+    @override
+    @asynccontextmanager
+    async def _read(self) -> AsyncIterator[Session]:
+        with _store_errors():
+            async with self._pool.transaction(read_only=True) as connection:
+                yield _Session(connection)
+
+    @override
+    @asynccontextmanager
+    async def _write(self, *, urgent: bool = False) -> AsyncIterator[Session]:
+        with _store_errors():
+            async with self._pool.transaction(urgent=urgent) as connection:
+                yield _Session(connection)
+
+    @override
+    def _join(self, connection: object) -> Session:
+        if not isinstance(connection, Connection):
+            raise ConfigurationError("The MySQL backend joins an asyncmy connection.")
+        if connection.get_autocommit() and not connection.get_transaction_status():
+            raise ConfigurationError(
+                "This connection commits every statement on its own. "
+                "Call connection.begin() before enqueueing."
+            )
+        return _Session(connection)
+
+    @override
+    async def _prepare_database(self) -> None:
+        """Nothing precedes the first migration."""
+
+    @override
+    @asynccontextmanager
+    async def _migrating(self) -> AsyncIterator[Session]:
+        """Hold a named lock, because MySQL commits after every change to a table.
+
+        An upgrade that was interrupted starts again from the last recorded version and passes
+        over the tables and indexes that already exist.
+        """
+        with _store_errors():
+            async with self._pool.lend() as connection:
+                session = _Session(connection)
+                locked = await session.rows(
+                    "SELECT GET_LOCK(CONCAT('fairlane:', MD5(DATABASE())), -1) AS locked"
+                )
+                if not locked[0]["locked"]:
+                    raise StoreBusyError("Another process is changing the schema.")
+                try:
+                    await session.run(
+                        "CREATE TABLE IF NOT EXISTS fairlane_schema"
+                        " (version INT NOT NULL PRIMARY KEY) ENGINE=InnoDB"
+                    )
+                    yield session
+                    await connection.commit()
+                finally:
+                    if connection.connected:
+                        await session.rows(
+                            "SELECT RELEASE_LOCK(CONCAT('fairlane:', MD5(DATABASE()))) AS released"
+                        )
+
+    @override
+    async def _change_schema(self, session: Session, statement: str) -> None:
+        try:
+            await session.run(statement)
+        except _AlreadyThereError:
+            return
+
+    @override
+    async def _database_now(self, session: Session) -> int:
+        rows = await session.rows(
+            "SELECT TIMESTAMPDIFF(MICROSECOND, '1970-01-01', UTC_TIMESTAMP(6)) AS instant"
+        )
+        now: int = rows[0]["instant"]
+        return now
+
+    @override
+    async def _remember_tenant(self, session: Session, tenant: str, lane: str) -> None:
+        # A duplicate insert would lock the row until the caller commits and hold up claims, so
+        # look first. The insert then fails only when two first jobs arrive together.
+        known = await session.rows(
+            "SELECT 1 AS known FROM fairlane_tenants WHERE tenant = ? AND lane = ?", tenant, lane
+        )
+        if not known:
+            await _insert_once(
+                session, "INSERT INTO fairlane_tenants (tenant, lane) VALUES (?, ?)", tenant, lane
+            )
+
+    @override
+    async def _keep_first_key(self, session: Session, *values: object) -> bool:
+        return await _insert_once(
+            session,
+            "INSERT INTO fairlane_idempotency_keys"
+            " (tenant, kind, idempotency_key, fingerprint, job_id, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            *values,
+        )
+
+    @override
+    async def _existing_key(self, session: Session, tenant: str, kind: str, key: str) -> list[Row]:
+        # A caller's transaction may read from an older snapshot. A locking read sees the row
+        # that the failed insert met.
+        return await session.rows(
+            "SELECT fingerprint, job_id FROM fairlane_idempotency_keys"
+            " WHERE tenant = ? AND kind = ? AND idempotency_key = ? FOR SHARE",
+            tenant,
+            kind,
+            key,
+        )
+
+    @override
+    async def _lock_ordering_key(self, session: Session, tenant: str, key: str) -> None:
+        digest = sha256(f"{len(tenant)}:{tenant}:{key}".encode()).digest()
+        slot = int.from_bytes(digest[:8]) % ORDERING_LOCKS + 1
+        await session.rows(
+            "SELECT slot FROM fairlane_ordering_locks WHERE slot = ? FOR UPDATE", slot
+        )
+
+
+class _AlreadyThereError(StoreError):
+    """An interrupted upgrade had already made this table or index."""
+
+
+_MEANINGS: Final[dict[object, tuple[type[StoreError], str]]] = {
+    TABLE_EXISTS: (_AlreadyThereError, "MySQL already has this table."),
+    DUPLICATE_INDEX_NAME: (_AlreadyThereError, "MySQL already has this index."),
+    DUPLICATE_ROW: (DuplicateRowError, "MySQL refused a duplicate row."),
+    LOCK_WAIT_TIMEOUT: (StoreBusyError, "A MySQL row stayed locked by another transaction."),
+    DEADLOCK: (StoreConflictError, "MySQL undid a transaction to end a deadlock."),
+}
+
+
+class _Session:
+    def __init__(self, connection: Connection) -> None:
+        self._connection = connection
+
+    async def run(self, sql: str, *values: object) -> int:
+        with _store_errors():
+            async with self._connection.cursor() as cursor:
+                await cursor.execute(*_formatted(sql, values))
+                return cast("int", cursor.rowcount)
+
+    async def rows(self, sql: str, *values: object) -> list[Row]:
+        with _store_errors():
+            async with self._connection.cursor() as cursor:
+                await cursor.execute(*_formatted(sql, values))
+                names = [column[0] for column in cursor.description]
+                return [dict(zip(names, row, strict=True)) for row in await cursor.fetchall()]
+
+
+def _formatted(sql: str, values: Sequence[object]) -> tuple[str, list[object] | None]:
+    """Use the ``%s`` placeholders of the driver, which quotes every value itself."""
+    if not values:
+        return sql, None
+    text, flat = expand(sql, values)
+    return text.replace("%", "%%").replace("?", "%s"), flat
+
+
+async def _execute(connection: Connection, sql: str) -> None:
+    async with connection.cursor() as cursor:
+        await cursor.execute(sql)
+
+
+async def _insert_once(session: Session, sql: str, *values: object) -> bool:
+    """Insert a row, or return False when it exists.
+
+    InnoDB undoes only the failed statement, so a caller's transaction stays usable.
+    """
+    try:
+        await session.run(sql, *values)
+    except DuplicateRowError:
+        return False
+    return True
+
+
+@contextmanager
+def _store_errors() -> Iterator[None]:
+    try:
+        yield
+    except mysql_errors.MySQLError as exc:
+        raise _translated(exc) from exc
+    except TimeoutError as exc:
+        raise StoreBusyError("No MySQL connection was free or answered in time.") from exc
+    except OSError as exc:
+        raise StoreError("The connection to MySQL was lost.") from exc
+
+
+def _translated(error: Exception) -> StoreError:
+    code = error.args[0] if error.args else None
+    if code in _MEANINGS:
+        kind, message = _MEANINGS[code]
+        return kind(message)
+    return StoreError(f"MySQL could not complete the operation (error {code}).")

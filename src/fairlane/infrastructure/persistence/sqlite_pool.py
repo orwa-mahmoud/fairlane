@@ -7,34 +7,27 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fairlane.errors import ConfigurationError
-
-SMALLEST_POOL = 2
+from fairlane.infrastructure.persistence.gate import ConnectionGate
 
 
 class SqlitePool:
     """Lends connections one at a time.
 
     The standard library's driver blocks, so every call runs on one of the pool's threads and
-    the event loop stays free. One connection is reserved for urgent callers. Lease renewal uses
-    it, so ordinary work can never delay a renewal by taking the whole pool.
+    the event loop stays free.
     """
 
     def __init__(self, path: Path, *, size: int, busy_timeout_seconds: float) -> None:
-        if size < SMALLEST_POOL:
-            raise ConfigurationError(f"A pool needs at least {SMALLEST_POOL} connections.")
-        self.size = size
+        self._gate = ConnectionGate(size)
         self.busy_timeout_seconds = busy_timeout_seconds
         self._path = path
         self._threads = ThreadPoolExecutor(size, thread_name_prefix="fairlane-sqlite")
-        self._ordinary = asyncio.Semaphore(size - 1)
-        self._urgent = asyncio.Semaphore(1)
         self._idle: list[sqlite3.Connection] = []
         self.in_use = 0
 
     @asynccontextmanager
     async def lend(self, *, urgent: bool = False) -> AsyncIterator[sqlite3.Connection]:
-        async with self._urgent if urgent else self._ordinary:
+        async with self._gate.enter(urgent=urgent):
             connection = self._idle.pop() if self._idle else await self.call(self._connect)
             self.in_use += 1
             try:

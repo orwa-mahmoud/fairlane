@@ -26,6 +26,7 @@ from fairlane.errors import (
     StoreConflictError,
     StoreError,
 )
+from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_store import (
     Row,
@@ -40,7 +41,6 @@ type Connection = asyncpg.Connection[Any] | PoolConnectionProxy[Any]
 logger = logging.getLogger("fairlane.worker")
 
 CHANNEL: Final = "fairlane_work"
-SMALLEST_POOL: Final = 2
 LONGEST_RECONNECT_SECONDS: Final = 30.0
 LISTENER_CHECK_SECONDS: Final = 30.0
 _MIGRATION_LOCK: Final = 0x666169726C616E65
@@ -57,20 +57,16 @@ class PostgresPool:
     def __init__(
         self, url: str, *, size: int, wait_seconds: float, pool: "asyncpg.Pool[Any] | None" = None
     ) -> None:
-        if size < SMALLEST_POOL:
-            raise ConfigurationError(f"A pool needs at least {SMALLEST_POOL} connections.")
         self._url = url
         self._wait_seconds = wait_seconds
         self._given = pool
         self._pool = pool
-        self._size = size if pool is None else max(SMALLEST_POOL, pool.get_max_size())
+        self._gate = ConnectionGate(size if pool is None else pool.get_max_size())
         self._opening = asyncio.Lock()
-        self._ordinary = asyncio.Semaphore(self._size - 1)
-        self._urgent = asyncio.Semaphore(1)
 
     @asynccontextmanager
     async def lend(self, *, urgent: bool = False) -> AsyncIterator[Connection]:
-        async with self._urgent if urgent else self._ordinary:
+        async with self._gate.enter(urgent=urgent):
             pool = await self._open()
             async with pool.acquire(timeout=self._wait_seconds) as connection:
                 yield connection
@@ -91,7 +87,7 @@ class PostgresPool:
                 self._pool = await asyncpg.create_pool(
                     self._url,
                     min_size=0,
-                    max_size=self._size,
+                    max_size=self._gate.size,
                     timeout=self._wait_seconds,
                     server_settings={"lock_timeout": f"{int(self._wait_seconds * 1000)}ms"},
                 )

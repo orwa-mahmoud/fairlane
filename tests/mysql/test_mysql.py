@@ -1,0 +1,167 @@
+"""Behaviour that only the MySQL backend has."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
+
+import asyncmy
+import pytest
+import pytest_asyncio
+
+from fairlane import Client, JobContext, JobRegistry, JobState, Settings
+from fairlane.domain.jobs.entities import JobSubmission
+from fairlane.domain.jobs.ports import JobStore
+from fairlane.errors import ConfigurationError, StoreConflictError
+from fairlane.infrastructure.persistence.mysql import connection_options
+from support.jobs import Message, reply
+from support.mysql import MysqlDatabase
+from support.workers import eventually, finished, role, running
+
+BLOCKED = 20
+
+
+@pytest_asyncio.fixture
+async def pool(database: MysqlDatabase) -> AsyncIterator[Any]:
+    """A pool the application owns."""
+    owned = await asyncmy.create_pool(minsize=0, maxsize=2, **connection_options(database.url))
+    yield owned
+    owned.close()
+    await owned.wait_closed()
+
+
+async def test_replay_is_found_from_an_older_snapshot(
+    client: Client, database: MysqlDatabase
+) -> None:
+    """MySQL's default isolation hides rows that were committed after the first read."""
+    transaction = await database.begin()
+    await transaction.run("SELECT COUNT(*) FROM fairlane_jobs")
+    first = await client.enqueue(reply, Message("a"), tenant="acme", idempotency_key="k")
+    again = await client.enqueue(
+        reply,
+        Message("a"),
+        tenant="acme",
+        idempotency_key="k",
+        connection=transaction.connection,
+    )
+    await transaction.commit()
+    await transaction.close()
+    assert (again.job_id, again.replayed) == (first.job_id, True)
+
+
+async def test_open_submission_does_not_hold_up_the_tenants_claims(
+    client: Client, store: JobStore, database: MysqlDatabase
+) -> None:
+    waiting = await client.enqueue(reply, Message("a"), tenant="acme")
+    transaction = await database.begin()
+    await client.enqueue(reply, Message("b"), tenant="acme", connection=transaction.connection)
+    async with asyncio.timeout(2):
+        claimed = await store.claim(waiting.job_id, owner="w", lease_seconds=30)
+    await transaction.rollback()
+    await transaction.close()
+    assert claimed is not None
+
+
+async def test_deadlock_undoes_a_callers_job_with_the_rest_of_its_work(
+    client: Client, database: MysqlDatabase
+) -> None:
+    """MySQL undoes one of the two transactions whole, including its job."""
+    callers = [await database.begin() for _ in range(2)]
+    both_hold_one = asyncio.Barrier(2)
+
+    transaction = callers[0]
+    await transaction.run("CREATE TABLE IF NOT EXISTS crossing (n INT PRIMARY KEY)")
+    await transaction.run("INSERT INTO crossing VALUES (1), (2)")
+    await transaction.commit()
+    for caller in callers:
+        await caller.connection.begin()
+
+    async def cross(number: int) -> None:
+        locks = (
+            "SELECT n FROM crossing WHERE n = 1 FOR UPDATE",
+            "SELECT n FROM crossing WHERE n = 2 FOR UPDATE",
+        )
+        caller = callers[number]
+        await client.enqueue(reply, Message("a"), tenant="acme", connection=caller.connection)
+        await caller.run(locks[number])
+        await both_hold_one.wait()
+        await caller.run(locks[1 - number])
+        await caller.commit()
+
+    results = await asyncio.gather(cross(0), cross(1), return_exceptions=True)
+    for caller in callers:
+        await caller.close()
+    assert sum(isinstance(result, Exception) for result in results) == 1
+    assert await database.rows("SELECT COUNT(*) FROM fairlane_jobs") == [(1,)]
+
+
+async def test_interrupted_migration_is_completed_by_the_next_one(
+    database: MysqlDatabase,
+) -> None:
+    async with Client.connect(database.url) as client:
+        await client.migrate()
+        # The state an interruption leaves: some tables exist and no version is recorded.
+        await database.rows("DROP TABLE fairlane_steps")
+        await database.rows("DROP INDEX fairlane_jobs_due ON fairlane_jobs")
+        await database.rows("DELETE FROM fairlane_schema")
+        await client.migrate()
+        await client.enqueue(reply, Message("a"), tenant="acme", ordering_key="chat")
+    steps = await database.rows("SHOW TABLES LIKE 'fairlane_steps'")
+    index = await database.rows(
+        "SHOW INDEX FROM fairlane_jobs WHERE Key_name = 'fairlane_jobs_due'"
+    )
+    locks = await database.rows("SELECT COUNT(*) FROM fairlane_ordering_locks")
+    assert (len(steps), len(index) > 0, locks) == (1, True, [(512,)])
+
+
+async def test_connection_without_a_transaction_is_refused(
+    client: Client, database: MysqlDatabase
+) -> None:
+    connection = await asyncmy.connect(autocommit=True, **connection_options(database.url))
+    with pytest.raises(ConfigurationError, match="begin"):
+        await client.enqueue(reply, Message("a"), tenant="acme", connection=connection)
+    await connection.ensure_closed()
+
+
+async def test_blocked_handlers_hold_no_connection(database: MysqlDatabase, pool: Any) -> None:
+    jobs = JobRegistry()
+    arrived = 0
+    release = asyncio.Event()
+
+    @jobs.job("call-out", Message)
+    async def call_out(context: JobContext, payload: Message) -> None:
+        nonlocal arrived
+        arrived += 1
+        await release.wait()
+
+    settings = Settings(poll_seconds=0.1)
+    async with Client.connect(database.url, pool=pool, settings=settings) as client:
+        await client.migrate()
+        async with running(client, jobs, role=role(tasks=BLOCKED)):
+            submitted = [
+                await client.enqueue(call_out, Message("a"), tenant="acme") for _ in range(BLOCKED)
+            ]
+            await eventually(lambda: arrived == BLOCKED)
+            await eventually(lambda: pool.freesize == pool.size)
+            release.set()
+            for job in submitted:
+                assert (await finished(client, job.job_id)).state is JobState.SUCCEEDED
+
+
+async def test_conflict_inside_a_callers_transaction_is_not_retried(
+    store: JobStore, monkeypatch: pytest.MonkeyPatch, database: MysqlDatabase
+) -> None:
+    attempts = 0
+
+    async def collide(*_: object) -> None:
+        nonlocal attempts
+        attempts += 1
+        raise StoreConflictError("deadlock")
+
+    monkeypatch.setattr(store, "_remember_tenant", collide)
+    transaction = await database.begin()
+    submission = JobSubmission(tenant="acme", kind="reply", payload="{}")
+    with pytest.raises(StoreConflictError):
+        await store.enqueue(submission, connection=transaction.connection)
+    await transaction.rollback()
+    await transaction.close()
+    assert attempts == 1

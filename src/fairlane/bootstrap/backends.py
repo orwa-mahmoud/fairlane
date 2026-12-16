@@ -21,6 +21,10 @@ class Backend(StrEnum):
     SQLSERVER = "sqlserver"
 
 
+URL_ALIASES = {"postgresql": Backend.POSTGRES, "mssql": Backend.SQLSERVER}
+"""URL schemes other tools use for the same databases."""
+
+
 @dataclass(frozen=True, slots=True)
 class Driver:
     """The client module a feature imports and the extra that installs it."""

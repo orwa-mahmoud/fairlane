@@ -34,6 +34,8 @@ class TypeNames:
     """Options of every other table."""
     where_active: str = ""
     """Limits a unique index to rows with a value, where the database does not do so itself."""
+    extra: tuple[str, ...] = ()
+    """Statements for tables that only this database needs."""
 
 
 MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
@@ -61,6 +63,7 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
             attempts {number} DEFAULT 0 NOT NULL,
             attempt_limit {number} NOT NULL,
             generation {number} DEFAULT 0 NOT NULL,
+            revision {number} DEFAULT 0 NOT NULL,
             lease_owner {key} NULL,
             lease_expires_at {instant} NULL,
             cancel_requested {number} DEFAULT 0 NOT NULL,
@@ -137,7 +140,8 @@ SCHEMA_VERSION: Final = max(MIGRATIONS)
 def statements(version: int, types: TypeNames) -> list[str]:
     """Return the statements that lead to ``version``, in one database's words."""
     names = asdict(types)
-    return [statement.format_map(names).strip() for statement in MIGRATIONS[version]]
+    shared = [statement.format_map(names).strip() for statement in MIGRATIONS[version]]
+    return shared + list(types.extra if version == 1 else ())
 
 
 def to_micros(instant: datetime) -> int:

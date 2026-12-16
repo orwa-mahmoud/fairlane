@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
-from fairlane.bootstrap.backends import BACKEND_DRIVERS, Backend, parse_backend
+from fairlane.bootstrap.backends import BACKEND_DRIVERS, URL_ALIASES, Backend, parse_backend
 from fairlane.errors import ConfigurationError
 
 if TYPE_CHECKING:
@@ -22,13 +22,15 @@ def open_store(
     scheme = urlsplit(url).scheme
     if not scheme:
         raise ConfigurationError("A database URL starts with its backend, as in sqlite:///jobs.db.")
-    backend = parse_backend(scheme)
+    backend = parse_backend(URL_ALIASES.get(scheme, scheme))
     BACKEND_DRIVERS[backend].load()
     match backend:
         case Backend.SQLITE:
             return _sqlite(url, settings, pool, clock)
         case Backend.POSTGRES:
             return _postgres(url, settings, pool, clock)
+        case Backend.MYSQL:
+            return _mysql(url, settings, pool, clock)
         case _:
             raise ConfigurationError(f"The {backend} backend is not available in this release.")
 
@@ -61,6 +63,21 @@ def _postgres(
         url, size=settings.pool_size, wait_seconds=settings.database_wait_seconds, pool=pool
     )
     return PostgresStore(chosen, clock=clock)
+
+
+def _mysql(
+    url: str, settings: "Settings", pool: object | None, clock: "Clock | None"
+) -> "JobStore":
+    from asyncmy.pool import Pool
+
+    from fairlane.infrastructure.persistence.mysql import MysqlPool, MysqlStore
+
+    if pool is not None and not isinstance(pool, Pool):
+        raise ConfigurationError("The MySQL backend accepts an asyncmy pool.")
+    chosen = MysqlPool(
+        url, size=settings.pool_size, wait_seconds=settings.database_wait_seconds, pool=pool
+    )
+    return MysqlStore(chosen, clock=clock)
 
 
 def _sqlite_path(url: str) -> Path:

@@ -27,11 +27,18 @@ def _postgres(url: str, _folder: Path) -> Database:
     return PostgresDatabase(url, f"fairlane_test_{uuid4().hex}")
 
 
+def _mysql(url: str, _folder: Path) -> Database:
+    from support.mysql import MysqlDatabase
+
+    return MysqlDatabase(url, f"fairlane_test_{uuid4().hex}")
+
+
 ENGINES = {
     engine.name: engine
     for engine in (
         Engine("sqlite", None, lambda _url, folder: SqliteDatabase(folder)),
         Engine("postgres", "FAIRLANE_TEST_POSTGRES_URL", _postgres),
+        Engine("mysql", "FAIRLANE_TEST_MYSQL_URL", _mysql),
     )
 }
 

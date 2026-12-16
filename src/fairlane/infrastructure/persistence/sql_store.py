@@ -200,7 +200,8 @@ class SqlStore(ABC):
             kept = {}
             for job in sorted(jobs, key=lambda j: j.sequence):
                 renewed = await session.run(
-                    "UPDATE fairlane_jobs SET lease_expires_at = ? WHERE id = ?"
+                    "UPDATE fairlane_jobs SET lease_expires_at = ?, revision = revision + 1"
+                    " WHERE id = ?"
                     " AND state = 'running' AND lease_owner = ? AND generation = ?"
                     " AND lease_expires_at > ?",
                     now + _micros(lease_seconds),
@@ -605,7 +606,7 @@ class SqlStore(ABC):
             now = await self._now(session)
             # Locking the row first keeps a worker that is settling late out of the decision.
             expired = await session.run(
-                "UPDATE fairlane_jobs SET lease_expires_at = lease_expires_at WHERE id = ?"
+                "UPDATE fairlane_jobs SET revision = revision + 1 WHERE id = ?"
                 " AND state = 'running' AND lease_owner = ? AND generation = ?"
                 " AND lease_expires_at <= ?",
                 *_fence(job),
@@ -634,7 +635,7 @@ class SqlStore(ABC):
         """Lock the job's row for a worker that still owns it, and return the time."""
         now = await self._now(session)
         held = await session.run(
-            "UPDATE fairlane_jobs SET lease_expires_at = lease_expires_at WHERE id = ?"
+            "UPDATE fairlane_jobs SET revision = revision + 1 WHERE id = ?"
             " AND state = 'running' AND lease_owner = ? AND generation = ?"
             " AND lease_expires_at > ?",
             *_fence(job),
@@ -649,7 +650,7 @@ class SqlStore(ABC):
     ) -> tuple[int, Job]:
         """Lock a job for an operator's action, refusing one that changed since it was read."""
         found = await session.run(
-            "UPDATE fairlane_jobs SET generation = generation WHERE id = ? AND tenant = ?",
+            "UPDATE fairlane_jobs SET revision = revision + 1 WHERE id = ? AND tenant = ?",
             job_id,
             tenant,
         )
