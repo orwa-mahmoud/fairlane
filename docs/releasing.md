@@ -1,0 +1,41 @@
+# Compatibility and releases
+
+## What a version promises
+
+Fairlane follows semantic versioning, with the rule for versions before 1.0: a new minor version
+(0.2.0) may change the public interface, and a patch (0.1.1) does not.
+
+The public interface is:
+
+- everything exported from `fairlane`, `fairlane.errors`, `fairlane.sqlite` and
+  `fairlane.sqlserver`;
+- the `fairlane` command: its options, exit codes and `--json` documents, which may gain fields;
+- the `FAIRLANE_` variables and the names of metrics.
+
+Other modules and the tables themselves are internal.
+
+## Tables
+
+Each release knows one schema version. Workers refuse to start on any other, so stop them before
+you run `fairlane migrate` and start the new ones after it. Upgrades add to what is stored and have
+no automatic way back.
+
+**To go back to an earlier release**, restore the backup that was taken before `migrate`. Jobs
+submitted since then are lost with it, so decide quickly. When the schema version did not change,
+installing the earlier release is enough.
+
+## Prepare a release
+
+1. Set the version in `pyproject.toml` and the heading in [CHANGELOG.md](../CHANGELOG.md).
+2. Set the `FAIRLANE_TEST_*` variables to servers that are set aside for tests.
+3. Run `uv run --locked --all-extras python checks.py release`. It ends with `every check passed`,
+   or names what has no proof. Do not release without the first answer.
+4. Run `uv run --locked python -m tools.distribution --keep FOLDER` on the commit to be released. It
+   stores both archives with `SHA256SUMS`. Publish these files and no others.
+5. Compare the status in the [README](../README.md) and the [database guide](databases.md) with the
+   evidence.
+
+## Withdraw a release
+
+Published files cannot be replaced. Yank the version on the package index, which keeps existing
+installations working and hides it from new ones, and publish a corrected patch version.

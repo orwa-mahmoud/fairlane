@@ -97,6 +97,7 @@ the Redis wake-ups are implemented and have not yet been verified against real s
   troubleshooting.
 - [Databases and Redis](docs/databases.md): connections, pools, caller-owned transactions, limits.
 - [Performance](docs/performance.md): how to measure, and what was measured.
+- [Compatibility and releases](docs/releasing.md): what a version promises, and going back.
 - [Examples](examples): complete programs.
 
 To work on Fairlane itself, read [AGENTS.md](AGENTS.md) and run
