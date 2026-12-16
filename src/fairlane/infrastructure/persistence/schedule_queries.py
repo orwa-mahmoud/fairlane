@@ -46,7 +46,7 @@ class ScheduleQueries(SqlBase):
             paused = schedule.paused if found is None else found.schedule.paused
             try:
                 await session.run(
-                    "INSERT INTO fairlane_schedules (tenant, name, rule, zone, missed, kind,"
+                    "INSERT INTO fairlane_schedules (tenant, name, cron_rule, zone, missed, kind,"
                     " payload_version, payload, lane, priority, cpu_millicores, memory_mib,"
                     " processes, max_attempts, ordering_key, paused, next_run_at)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -187,7 +187,7 @@ def _schedule(row: Row) -> StoredSchedule:
     )
     schedule = Schedule(
         name=row["name"],
-        recurrence=Recurrence.parse(row["rule"], row["zone"]),
+        recurrence=Recurrence.parse(row["cron_rule"], row["zone"]),
         submission=submission,
         missed=Missed(row["missed"]),
         paused=bool(row["paused"]),

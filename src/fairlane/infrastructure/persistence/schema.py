@@ -118,7 +118,7 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
         CREATE TABLE fairlane_schedules (
             tenant {name} NOT NULL,
             name {name} NOT NULL,
-            rule {key} NOT NULL,
+            cron_rule {key} NOT NULL,
             zone {name} NOT NULL,
             missed {code} NOT NULL,
             kind {name} NOT NULL,
