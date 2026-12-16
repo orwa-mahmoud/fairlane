@@ -14,9 +14,21 @@ class WakeSignal:
 
     def __init__(self) -> None:
         self._event = asyncio.Event()
+        self._news = False
 
     def wake(self) -> None:
+        """Report something new in the database."""
+        self._news = True
         self._event.set()
+
+    def wake_for_capacity(self) -> None:
+        """Report that this worker has room again. Nothing else changed."""
+        self._event.set()
+
+    def take_news(self) -> bool:
+        """Tell whether anything new was reported since the last call."""
+        news, self._news = self._news, False
+        return news
 
     async def wait(self, timeout_seconds: float) -> None:
         """Return on the next wake or when the time is up."""

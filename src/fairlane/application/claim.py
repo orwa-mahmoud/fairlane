@@ -47,37 +47,37 @@ class Intake:
         self.oldest_wait_seconds: dict[Lane, float] = {}
 
     async def fill(self, start: Callable[[Job, float], None]) -> float | None:
-        """Start jobs until none may start. Return the seconds until a delayed one is due.
+        """Read the queue once and start every job that may start.
 
         ``start`` receives each job with the monotonic time just before its claim, from which
-        its lease is safe to count.
+        its lease is safe to count. Returns the seconds until another look is worthwhile: none
+        when jobs were started, because more may be ready, and None when no delayed job waits.
         """
+        view = await self._store.ready(self._work)
+        candidates = {candidate.job_id: candidate for candidate in view.candidates}
+        running = Counter(view.running)
+        last_started = dict(view.last_started)
+        taken_keys: set[tuple[str, str]] = set()
+        started = False
         while True:
-            view = await self._store.ready(self._work)
-            candidates = {candidate.job_id: candidate for candidate in view.candidates}
-            running = Counter(view.running)
-            last_started = dict(view.last_started)
-            taken_keys: set[tuple[str, str]] = set()
-            started = 0
-            while True:
-                load = self._load(view.now, running, last_started, taken_keys)
-                decision = self._scheduler.pick(list(candidates.values()), load)
-                chosen = decision.start
-                if chosen is None:
-                    self._remember(candidates, decision, view.now)
-                    break
-                del candidates[chosen.job_id]
-                claimed_at = time.monotonic()
-                job = await self._claim(chosen)
-                if chosen.ordering_key is not None:
-                    taken_keys.add((chosen.tenant, chosen.ordering_key))
-                if job is not None:
-                    running[chosen.tenant, chosen.lane] += 1
-                    last_started[chosen.tenant, chosen.lane] = view.now
-                    started += 1
-                    start(job, claimed_at)
-            if not started or not self._ledger.free.tasks:
+            load = self._load(view.now, running, last_started, taken_keys)
+            decision = self._scheduler.pick(list(candidates.values()), load)
+            chosen = decision.start
+            if chosen is None:
                 break
+            del candidates[chosen.job_id]
+            claimed_at = time.monotonic()
+            job = await self._claim(chosen)
+            if chosen.ordering_key is not None:
+                taken_keys.add((chosen.tenant, chosen.ordering_key))
+            if job is not None:
+                running[chosen.tenant, chosen.lane] += 1
+                last_started[chosen.tenant, chosen.lane] = view.now
+                started = True
+                start(job, claimed_at)
+        self._remember(candidates, decision, view.now)
+        if started and self._ledger.free.tasks:
+            return 0.0
         if view.next_due_at is None:
             return None
         return (view.next_due_at - view.now).total_seconds()

@@ -90,6 +90,7 @@ class WorkerRunner:
         self._ledger = ResourceLedger(role.budget.usable)
         self._capacity_freed = asyncio.Condition()
         self.stopping = False
+        self._upkeep_at = 0.0
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._stop_reasons: dict[str, StopReason] = {}
         self._leases = LeaseKeeper(store, lease_seconds=timing.lease_seconds, on_lost=self._abandon)
@@ -186,18 +187,29 @@ class WorkerRunner:
 
     async def _round(self) -> float:
         """Look at the queue once and return how long to wait before looking again."""
-        wait = self._timing.poll_seconds * _jitter.between(0.8, 1.2)
         try:
-            await self._store.reclaim(limit=RECLAIMED_PER_ROUND)
-            if self._tasks:
-                for job_id in await self._store.cancel_requests(self.name):
-                    self._stop_job(job_id, StopReason.CANCELLED)
-            run_in = await self._store.run_schedules(limit=SCHEDULES_PER_ROUND)
+            if time.monotonic() >= self._upkeep_at or self._signal.take_news():
+                await self._upkeep()
             due_in = await self._intake.fill(self._start)
         except StoreError:
             logger.exception("Worker %s could not read the queue. Trying again.", self.name)
-            return wait
-        return min([wait, *(seconds for seconds in (run_in, due_in) if seconds is not None)])
+            return self._timing.poll_seconds * _jitter.between(0.8, 1.2)
+        until_upkeep = self._upkeep_at - time.monotonic()
+        return until_upkeep if due_in is None else min(until_upkeep, due_in)
+
+    async def _upkeep(self) -> None:
+        """Do what must happen on time however many jobs keep the worker busy.
+
+        It runs once per poll interval and when news arrives from outside, not whenever a job of
+        this worker ends.
+        """
+        await self._store.reclaim(limit=RECLAIMED_PER_ROUND)
+        if self._tasks:
+            for job_id in await self._store.cancel_requests(self.name):
+                self._stop_job(job_id, StopReason.CANCELLED)
+        run_in = await self._store.run_schedules(limit=SCHEDULES_PER_ROUND)
+        pause = self._timing.poll_seconds * _jitter.between(0.8, 1.2)
+        self._upkeep_at = time.monotonic() + (pause if run_in is None else min(pause, run_in))
 
     def _start(self, job: Job, claimed_at: float) -> None:
         self._leases.hold(job, claimed_at=claimed_at)
@@ -318,7 +330,7 @@ class WorkerRunner:
     async def _announce_capacity(self) -> None:
         async with self._capacity_freed:
             self._capacity_freed.notify_all()
-        self._signal.wake()
+        self._signal.wake_for_capacity()
 
 
 def _settlement_when_stopped(reason: StopReason, context: JobContext) -> Settlement:

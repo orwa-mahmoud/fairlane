@@ -157,9 +157,12 @@ async def mixed(site: Site, trial: Trial, roles: Sequence[WorkerRole]) -> None:
             Worker(client, jobs, role=role, policy=policy)
             for client, role in zip(clients, roles, strict=True)
         ]
-        await _submit_background(site, producer)
+        await _queue_bulk(site, producer)
         # Set the clock so that a minute turns, and all schedules run, during the measurement.
-        ahead = timedelta(seconds=60 - time.time() % 60 - 4)
+        # Nothing that was queued before this moment is timed.
+        ahead = timedelta(seconds=(60 - time.time() % 60 - 4) % 60)
+        for number in range(EXPORTS):
+            await producer.enqueue(export, Part(number), tenant="bulk")
         await _add_schedules(producer)
         running = [asyncio.create_task(worker.run()) for worker in workers]
         sampling = asyncio.create_task(_sample_children(trial))
@@ -175,10 +178,8 @@ async def mixed(site: Site, trial: Trial, roles: Sequence[WorkerRole]) -> None:
     _judge(trial)
 
 
-async def _submit_background(site: Site, client: Client) -> None:
-    """Queue the heavy and bulk work first, so that replies meet a busy system."""
-    for number in range(EXPORTS):
-        await client.enqueue(export, Part(number), tenant="bulk")
+async def _queue_bulk(site: Site, client: Client) -> None:
+    """Queue the bulk work first, so that everything else meets a busy system."""
     for number in range(site.options.queue_depth):
         await client.enqueue(bulk, Part(number), tenant="bulk", priority=100)
 

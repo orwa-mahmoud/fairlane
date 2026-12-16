@@ -235,3 +235,47 @@ async def test_payload_stays_out_of_failure_logs(
             assert (await finished(shared, submitted.job_id)).state is JobState.FAILED
     assert submitted.job_id in caplog.text
     assert "private-text" not in caplog.text
+
+
+async def test_sustained_load_does_not_hold_up_cancellation_and_schedules(
+    database: SqliteDatabase,
+) -> None:
+    """Short jobs free capacity as fast as the worker can fill it."""
+    jobs = JobRegistry()
+    started = asyncio.Event()
+    ticks: list[datetime | None] = []
+
+    @jobs.job("short", Order)
+    async def short(context: JobContext, order: Order) -> None: ...
+
+    @jobs.job("long", Order)
+    async def long(context: JobContext, order: Order) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    @jobs.job("tick", Order)
+    async def tick(context: JobContext, order: Order) -> None:
+        ticks.append(context.scheduled_for)
+
+    now = datetime.now(UTC)
+    ahead = now.replace(second=0, microsecond=0) + timedelta(seconds=59) - now
+    async with Client.connect(
+        database.url,
+        settings=Settings(poll_seconds=0.05),
+        clock=lambda: datetime.now(UTC) + ahead,
+    ) as client:
+        await client.migrate()
+        stored = await client.schedule(
+            tick, Order(0), name="tick", tenant="clock", rule="* * * * *", zone="UTC"
+        )
+        endless = await client.enqueue(long, Order(0), tenant="acme")
+        for number in range(3000):
+            await client.enqueue(short, Order(number), tenant="flood")
+        async with running(client, jobs, role=role(tasks=10)):
+            await started.wait()
+            await client.cancel(endless.job_id, tenant="acme", actor="orla")
+            job = await finished(client, endless.job_id)
+            await eventually(lambda: ticks == [stored.next_run_at])
+            waiting = await client.jobs(tenant="flood", states=[JobState.WAITING], limit=1)
+            assert job.state is JobState.CANCELLED
+            assert waiting, "The load ended before the worker was tested."
