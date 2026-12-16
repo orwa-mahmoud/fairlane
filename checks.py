@@ -204,6 +204,31 @@ def changed_since(base: str) -> list[str]:
     return result.stdout.splitlines()
 
 
+def show_groups() -> None:
+    for name, group in GROUPS.items():
+        needs = ", ".join((*group.variables, *group.modules, *group.programs))
+        print(f"{name:12} {group.proves}" + (f"\n{'':12} needs {needs}" if needs else ""))
+
+
+def run_all(names: Sequence[str]) -> list[str]:
+    """Run groups one after another, summarise them and return those without proof."""
+    results = {}
+    for name in names:
+        started = time.monotonic()
+        results[name] = (run(name), time.monotonic() - started)
+    print("\nSummary")
+    for name, (problem, seconds) in results.items():
+        print(f"  {name}: {problem or 'passed'} ({seconds:.0f} s)")
+    return [name for name, (problem, _) in results.items() if problem]
+
+
+def release() -> int:
+    unproven = run_all(RELEASE)
+    verdict = f"NOT READY: no proof for {', '.join(unproven)}" if unproven else "every check passed"
+    print(f"\nRelease: {verdict}")
+    return 1 if unproven else 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run this repository's checks.")
     parser.add_argument("groups", nargs="*", default=["fast"], metavar="GROUP")
@@ -211,32 +236,16 @@ def main() -> int:
     arguments = parser.parse_args()
     chosen: list[str] = arguments.groups
     if chosen == ["list"]:
-        for name, group in GROUPS.items():
-            needs = ", ".join((*group.variables, *group.modules, *group.programs))
-            print(f"{name:11} {group.proves}" + (f"\n{'':11} needs {needs}" if needs else ""))
+        show_groups()
         return 0
+    if chosen == ["release"]:
+        return release()
     if chosen == ["changed"]:
         chosen = affected(changed_since(arguments.base))
         print(f"The changes call for: {', '.join(chosen) or 'no check'}")
-    releasing = chosen == ["release"]
-    if releasing:
-        chosen = list(RELEASE)
     if unknown := set(chosen) - GROUPS.keys():
         parser.error(f"unknown group {', '.join(sorted(unknown))}. Try 'list'.")
-    results = {}
-    for name in chosen:
-        started = time.monotonic()
-        results[name] = (run(name), time.monotonic() - started)
-    print("\nSummary")
-    for name, (problem, seconds) in results.items():
-        print(f"  {name}: {problem or 'passed'} ({seconds:.0f} s)")
-    unproven = [name for name, (problem, _) in results.items() if problem]
-    if releasing:
-        verdict = (
-            f"NOT READY: no proof for {', '.join(unproven)}" if unproven else "every check passed"
-        )
-        print(f"\nRelease: {verdict}")
-    return 1 if unproven else 0
+    return 1 if run_all(chosen) else 0
 
 
 if __name__ == "__main__":
