@@ -35,8 +35,10 @@ def summarise(result: Mapping[str, Any]) -> dict[str, Any]:
         },
         "jobs_per_second": jobs / elapsed if elapsed else None,
         "samples": {name: _spread(values) for name, values in samples.items()},
-        "missed_bounds": [missed for trial in complete for missed in trial["missed_bounds"]],
-        "figures": [trial["figures"] for trial in complete],
+        "missed_bounds": [
+            missed for trial in complete for missed in trial.get("missed_bounds", [])
+        ],
+        "figures": [trial.get("figures", {}) for trial in complete],
         "cost": {
             name: median(trial["cost"][name] for trial in complete)
             for name in (complete[0]["cost"] if complete else ())
@@ -76,7 +78,7 @@ def as_text(result: Mapping[str, Any]) -> str:
         ]
         lines.append(f"  {name} (n={spread['count']}): {', '.join(shown)}")
     lines.append(f"  completed jobs per second: {summary['jobs_per_second']:.1f}")
-    for name, limit in (result["trials"][0]["bounds"] or {}).items():
+    for name, limit in result["trials"][0].get("bounds", {}).items():
         lines.append(f"  bound set before the run: {name} at most {limit * 1000:.0f} ms")
     lines += [f"  bound missed: {missed}" for missed in summary["missed_bounds"]]
     for figures in summary["figures"]:

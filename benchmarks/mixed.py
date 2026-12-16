@@ -139,8 +139,7 @@ async def mixed(site: Site, trial: Trial, roles: Sequence[WorkerRole]) -> None:
         "export start delay": EXPORTS,
         "scheduled job start delay": SCHEDULES,
     }
-    # The clock is set so that a minute turns, and all schedules run, during the measurement.
-    ahead = timedelta(seconds=60 - time.time() % 60 - 4)
+    ahead = timedelta()
 
     def clock() -> datetime:
         return datetime.now(UTC) + ahead
@@ -159,6 +158,9 @@ async def mixed(site: Site, trial: Trial, roles: Sequence[WorkerRole]) -> None:
             for client, role in zip(clients, roles, strict=True)
         ]
         await _submit_background(site, producer)
+        # Set the clock so that a minute turns, and all schedules run, during the measurement.
+        ahead = timedelta(seconds=60 - time.time() % 60 - 4)
+        await _add_schedules(producer)
         running = [asyncio.create_task(worker.run()) for worker in workers]
         sampling = asyncio.create_task(_sample_children(trial))
         try:
@@ -179,6 +181,9 @@ async def _submit_background(site: Site, client: Client) -> None:
         await client.enqueue(export, Part(number), tenant="bulk")
     for number in range(site.options.queue_depth):
         await client.enqueue(bulk, Part(number), tenant="bulk", priority=100)
+
+
+async def _add_schedules(client: Client) -> None:
     for number in range(SCHEDULES):
         await client.schedule(
             bulk,

@@ -27,11 +27,6 @@ from fairlane.infrastructure.persistence.sql_store import SqlStore
 from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 
 
-def _begin_write(connection: sqlite3.Connection) -> None:
-    # Taking the write lock first means the transaction never fails half way through.
-    connection.execute("BEGIN IMMEDIATE")
-
-
 def _begin_read(connection: sqlite3.Connection) -> None:
     connection.execute("BEGIN")
 
@@ -113,7 +108,8 @@ class SqliteStore(SqlStore):
             finally:
                 connection.execute("PRAGMA query_only = 0")
 
-        async with self._pool.transaction(_begin_write if writes else _begin_read) as lent:
+        transaction = self._pool.write() if writes else self._pool.transaction(_begin_read)
+        async with transaction as lent:
             return await lent.call(work)
 
     @override
@@ -127,7 +123,7 @@ class SqliteStore(SqlStore):
     @asynccontextmanager
     async def _write(self, *, urgent: bool = False) -> AsyncIterator[Session]:
         with _store_errors():
-            async with self._pool.transaction(_begin_write, urgent=urgent) as lent:
+            async with self._pool.write(urgent=urgent) as lent:
                 yield _PooledSession(lent)
 
     @override
