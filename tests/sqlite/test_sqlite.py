@@ -15,7 +15,7 @@ from fairlane.errors import ConfigurationError, SchemaError, StoreBusyError, Sto
 from support.clock import ManualClock
 from support.databases import SqliteDatabase
 from support.jobs import Message, reply
-from support.workers import running
+from support.workers import finished, running
 
 
 async def test_connection_without_a_transaction_is_refused(
@@ -131,6 +131,8 @@ async def test_handler_stops_when_its_lease_ends_during_a_slow_renewal(
 
     @jobs.job("task", Message)
     async def task(context: JobContext, payload: Message) -> None:
+        if began.is_set():
+            return
         began.set()
         try:
             await asyncio.Event().wait()
@@ -142,7 +144,7 @@ async def test_handler_stops_when_its_lease_ends_during_a_slow_renewal(
     async with Client.connect(database.url, settings=settings) as client:
         await client.migrate()
         async with running(client, jobs):
-            await client.enqueue(task, Message("a"), tenant="acme")
+            submitted = await client.enqueue(task, Message("a"), tenant="acme")
             await began.wait()
             blocker = sqlite3.connect(database.path, isolation_level=None)
             blocker.execute("BEGIN IMMEDIATE")
@@ -151,3 +153,5 @@ async def test_handler_stops_when_its_lease_ends_during_a_slow_renewal(
                     await stopped.wait()
             finally:
                 blocker.close()
+            job = await finished(client, submitted.job_id)
+            assert (job.state, job.attempts) == (JobState.SUCCEEDED, 2)
