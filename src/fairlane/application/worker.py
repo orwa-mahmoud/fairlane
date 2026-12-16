@@ -9,7 +9,7 @@ from enum import Enum, auto
 
 from fairlane import _jitter
 from fairlane.application.claim import Intake
-from fairlane.application.execute import run_attempt, unconfirmed
+from fairlane.application.execute import Executor, run_attempt, unconfirmed
 from fairlane.application.recover import RECLAIMED_PER_ROUND, LeaseKeeper
 from fairlane.application.wakeup import WakeSignal
 from fairlane.domain.jobs.context import JobContext
@@ -59,14 +59,14 @@ class WorkerRunner:
         timing: WorkerTiming,
         signal: WakeSignal,
         name: str,
-        max_result_bytes: int,
+        executors: Mapping[Profile, Executor],
     ) -> None:
         self.name = name
         self._store = store
         self._registry = registry
         self._timing = timing
         self._signal = signal
-        self._max_result_bytes = max_result_bytes
+        self._executors = executors
         self._ledger = ResourceLedger(role.budget.usable)
         self._capacity_freed = asyncio.Condition()
         self._stopping = False
@@ -80,7 +80,7 @@ class WorkerRunner:
             policy=policy,
             work=WorkFilter(
                 lanes={lane: role.obtainable(lane) for lane in role.guarantees},
-                kinds=registry.kinds_for((Profile.IO,)),
+                kinds=registry.kinds_for(executors),
             ),
             owner=name,
             lease_seconds=timing.lease_seconds,
@@ -107,6 +107,8 @@ class WorkerRunner:
             for task in (*self._tasks.values(), renewals):
                 task.cancel()
             await asyncio.gather(*self._tasks.values(), renewals, return_exceptions=True)
+            for executor in self._executors.values():
+                await executor.close()
 
     async def _round(self) -> float:
         """Look at the queue once and return how long to wait before looking again."""
@@ -130,12 +132,9 @@ class WorkerRunner:
         submission = job.submission
         context = JobContext(job, self)
         try:
-            settlement = await run_attempt(
-                job,
-                self._registry.resolve(submission.kind, submission.payload_version),
-                context,
-                max_result_bytes=self._max_result_bytes,
-            )
+            definition = self._registry.resolve(submission.kind, submission.payload_version)
+            executor = self._executors[definition.options.profile]
+            settlement = await run_attempt(executor, job, definition, context)
             await self._settle(job, settlement)
         except asyncio.CancelledError:
             reason = self._stop_reasons.get(job.id, StopReason.SHUTDOWN)

@@ -1,17 +1,19 @@
 """A worker in its own operating system process, so that a test can kill it.
 
-    python -m support.worker_process DATABASE_URL EFFECTS_FILE
+    python -m support.worker_process DATABASE_URL MODULE
 
-Each handler appends to the effects file, which stands in for the outside world.
+It runs the module's ``jobs``. The handlers below append to an effects file, which stands in for
+the outside world.
 """
 
 import asyncio
 import sys
 from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
 
 from fairlane import Client, JobContext, JobRegistry, Settings, Worker
-from support.workers import STANDARD_ROLE
+from support.workers import role
 
 LEASE_SECONDS = 1.0
 SETTINGS = Settings(lease_seconds=LEASE_SECONDS, poll_seconds=0.05, drain_seconds=5)
@@ -58,10 +60,11 @@ async def send_once(context: JobContext, payload: Task) -> int:
     return context.attempt
 
 
-async def main(url: str) -> None:
+async def main(url: str, registry: str) -> None:
+    chosen: JobRegistry = import_module(registry).jobs
     async with Client.connect(url, settings=SETTINGS) as client:
-        await Worker(client, jobs, role=STANDARD_ROLE).run()
+        await Worker(client, chosen, role=role(processes=2)).run()
 
 
 if __name__ == "__main__":
-    asyncio.run(main(sys.argv[1]))
+    asyncio.run(main(*sys.argv[1:]))

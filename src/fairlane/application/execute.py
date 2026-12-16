@@ -2,59 +2,43 @@
 
 import asyncio
 import logging
-from typing import Any, cast
+from collections.abc import Awaitable
+from typing import Any, Protocol
 
 from fairlane import _jitter
 from fairlane.domain.jobs.context import JobContext
 from fairlane.domain.jobs.entities import Job, JobState
+from fairlane.domain.jobs.failures import describe
 from fairlane.domain.jobs.ports import Settlement
-from fairlane.domain.jobs.registration import AsyncHandler, JobDefinition
-from fairlane.errors import (
-    AttemptTimeoutError,
-    ConfigurationError,
-    InvalidJobError,
-    JobFailedError,
-    OperationResultError,
-    UncertainOutcomeError,
-)
+from fairlane.domain.jobs.registration import JobDefinition
+from fairlane.errors import AttemptTimeoutError
 
 logger = logging.getLogger("fairlane.worker")
 
-PERMANENT = (ConfigurationError, InvalidJobError, OperationResultError)
-"""Errors in the job or its handler that another attempt would only repeat."""
+
+class Executor(Protocol):
+    """Runs handlers of one profile and returns their encoded results."""
+
+    async def run(self, job: Job, definition: JobDefinition[Any, Any], context: JobContext) -> str:
+        """Run the handler. Cancelling it returns only after the handler has stopped."""
+        ...
+
+    async def close(self) -> None: ...
 
 
 async def run_attempt(
-    job: Job, definition: JobDefinition[Any, Any], context: JobContext, *, max_result_bytes: int
+    executor: Executor, job: Job, definition: JobDefinition[Any, Any], context: JobContext
 ) -> Settlement:
-    """Decode the payload, run the handler and encode its result."""
-    handler = cast("AsyncHandler[Any, Any]", definition.handler)
+    """Run a handler within its time limit and decide what its ending means."""
     try:
-        payload = definition.payloads.decode(job.submission.payload)
-        value = await _limited(handler(context, payload), definition.options.timeout_seconds)
-        result = definition.results.encode(value, max_bytes=max_result_bytes)
+        attempt = executor.run(job, definition, context)
+        result = await _limited(attempt, definition.options.timeout_seconds)
     except Exception as exc:
         logger.exception(
             "Job %s of kind %s failed on attempt %d", job.id, job.submission.kind, job.attempts
         )
-        return settlement_for_error(job, definition, exc, effect=context.unconfirmed_effect)
+        return _settlement_for_error(job, definition, exc, effect=context.unconfirmed_effect)
     return Settlement(state=JobState.SUCCEEDED, result=result)
-
-
-def settlement_for_error(
-    job: Job, definition: JobDefinition[Any, Any], error: Exception, *, effect: str | None
-) -> Settlement:
-    """Choose between an operator, another attempt and giving up."""
-    note = safe_error(error)
-    if effect is not None or isinstance(error, UncertainOutcomeError):
-        return unconfirmed(effect, note)
-    final = isinstance(error, PERMANENT) or job.attempts >= job.attempt_limit
-    if final or (isinstance(error, JobFailedError) and not error.retry):
-        return Settlement(state=JobState.FAILED, error=note)
-    wait = error.retry_after_seconds if isinstance(error, JobFailedError) else None
-    if wait is None:
-        wait = definition.options.retry.delay(job.attempts, spread=_jitter.between(0, 1))
-    return Settlement(state=JobState.RETRYING, error=note, retry_after_seconds=wait)
 
 
 def unconfirmed(effect: str | None, note: str) -> Settlement:
@@ -63,14 +47,22 @@ def unconfirmed(effect: str | None, note: str) -> Settlement:
     return Settlement(state=JobState.UNCERTAIN, error=f"Outcome unknown{step}. {note}")
 
 
-def safe_error(error: BaseException) -> str:
-    """Describe an error without repeating text that may hold private data."""
-    name = type(error).__name__
-    safe = isinstance(error, JobFailedError | AttemptTimeoutError | UncertainOutcomeError)
-    return f"{name}: {error}" if safe else name
+def _settlement_for_error(
+    job: Job, definition: JobDefinition[Any, Any], error: Exception, *, effect: str | None
+) -> Settlement:
+    """Choose between an operator, another attempt and giving up."""
+    failure = describe(error)
+    if effect is not None or failure.uncertain:
+        return unconfirmed(effect, failure.note)
+    if failure.final or job.attempts >= job.attempt_limit:
+        return Settlement(state=JobState.FAILED, error=failure.note)
+    wait = failure.retry_after_seconds
+    if wait is None:
+        wait = definition.options.retry.delay(job.attempts, spread=_jitter.between(0, 1))
+    return Settlement(state=JobState.RETRYING, error=failure.note, retry_after_seconds=wait)
 
 
-async def _limited(attempt: Any, seconds: float | None) -> Any:
+async def _limited(attempt: Awaitable[str], seconds: float | None) -> str:
     """Await a handler, telling its own timeouts apart from the attempt's limit."""
     limit = asyncio.timeout(seconds)
     try:

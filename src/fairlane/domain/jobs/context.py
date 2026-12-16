@@ -3,7 +3,7 @@
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 from fairlane.domain.jobs.codec import JsonInput
 from fairlane.domain.jobs.entities import Job, validate_name
@@ -130,6 +130,43 @@ class JobContext:
             raise OperationError(operation.name) from exc
         require_plain(operation.name, result)
         return result
+
+
+class ComputeContext:
+    """What a compute handler gets: the job's identity and synchronous database operations.
+
+    The handler runs in its own process. Each operation is sent to the worker, which runs it in
+    one short transaction and sends the plain result back.
+    """
+
+    def __init__(
+        self,
+        *,
+        job_id: str,
+        tenant: str,
+        attempt: int,
+        operate: Callable[[Operation[..., Any], Sequence[object], Mapping[str, object]], Any],
+    ) -> None:
+        self.job_id = job_id
+        self.tenant = tenant
+        self.attempt = attempt
+        self._operate = operate
+
+    def operation_key(self, name: str) -> str:
+        """Return a key that stays the same in every attempt of this job."""
+        return f"{self.job_id}:{name}"
+
+    def read[**P, ResultT](
+        self, operation: Operation[P, ResultT], *arguments: P.args, **keywords: P.kwargs
+    ) -> ResultT:
+        """Ask the worker to run a read operation."""
+        return cast("ResultT", self._operate(operation, arguments, keywords))
+
+    def write[**P, ResultT](
+        self, operation: Operation[P, ResultT], *arguments: P.args, **keywords: P.kwargs
+    ) -> ResultT:
+        """Ask the worker to run a write operation in its own transaction."""
+        return cast("ResultT", self._operate(operation, arguments, keywords))
 
 
 def _json(name: str, value: JsonInput) -> str:

@@ -3,10 +3,10 @@
 import inspect
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field, is_dataclass
-from typing import Any, get_type_hints, overload
+from typing import Any, cast, get_type_hints, overload
 
 from fairlane.domain.jobs.codec import Codec
-from fairlane.domain.jobs.context import JobContext
+from fairlane.domain.jobs.context import ComputeContext, JobContext
 from fairlane.domain.jobs.entities import DEFAULT_DEMAND, JobSubmission, Lane, Profile
 from fairlane.domain.jobs.operations import Access, Operation, OperationFunction
 from fairlane.domain.jobs.policies import RetryPolicy
@@ -14,7 +14,7 @@ from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import ConfigurationError, UnknownJobError
 
 type AsyncHandler[PayloadT, ResultT] = Callable[[JobContext, PayloadT], Awaitable[ResultT]]
-type ComputeHandler[PayloadT, ResultT] = Callable[[PayloadT], ResultT]
+type ComputeHandler[PayloadT, ResultT] = Callable[[ComputeContext, PayloadT], ResultT]
 
 
 DEFAULT_RETRY = RetryPolicy()
@@ -43,6 +43,10 @@ class JobDefinition[PayloadT, ResultT]:
     handler: AsyncHandler[PayloadT, ResultT] | ComputeHandler[PayloadT, ResultT]
     payloads: Codec[PayloadT] = field(repr=False)
     results: Codec[ResultT] = field(repr=False)
+
+    @property
+    def compute_handler(self) -> ComputeHandler[PayloadT, ResultT]:
+        return cast("ComputeHandler[PayloadT, ResultT]", self.handler)
 
 
 class JobRegistry:
@@ -73,7 +77,8 @@ class JobRegistry:
         """Register the decorated handler for ``kind`` and ``version``.
 
         An I/O handler is ``async def handler(context, payload)``. A compute handler is
-        ``def handler(payload)``, because a child process has no access to the worker.
+        ``def handler(context, payload)`` and runs in a child process. Define compute jobs at
+        the top level of an importable module, where the child can find them.
         """
         options = JobOptions(
             kind=kind,
@@ -106,6 +111,14 @@ class JobRegistry:
             )
         )
 
+    @property
+    def demands(self) -> tuple[tuple[str, Lane, Resources], ...]:
+        """The kind, lane and resources of every registered job."""
+        return tuple(
+            (options.kind, options.lane, options.demand)
+            for options in (definition.options for definition in self._definitions.values())
+        )
+
     def reads[**P, ResultT](
         self, name: str
     ) -> Callable[[OperationFunction[P, ResultT]], Operation[P, ResultT]]:
@@ -117,6 +130,12 @@ class JobRegistry:
     ) -> Callable[[OperationFunction[P, ResultT]], Operation[P, ResultT]]:
         """Register a function that writes in one short transaction of its own."""
         return self._operation(name, Access.WRITE)
+
+    def operation(self, name: str) -> Operation[..., Any]:
+        """Return the operation registered under ``name``."""
+        if name not in self._operations:
+            raise ConfigurationError(f"No operation is registered as {name!r}.")
+        return self._operations[name]
 
     def _operation[**P, ResultT](
         self, name: str, access: Access

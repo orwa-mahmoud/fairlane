@@ -67,3 +67,7 @@ class WorkerRole:
             if other is not lane:
                 rest -= guarantee
         return rest
+
+    def can_ever_run(self, lane: Lane, demand: Resources) -> bool:
+        """Tell whether a job could start here if the worker had nothing else to do."""
+        return lane in self.guarantees and demand.fits(self.obtainable(lane))

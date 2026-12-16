@@ -1,0 +1,195 @@
+"""Compute jobs in real child processes."""
+
+import asyncio
+import multiprocessing
+import os
+import time
+from collections.abc import AsyncIterator
+
+import pytest
+import pytest_asyncio
+
+from fairlane import (
+    Client,
+    ComputeContext,
+    JobRegistry,
+    JobState,
+    Lane,
+    Profile,
+    Resources,
+    Settings,
+    Worker,
+)
+from fairlane.domain.scheduling.budget import WorkerBudget
+from fairlane.domain.scheduling.roles import WorkerRole
+from fairlane.errors import ConfigurationError
+from support.compute_jobs import (
+    Order,
+    answer,
+    crash,
+    hang,
+    hoard,
+    identify,
+    inspect,
+    jobs,
+    refuse,
+    spin,
+    total,
+)
+from support.databases import SqliteDatabase
+from support.processes import is_alive, worker_process
+from support.workers import eventually, finished, role, running
+
+ONE_CHILD = role(processes=1)
+
+
+@pytest_asyncio.fixture
+async def client(database: SqliteDatabase) -> AsyncIterator[Client]:
+    settings = Settings(poll_seconds=0.05, lease_seconds=1)
+    async with Client.connect(database.url, settings=settings) as connected:
+        await connected.migrate()
+        yield connected
+
+
+@pytest.fixture(autouse=True)
+def no_child_is_left_behind() -> object:
+    yield
+    assert multiprocessing.active_children() == []
+
+
+async def test_child_inherits_nothing_and_is_reused(
+    client: Client, database: SqliteDatabase
+) -> None:
+    async with running(client, jobs, role=ONE_CHILD):
+        places = []
+        for number in range(2):
+            submitted = await client.enqueue(inspect, Order(number), tenant="acme")
+            job = await finished(client, submitted.job_id)
+            places.append(inspect.results.decode(job.outcome.result or ""))
+    assert places[0].pid == places[1].pid != os.getpid()
+    assert database.path.stat().st_ino not in places[0].open_files
+    assert not places[0].has_event_loop
+
+
+async def test_child_reads_through_the_worker(client: Client) -> None:
+    async with running(client, jobs, role=ONE_CHILD):
+        submitted = await client.enqueue(total, Order(7), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (
+        total.results.decode(job.outcome.result or "") == "9.99 at 2026-01-01 00:00:00+00:00 for 7"
+    )
+
+
+async def test_event_loop_stays_responsive_during_cpu_work(client: Client) -> None:
+    """The job outlasts its lease, so it succeeds only if renewals kept running."""
+    async with running(client, jobs, role=ONE_CHILD):
+        submitted = await client.enqueue(spin, Order(1500), tenant="acme")
+        longest_pause = 0.0
+        job = None
+        while job is None or job.state is not JobState.SUCCEEDED:
+            before = time.monotonic()
+            await asyncio.sleep(0.01)
+            longest_pause = max(longest_pause, time.monotonic() - before)
+            job = await client.get(submitted.job_id, tenant="acme")
+    assert job.attempts == 1
+    assert longest_pause < 0.5
+
+
+async def test_crashed_child_is_replaced_and_the_job_retried(client: Client) -> None:
+    async with running(client, jobs, role=ONE_CHILD):
+        submitted = await client.enqueue(crash, Order(1), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 2)
+    lost = (await client.history(job.id, tenant="acme"))[0]
+    assert lost.note is not None
+    assert "ended unexpectedly" in lost.note
+
+
+async def test_child_errors_keep_their_meaning(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with running(client, jobs, role=ONE_CHILD):
+        submitted = await client.enqueue(refuse, Order(1), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.FAILED, 1)
+    assert job.outcome.error == "JobFailedError: page 3 is damaged"
+    assert "compute_jobs.py" in caplog.text
+
+
+async def test_hung_child_is_killed_and_its_slot_freed(client: Client) -> None:
+    async with running(client, jobs, role=ONE_CHILD):
+        stuck = await client.enqueue(hang, Order(1), tenant="acme")
+        job = await finished(client, stuck.job_id)
+        assert job.state is JobState.FAILED
+        following = await client.enqueue(total, Order(2), tenant="acme")
+        assert (await finished(client, following.job_id)).state is JobState.SUCCEEDED
+
+
+async def test_cancelling_compute_work_kills_its_process(client: Client) -> None:
+    async with running(client, jobs, role=ONE_CHILD):
+        submitted = await client.enqueue(spin, Order(60_000), tenant="acme")
+        await eventually(lambda: len(multiprocessing.active_children()) == 1)
+        child = multiprocessing.active_children()[0]
+        await client.cancel(submitted.job_id, tenant="acme", actor="orla")
+        job = await finished(client, submitted.job_id)
+        assert job.state is JobState.CANCELLED
+        assert child not in multiprocessing.active_children()
+
+
+async def test_child_that_grew_is_replaced(client: Client) -> None:
+    async with running(client, jobs, role=ONE_CHILD):
+        pids = []
+        for megabytes in (200, 1):
+            submitted = await client.enqueue(hoard, Order(megabytes), tenant="acme")
+            pids.append((await finished(client, submitted.job_id)).outcome.result)
+    assert pids[0] != pids[1]
+
+
+def test_compute_job_that_a_child_cannot_import_is_refused(client: Client) -> None:
+    local = JobRegistry()
+
+    @local.job("local", Order, profile=Profile.COMPUTE)
+    def handler(context: ComputeContext, order: Order) -> None: ...
+
+    with pytest.raises(ConfigurationError, match="top level"):
+        Worker(client, local, role=ONE_CHILD)
+
+
+async def test_reply_uses_its_protected_share_during_cpu_work(client: Client) -> None:
+    limit = Resources(cpu_millicores=4000, memory_mib=2048, tasks=8, processes=2)
+    async with running(client, jobs, role=WorkerRole.shared(WorkerBudget(limit=limit))):
+        busy = [await client.enqueue(spin, Order(1500), tenant="bulk") for _ in range(6)]
+        await eventually(lambda: len(multiprocessing.active_children()) >= 1)
+        reply = await client.enqueue(answer, Order(1), tenant="acme")
+        await finished(client, reply.job_id)
+        still_busy = [await client.get(job.job_id, tenant="bulk") for job in busy]
+        assert any(job and job.state is JobState.RUNNING for job in still_busy)
+
+
+async def test_dedicated_workers_take_only_their_lane(client: Client) -> None:
+    budget = WorkerBudget(limit=Resources(cpu_millicores=2000, memory_mib=2048, tasks=8))
+    roles = {lane: WorkerRole.dedicated(lane, budget) for lane in (Lane.INTERACTIVE, Lane.STANDARD)}
+    async with (
+        running(client, jobs, role=roles[Lane.INTERACTIVE]) as for_replies,
+        running(client, jobs, role=roles[Lane.STANDARD]) as for_bulk,
+    ):
+        for _ in range(5):
+            for job, worker in ((answer, for_replies), (identify, for_bulk)):
+                submitted = await client.enqueue(job, Order(1), tenant="acme")
+                await finished(client, submitted.job_id)
+                (entry,) = await client.history(submitted.job_id, tenant="acme")
+                assert entry.actor == worker.name
+
+
+async def test_busy_child_ends_with_a_killed_worker(
+    client: Client, database: SqliteDatabase
+) -> None:
+    async with worker_process(database.url, registry="support.compute_jobs") as worker:
+        submitted = await client.enqueue(inspect, Order(1), tenant="acme")
+        job = await finished(client, submitted.job_id)
+        child = inspect.results.decode(job.outcome.result or "").pid
+        await client.enqueue(spin, Order(60_000), tenant="acme")
+        assert is_alive(child)
+        worker.kill()
+        await worker.wait()
+        await eventually(lambda: not is_alive(child))

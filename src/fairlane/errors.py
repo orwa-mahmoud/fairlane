@@ -1,5 +1,10 @@
 """Errors raised to callers and operators."""
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from fairlane.domain.jobs.failures import Failure
+
 
 class FairlaneError(Exception):
     """Base class of every error Fairlane raises on purpose."""
@@ -153,6 +158,25 @@ class UncertainOutcomeError(FairlaneError):
     A handler may raise it, and an unrepeatable step raises it when an earlier attempt stopped
     in the middle of it.
     """
+
+
+class HandlerFailedError(FairlaneError):
+    """A handler failed in a child process, which described the error before it was lost."""
+
+    def __init__(self, failure: "Failure") -> None:
+        super().__init__(failure.note)
+        self.failure = failure
+
+
+class HandlerProcessLostError(FairlaneError):
+    """A child process ended without reporting how its job went."""
+
+    def __init__(self, job_id: str) -> None:
+        super().__init__(
+            f"The process running job {job_id} ended unexpectedly. "
+            "It may have crashed or used more memory than the host allows."
+        )
+        self.job_id = job_id
 
 
 class AttemptTimeoutError(FairlaneError):

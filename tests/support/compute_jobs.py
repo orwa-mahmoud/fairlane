@@ -1,0 +1,108 @@
+"""Compute jobs, at the top level of a module so that a child process can import them."""
+
+import asyncio
+import os
+import sqlite3
+import stat
+import threading
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from fairlane import ComputeContext, JobContext, JobRegistry, Lane, Profile, RetryPolicy
+from fairlane.errors import JobFailedError
+
+jobs = JobRegistry()
+
+
+@dataclass
+class Order:
+    number: int
+
+
+@dataclass
+class Place:
+    pid: int
+    threads: int
+    open_files: list[int]
+    has_event_loop: bool
+
+
+@jobs.reads("price")
+def price(connection: sqlite3.Connection, number: int) -> dict[str, object]:
+    return {"amount": Decimal("9.99"), "at": datetime(2026, 1, 1, tzinfo=UTC), "number": number}
+
+
+@jobs.job("inspect", Order, profile=Profile.COMPUTE)
+def inspect(context: ComputeContext, order: Order) -> Place:
+    inodes = []
+    for descriptor in range(64):
+        try:
+            status = os.fstat(descriptor)
+        except OSError:
+            continue
+        if stat.S_ISREG(status.st_mode):
+            inodes.append(status.st_ino)
+    try:
+        asyncio.get_running_loop()
+        has_loop = True
+    except RuntimeError:
+        has_loop = False
+    return Place(os.getpid(), threading.active_count(), inodes, has_loop)
+
+
+@jobs.job("answer", Order, lane=Lane.INTERACTIVE)
+async def answer(context: JobContext, order: Order) -> int:
+    return order.number
+
+
+@jobs.job("identify", Order)
+async def identify(context: JobContext, order: Order) -> int:
+    return order.number
+
+
+@jobs.job("total", Order, profile=Profile.COMPUTE)
+def total(context: ComputeContext, order: Order) -> str:
+    quote = context.read(price, order.number)
+    return f"{quote['amount']} at {quote['at']} for {quote['number']}"
+
+
+@jobs.job("spin", Order, profile=Profile.COMPUTE)
+def spin(context: ComputeContext, order: Order) -> int:
+    """Keep one core busy without ever letting go of the interpreter lock for long."""
+    ends_at = time.monotonic() + order.number / 1000
+    count = 0
+    while time.monotonic() < ends_at:
+        count += 1
+    return count
+
+
+@jobs.job(
+    "crash",
+    Order,
+    profile=Profile.COMPUTE,
+    max_attempts=2,
+    retry=RetryPolicy(first_delay_seconds=0),
+)
+def crash(context: ComputeContext, order: Order) -> None:
+    if context.attempt == 1:
+        os._exit(9)
+
+
+@jobs.job("refuse", Order, profile=Profile.COMPUTE)
+def refuse(context: ComputeContext, order: Order) -> None:
+    raise JobFailedError("page 3 is damaged", retry=False)
+
+
+@jobs.job("hang", Order, profile=Profile.COMPUTE, max_attempts=1, timeout_seconds=1.5)
+def hang(context: ComputeContext, order: Order) -> None:
+    threading.Event().wait()
+
+
+@jobs.job("hoard", Order, profile=Profile.COMPUTE)
+def hoard(context: ComputeContext, order: Order) -> int:
+    """Touch a lot of memory, then report which process did it."""
+    block = bytearray(order.number * 1024 * 1024)
+    block[::4096] = b"x" * len(block[::4096])
+    return os.getpid()

@@ -1,0 +1,154 @@
+"""Runs compute handlers in child processes that can be stopped one at a time."""
+
+import asyncio
+import logging
+import multiprocessing
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from functools import partial
+from multiprocessing.connection import Connection
+from multiprocessing.context import SpawnProcess
+from typing import Any
+
+from fairlane.domain.jobs.context import JobContext
+from fairlane.domain.jobs.entities import Job, Profile
+from fairlane.domain.jobs.operations import Access
+from fairlane.domain.jobs.registration import JobDefinition, JobRegistry
+from fairlane.errors import FairlaneError, HandlerFailedError, HandlerProcessLostError
+from fairlane.infrastructure.execution.child import HandlerPath, locate, serve
+from fairlane.infrastructure.execution.messages import (
+    Answer,
+    Call,
+    Done,
+    Message,
+    Run,
+    receive,
+    send,
+)
+
+logger = logging.getLogger("fairlane.worker")
+
+REUSABLE_GROWTH_MIB = 64
+"""A child that grew further is replaced, because freed memory may not return to the system."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Child:
+    process: SpawnProcess
+    connection: Connection
+
+
+class ProcessExecutor:
+    """Keeps idle children for reuse and replaces any that was stopped, died or grew.
+
+    Children are spawned, not forked, so they inherit no database connection, thread or event
+    loop. ``run`` returns only after the handler ended or its process is gone, which is when its
+    resources may be given to another job.
+    """
+
+    def __init__(self, registry: JobRegistry, *, slots: int, max_message_bytes: int) -> None:
+        self._registry = registry
+        self._max_bytes = max_message_bytes
+        self._paths = {
+            key: _path(registry.resolve(*key)) for key in registry.kinds_for((Profile.COMPUTE,))
+        }
+        self._spawn = multiprocessing.get_context("spawn")
+        # One thread per child waits on its pipe. Stopping a child needs a thread of its own.
+        self._threads = ThreadPoolExecutor(2 * slots, thread_name_prefix="fairlane-child")
+        self._idle: list[_Child] = []
+
+    async def run(self, job: Job, definition: JobDefinition[Any, Any], context: JobContext) -> str:
+        child = None
+        done = None
+        try:
+            child = self._idle.pop() if self._idle else await self._blocking(self._start)
+            done = await self._converse(child, job, context)
+        except (EOFError, OSError) as exc:
+            raise HandlerProcessLostError(job.id) from exc
+        finally:
+            if child is not None:
+                if done is None or done.grown_mib > REUSABLE_GROWTH_MIB:
+                    await self._stop(child)
+                else:
+                    self._idle.append(child)
+        if done.failure is not None:
+            logger.error("Job %s failed in its child process:\n%s", job.id, done.traceback)
+            raise HandlerFailedError(done.failure)
+        return done.result
+
+    async def close(self) -> None:
+        while self._idle:
+            await self._stop(self._idle.pop())
+        self._threads.shutdown()
+
+    async def _converse(self, child: _Child, job: Job, context: JobContext) -> Done:
+        submission = job.submission
+        message: Run | Answer = Run(
+            job_id=job.id,
+            tenant=submission.tenant,
+            attempt=job.attempts,
+            kind=submission.kind,
+            version=submission.payload_version,
+            payload=submission.payload,
+        )
+        while True:
+            reply = await self._blocking(partial(self._exchange, child, message))
+            if isinstance(reply, Done):
+                return reply
+            if not isinstance(reply, Call):
+                raise TypeError(f"Expected a request, got {type(reply).__name__}.")
+            message = await self._answer(reply, context)
+
+    async def _answer(self, call: Call, context: JobContext) -> Answer:
+        """Run an operation the child asked for by its registered name."""
+        try:
+            operation = self._registry.operation(call.operation)
+            run = context.read if call.access is Access.READ else context.write
+            return Answer(value=await run(operation, *call.arguments, **call.keywords))
+        except FairlaneError:
+            logger.exception("Operation %r failed for job %s", call.operation, context.job_id)
+            return Answer(failed=True)
+
+    def _exchange(self, child: _Child, message: Run | Answer) -> Message:
+        send(child.connection, message, max_bytes=self._max_bytes)
+        return receive(child.connection, max_bytes=self._max_bytes)
+
+    def _start(self) -> _Child:
+        ours, theirs = self._spawn.Pipe()
+        process = self._spawn.Process(
+            target=serve, args=(theirs, self._paths, self._max_bytes), name="fairlane-compute"
+        )
+        process.start()
+        theirs.close()
+        return _Child(process, ours)
+
+    async def _stop(self, child: _Child) -> None:
+        """Kill a child and wait until it is gone, even while being cancelled."""
+
+        def stop() -> None:
+            child.process.kill()
+            child.process.join()
+            child.process.close()
+            child.connection.close()
+
+        stopping = asyncio.get_running_loop().run_in_executor(self._threads, stop)
+        cancelled = False
+        while not stopping.done():
+            try:
+                await asyncio.shield(stopping)
+            except asyncio.CancelledError:
+                cancelled = True
+        stopping.result()
+        if cancelled:
+            raise asyncio.CancelledError
+
+    async def _blocking[T](self, work: Callable[[], T]) -> T:
+        return await asyncio.get_running_loop().run_in_executor(self._threads, work)
+
+
+def _path(definition: JobDefinition[Any, Any]) -> HandlerPath:
+    """Find the name a child can import the job by, and prove that it works."""
+    path = (definition.handler.__module__, definition.handler.__qualname__)
+    locate(path)
+    return path

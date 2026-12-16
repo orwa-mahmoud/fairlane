@@ -1,9 +1,7 @@
 """What remains after a worker process is killed."""
 
 import asyncio
-import sys
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -11,23 +9,9 @@ import pytest_asyncio
 
 from fairlane import Client, JobEvent, JobState, Resolution
 from support.databases import Database
+from support.processes import worker_process
 from support.worker_process import SETTINGS, Task, effects, jobs, repeatable, send_once
 from support.workers import DEADLINE_SECONDS, eventually, finished, running
-
-TESTS = Path(__file__).parents[1]
-
-
-@asynccontextmanager
-async def worker_process(url: str) -> AsyncIterator[asyncio.subprocess.Process]:
-    process = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "support.worker_process", url, cwd=TESTS
-    )
-    try:
-        yield process
-    finally:
-        if process.returncode is None:
-            process.kill()
-        await process.wait()
 
 
 @pytest_asyncio.fixture

@@ -2,7 +2,7 @@
 
 from fairlane import _interpreter as _interpreter
 from fairlane.configuration.settings import Settings
-from fairlane.domain.jobs.context import JobContext
+from fairlane.domain.jobs.context import ComputeContext, JobContext
 from fairlane.domain.jobs.entities import (
     HistoryEntry,
     Job,
@@ -21,6 +21,7 @@ from fairlane.sdk.worker import Worker
 
 __all__ = [
     "Client",
+    "ComputeContext",
     "HistoryEntry",
     "Job",
     "JobContext",
