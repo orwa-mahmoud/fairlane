@@ -4,6 +4,7 @@ import copy
 from typing import Any
 
 import pytest
+
 from benchmarks.measure import Trial
 from benchmarks.report import InvalidComparisonError, as_text, compare, summarise
 from benchmarks.workloads import plan

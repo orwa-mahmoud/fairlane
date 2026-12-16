@@ -40,7 +40,7 @@ build-backend = "uv_build"
 
 [tool.ruff]
 line-length = 100
-src = ["src", "tests"]
+src = ["src", "tests", "."]
 
 [tool.ruff.lint]
 select = [
@@ -53,6 +53,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+"checks.py" = ["PLW1510", "S603", "T20"] # Runs fixed commands and reads their status itself.
 "benchmarks/*" = ["S311", "S603", "T20"] # A developer's tool that prints and runs fixed commands.
 "examples/*" = ["T20"] # Examples print what they show.
 "src/fairlane/cli/*" = ["T20"] # The command line interface writes to the terminal.
@@ -61,6 +62,7 @@ ignore = [
 "tests/support/engines.py" = ["PLC0415"] # Loads only the driver under test.
 "tests/**" = [
     "PLR2004", # Expected values read best as literals.
+    "PLW1510", # Tests assert on the status themselves.
     "S101",    # pytest assertions.
     "S311",    # Seeded generators make workloads reproducible.
     "S603",    # Tests run the installed command with fixed arguments.

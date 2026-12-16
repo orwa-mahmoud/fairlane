@@ -1,0 +1,215 @@
+"""Every check of this repository, for developers and for CI.
+
+    uv run --locked python checks.py            the fast checks
+    uv run --locked python checks.py changed    only what the changes since origin/main affect
+    uv run --locked python checks.py list       every group and what it needs
+    uv run --locked python checks.py postgres   one group, or several
+
+The fast group needs nothing but the repository. Any other group fails, and says why, when
+something it needs is missing or when it finds no test to run.
+"""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+ROOT = Path(__file__).parent
+PYTHON = sys.executable
+CODE = ("src", "tests", "benchmarks", "examples", "checks.py")
+DOCUMENT_SUFFIXES = (".md",)
+DOCUMENT_FOLDERS = ("docs", "examples")
+
+
+@dataclass(frozen=True)
+class Group:
+    """Commands that together prove one thing."""
+
+    proves: str
+    commands: tuple[tuple[str, ...], ...]
+    variables: tuple[str, ...] = ()
+    """Environment variables that must be set."""
+    modules: tuple[str, ...] = ()
+    """Modules that an extra has to install."""
+    programs: tuple[str, ...] = ()
+
+
+def tests(*arguments: str) -> tuple[str, ...]:
+    return (PYTHON, "-m", "pytest", "-q", *arguments)
+
+
+def engine(name: str, variable: str, module: str) -> Group:
+    """Run every contract on a server, including the fault injection."""
+    return Group(
+        proves=f"every contract, fault and {name} feature on a real server",
+        commands=(
+            tests("--engine", name, "tests"),
+            tests("--engine", name, "--faults", "tests/faults"),
+        ),
+        variables=(variable,),
+        modules=(module,),
+    )
+
+
+STYLE = (
+    (PYTHON, "-m", "ruff", "format", "--check", *CODE),
+    (PYTHON, "-m", "ruff", "check", *CODE),
+    (PYTHON, "-m", "mypy", "src", "tests", "benchmarks", "examples", "checks.py"),
+)
+
+GROUPS = {
+    "fast": Group(
+        proves="style, types, scheduling rules and SQLite round trips",
+        commands=(
+            *STYLE,
+            tests(
+                *(
+                    f"tests/{folder}"
+                    for folder in (
+                        "domain",
+                        "scheduling",
+                        "contracts",
+                        "sqlite",
+                        "worker",
+                        "schedules",
+                        "observability",
+                        "packaging",
+                    )
+                )
+            ),
+        ),
+    ),
+    "docs": Group(
+        proves="links in the documentation and examples that run",
+        commands=(tests("tests/docs"),),
+    ),
+    "complete": Group(
+        proves="every test that needs no server",
+        commands=(*STYLE, tests("tests")),
+    ),
+    "faults": Group(
+        proves="recovery from killed and frozen workers and outages on SQLite",
+        commands=(tests("--faults", "tests/faults"),),
+    ),
+    "postgres": engine("postgres", "FAIRLANE_TEST_POSTGRES_URL", "asyncpg"),
+    "mysql": engine("mysql", "FAIRLANE_TEST_MYSQL_URL", "asyncmy"),
+    "sqlserver": engine("sqlserver", "FAIRLANE_TEST_SQLSERVER_URL", "mssql_python"),
+    "redis": Group(
+        proves="wake-ups through a real Redis server",
+        commands=(tests("--redis", "tests/wakeup"),),
+        variables=("FAIRLANE_TEST_REDIS_URL",),
+        modules=("redis",),
+    ),
+    "benchmarks": Group(
+        proves="that every workload completes. The figures of so short a run mean nothing",
+        commands=tuple(
+            (PYTHON, "-m", "benchmarks", "run", workload, "--trials", "1", "--jobs", "40")
+            for workload in ("idle-start", "waits", "ordering", "delayed", "failure")
+        ),
+    ),
+    "workflows": Group(
+        proves="the syntax of the CI workflows",
+        commands=(("actionlint",),),
+        programs=("actionlint",),
+    ),
+}
+
+
+def missing(group: Group) -> list[str]:
+    """Name everything a group needs that is not there."""
+    absent = [f"the variable {name}" for name in group.variables if not os.environ.get(name)]
+    absent += [
+        f"the module {name}"
+        for name in group.modules
+        if subprocess.run([PYTHON, "-c", f"import {name}"], capture_output=True).returncode
+    ]
+    return absent + [f"the program {name}" for name in group.programs if not shutil.which(name)]
+
+
+def run(name: str) -> str | None:
+    """Run one group and return what went wrong."""
+    group = GROUPS[name]
+    if absent := missing(group):
+        return f"not run: it needs {', '.join(absent)}"
+    for command in group.commands:
+        print(f"$ {' '.join(command).replace(PYTHON, 'python')}", flush=True)
+        code = subprocess.run(command, cwd=ROOT).returncode
+        if code:
+            shown = " ".join(command).replace(PYTHON, "python")
+            return f"failed: {shown} ended with status {code}"
+    return None
+
+
+def affected(paths: Sequence[str]) -> list[str]:
+    """Choose the groups that a set of changed files calls for.
+
+    Workflows call for none: the host of the repository checks their syntax when they run, and the
+    ``workflows`` group does so before that.
+    """
+    documents = [path for path in paths if _is_document(path)]
+    workflows = [path for path in paths if path.startswith(".github/")]
+    code = set(paths) - set(documents) - set(workflows)
+    return [
+        name
+        for name, wanted in (
+            ("fast", bool(code)),
+            ("docs", bool(documents or code)),
+        )
+        if wanted
+    ]
+
+
+def _is_document(path: str) -> bool:
+    location = PurePosixPath(path)
+    return location.suffix in DOCUMENT_SUFFIXES or location.parts[0] in DOCUMENT_FOLDERS
+
+
+def changed_since(base: str) -> list[str]:
+    """List changed files. The first push of a branch has no base, so every file is new."""
+    git = shutil.which("git")
+    if git is None:
+        raise SystemExit("The program git is needed to find changes.")
+    no_base = set(base) == {"0"}
+    result = subprocess.run(
+        [git, "ls-files"] if no_base else [git, "diff", "--name-only", f"{base}...HEAD"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.splitlines()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run this repository's checks.")
+    parser.add_argument("groups", nargs="*", default=["fast"], metavar="GROUP")
+    parser.add_argument("--base", default="origin/main", help="what 'changed' compares with")
+    arguments = parser.parse_args()
+    chosen: list[str] = arguments.groups
+    if chosen == ["list"]:
+        for name, group in GROUPS.items():
+            needs = ", ".join((*group.variables, *group.modules, *group.programs))
+            print(f"{name:11} {group.proves}" + (f"\n{'':11} needs {needs}" if needs else ""))
+        return 0
+    if chosen == ["changed"]:
+        chosen = affected(changed_since(arguments.base))
+        print(f"The changes call for: {', '.join(chosen) or 'no check'}")
+    if unknown := set(chosen) - GROUPS.keys():
+        parser.error(f"unknown group {', '.join(sorted(unknown))}. Try 'list'.")
+    results = {}
+    for name in chosen:
+        started = time.monotonic()
+        results[name] = (run(name), time.monotonic() - started)
+    print("\nSummary")
+    for name, (problem, seconds) in results.items():
+        print(f"  {name}: {problem or 'passed'} ({seconds:.0f} s)")
+    return 1 if any(problem for problem, _ in results.values()) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
