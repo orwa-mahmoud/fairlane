@@ -38,6 +38,21 @@ def test_failing_tool_and_empty_test_group_are_not_a_pass(
     assert checks.run("absent") == "not run: it needs the program no-such-program"
 
 
+def test_release_is_not_ready_while_evidence_is_missing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    passing = checks.Group("nothing", ((sys.executable, "-c", ""),))
+    absent = checks.Group("nothing", (), variables=("NO_SUCH_SERVER_URL",))
+    monkeypatch.setattr(checks, "GROUPS", {"complete": passing, "postgres": absent})
+    monkeypatch.setattr(checks, "RELEASE", ("complete", "postgres"))
+    monkeypatch.setattr(sys, "argv", ["checks.py", "release"])
+    assert checks.main() == 1
+    assert "Release: NOT READY: no proof for postgres" in capsys.readouterr().out
+    monkeypatch.setattr(checks, "RELEASE", ("complete",))
+    assert checks.main() == 0
+    assert "Release: every check passed" in capsys.readouterr().out
+
+
 def test_first_push_checks_everything() -> None:
     assert "src/fairlane/__init__.py" in checks.changed_since("0" * 40)
 

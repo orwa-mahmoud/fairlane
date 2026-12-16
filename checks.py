@@ -2,6 +2,7 @@
 
     uv run --locked python checks.py            the fast checks
     uv run --locked python checks.py changed    only what the changes since origin/main affect
+    uv run --locked python checks.py release    everything a release needs, with one verdict
     uv run --locked python checks.py list       every group and what it needs
     uv run --locked python checks.py postgres   one group, or several
 
@@ -125,6 +126,19 @@ GROUPS = {
 }
 
 
+RELEASE = (
+    "complete",
+    "workflows",
+    "faults",
+    "distribution",
+    "postgres",
+    "mysql",
+    "sqlserver",
+    "redis",
+)
+"""Everything a release has to pass. A group that could not run counts as missing evidence."""
+
+
 def missing(group: Group) -> list[str]:
     """Name everything a group needs that is not there."""
     absent = [f"the variable {name}" for name in group.variables if not os.environ.get(name)]
@@ -204,6 +218,9 @@ def main() -> int:
     if chosen == ["changed"]:
         chosen = affected(changed_since(arguments.base))
         print(f"The changes call for: {', '.join(chosen) or 'no check'}")
+    releasing = chosen == ["release"]
+    if releasing:
+        chosen = list(RELEASE)
     if unknown := set(chosen) - GROUPS.keys():
         parser.error(f"unknown group {', '.join(sorted(unknown))}. Try 'list'.")
     results = {}
@@ -213,7 +230,13 @@ def main() -> int:
     print("\nSummary")
     for name, (problem, seconds) in results.items():
         print(f"  {name}: {problem or 'passed'} ({seconds:.0f} s)")
-    return 1 if any(problem for problem, _ in results.values()) else 0
+    unproven = [name for name, (problem, _) in results.items() if problem]
+    if releasing:
+        verdict = (
+            f"NOT READY: no proof for {', '.join(unproven)}" if unproven else "every check passed"
+        )
+        print(f"\nRelease: {verdict}")
+    return 1 if unproven else 0
 
 
 if __name__ == "__main__":
