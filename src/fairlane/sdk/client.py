@@ -14,6 +14,8 @@ from fairlane.domain.jobs.entities import HistoryEntry, Job, JobSubmission, Reso
 from fairlane.domain.jobs.policies import SETTLED
 from fairlane.domain.jobs.ports import Clock, JobStore, OperatorAction, Submitted
 from fairlane.domain.jobs.registration import JobDefinition
+from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
+from fairlane.domain.schedules.recurrence import Recurrence
 from fairlane.errors import JobNotFoundError
 
 FIRST_PAUSE_SECONDS = 0.01
@@ -76,17 +78,12 @@ class Client:
         original job. Pass ``connection`` to commit the job together with your own writes: the
         job exists once you commit and never if you roll back.
         """
-        options = job.options
-        submission = JobSubmission(
+        submission = self._submission(
+            job,
+            payload,
             tenant=tenant,
-            kind=options.kind,
-            payload=job.payloads.encode(payload, max_bytes=self.settings.max_payload_bytes),
-            payload_version=options.version,
-            lane=options.lane,
-            priority=options.priority if priority is None else priority,
-            demand=options.demand,
-            max_attempts=options.max_attempts,
             due_at=due_at,
+            priority=priority,
             ordering_key=ordering_key,
             idempotency_key=idempotency_key,
         )
@@ -155,6 +152,57 @@ class Client:
         self.wake()
         return resolved
 
+    async def schedule[PayloadT](
+        self,
+        job: JobDefinition[PayloadT, Any],
+        payload: PayloadT,
+        *,
+        name: str,
+        tenant: str,
+        rule: str,
+        zone: str,
+        missed: Missed = Missed.LATEST,
+        priority: int | None = None,
+        ordering_key: str | None = None,
+    ) -> StoredSchedule:
+        """Create or replace a recurring job, named within its tenant.
+
+        ``rule`` is a cron rule with five fields, in the named time ``zone``. An application can
+        call this on every start: storing the same rule again keeps the next run and catches up
+        on missed ones, while a changed rule counts from now.
+        """
+        submission = self._submission(
+            job, payload, tenant=tenant, priority=priority, ordering_key=ordering_key
+        )
+        stored = await self.store.put_schedule(
+            Schedule(
+                name=name,
+                recurrence=Recurrence.parse(rule, zone),
+                submission=submission,
+                missed=missed,
+            )
+        )
+        self.wake()
+        return stored
+
+    async def schedules(self, *, tenant: str) -> Sequence[StoredSchedule]:
+        """List a tenant's schedules by name, with their next runs."""
+        return await self.store.schedules(tenant=tenant)
+
+    async def pause_schedule(self, name: str, *, tenant: str) -> StoredSchedule:
+        """Stop a schedule until it is resumed."""
+        return await self.store.pause_schedule(name, tenant=tenant, paused=True)
+
+    async def resume_schedule(self, name: str, *, tenant: str) -> StoredSchedule:
+        """Restart a schedule from now. Times that passed during the pause do not run."""
+        resumed = await self.store.pause_schedule(name, tenant=tenant, paused=False)
+        self.wake()
+        return resumed
+
+    async def delete_schedule(self, name: str, *, tenant: str) -> None:
+        """End a schedule. Cancel jobs it already submitted with ``cancel``."""
+        await self.store.delete_schedule(name, tenant=tenant)
+
     async def wait(self, job_id: str, *, tenant: str, timeout_seconds: float | None = None) -> Job:
         """Return the job once it has finished or needs an operator.
 
@@ -171,6 +219,32 @@ class Client:
                     return job
                 await asyncio.sleep(pause)
                 pause = min(2 * pause, self.settings.poll_seconds)
+
+    def _submission[PayloadT](
+        self,
+        job: JobDefinition[PayloadT, Any],
+        payload: PayloadT,
+        *,
+        tenant: str,
+        priority: int | None,
+        ordering_key: str | None,
+        due_at: datetime | None = None,
+        idempotency_key: str | None = None,
+    ) -> JobSubmission:
+        options = job.options
+        return JobSubmission(
+            tenant=tenant,
+            kind=options.kind,
+            payload=job.payloads.encode(payload, max_bytes=self.settings.max_payload_bytes),
+            payload_version=options.version,
+            lane=options.lane,
+            priority=options.priority if priority is None else priority,
+            demand=options.demand,
+            max_attempts=options.max_attempts,
+            due_at=due_at,
+            ordering_key=ordering_key,
+            idempotency_key=idempotency_key,
+        )
 
     async def close(self) -> None:
         if self.transport is not None:

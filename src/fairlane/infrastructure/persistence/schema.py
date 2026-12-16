@@ -111,6 +111,30 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
         ) {keyed_table}
         """,
         """
+        CREATE TABLE fairlane_schedules (
+            tenant {name} NOT NULL,
+            name {name} NOT NULL,
+            rule {key} NOT NULL,
+            zone {name} NOT NULL,
+            missed {code} NOT NULL,
+            kind {name} NOT NULL,
+            payload_version {number} NOT NULL,
+            payload {text} NOT NULL,
+            lane {code} NOT NULL,
+            priority {number} NOT NULL,
+            cpu_millicores {number} NOT NULL,
+            memory_mib {number} NOT NULL,
+            processes {number} NOT NULL,
+            max_attempts {number} NOT NULL,
+            ordering_key {key} NULL,
+            paused {number} DEFAULT 0 NOT NULL,
+            next_run_at {instant} NOT NULL,
+            revision {number} DEFAULT 0 NOT NULL,
+            PRIMARY KEY (tenant, name)
+        ) {keyed_table}
+        """,
+        "CREATE INDEX fairlane_schedules_due ON fairlane_schedules (paused, next_run_at)",
+        """
         CREATE TABLE fairlane_tenants (
             tenant {name} NOT NULL,
             lane {code} NOT NULL,

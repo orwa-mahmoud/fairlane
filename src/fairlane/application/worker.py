@@ -27,6 +27,7 @@ logger = logging.getLogger("fairlane.worker")
 
 
 OUTAGE_PAUSE_SECONDS = 0.5
+SCHEDULES_PER_ROUND = 50
 
 
 class StopReason(Enum):
@@ -125,11 +126,12 @@ class WorkerRunner:
             if self._tasks:
                 for job_id in await self._store.cancel_requests(self.name):
                     self._stop_job(job_id, StopReason.CANCELLED)
+            run_in = await self._store.run_schedules(limit=SCHEDULES_PER_ROUND)
             due_in = await self._intake.fill(self._start)
         except StoreError:
             logger.exception("Worker %s could not read the queue. Trying again.", self.name)
             return wait
-        return wait if due_in is None else min(wait, due_in)
+        return min([wait, *(seconds for seconds in (run_in, due_in) if seconds is not None)])
 
     def _start(self, job: Job, claimed_at: float) -> None:
         self._leases.hold(job, claimed_at=claimed_at)

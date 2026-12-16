@@ -15,6 +15,8 @@ from fairlane.domain.jobs.entities import (
 from fairlane.domain.jobs.policies import RetryPolicy
 from fairlane.domain.jobs.ports import Submitted
 from fairlane.domain.jobs.registration import JobRegistry
+from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
+from fairlane.domain.schedules.recurrence import Recurrence, preview
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.sdk.client import Client
 from fairlane.sdk.worker import Worker
@@ -29,11 +31,16 @@ __all__ = [
     "JobRegistry",
     "JobState",
     "Lane",
+    "Missed",
     "Profile",
+    "Recurrence",
     "Resolution",
     "Resources",
     "RetryPolicy",
+    "Schedule",
     "Settings",
+    "StoredSchedule",
     "Submitted",
     "Worker",
+    "preview",
 ]

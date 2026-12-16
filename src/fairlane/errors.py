@@ -100,6 +100,14 @@ class JobNotFoundError(FairlaneError):
         self.job_id = job_id
 
 
+class ScheduleNotFoundError(FairlaneError):
+    """The tenant has no schedule of this name."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"No schedule {name!r} exists for this tenant.")
+        self.name = name
+
+
 class IdempotencyConflictError(FairlaneError):
     """An idempotency key was reused for different work."""
 

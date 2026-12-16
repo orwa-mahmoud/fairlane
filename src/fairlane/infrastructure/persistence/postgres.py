@@ -28,13 +28,8 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
-from fairlane.infrastructure.persistence.sql_store import (
-    Row,
-    Session,
-    SqlStore,
-    claimable_job,
-    expand,
-)
+from fairlane.infrastructure.persistence.sql_base import Row, Session, expand
+from fairlane.infrastructure.persistence.sql_store import SqlStore, claimable_job
 
 type Connection = asyncpg.Connection[Any] | PoolConnectionProxy[Any]
 

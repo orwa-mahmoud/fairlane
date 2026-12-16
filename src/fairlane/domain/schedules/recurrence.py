@@ -1,0 +1,205 @@
+"""Cron rules evaluated in a named time zone.
+
+A rule has five fields: minute, hour, day of month, month and day of week. A field is ``*``, a
+number, a range ``1-5``, a step ``*/15`` or ``10-40/10``, or a list of those. Months and weekdays
+may be named ``JAN`` or ``MON``, and Sunday is 0 or 7. When both day fields are restricted, a day
+matches if either does.
+
+When clocks change, a rule with a fixed hour still runs once for each of its times: a time that
+is skipped runs at the moment the clocks jump, and a time that comes twice runs the first time. A
+rule whose hour is ``*`` follows elapsed time instead: skipped times do not run and repeated ones
+run twice.
+"""
+
+from calendar import monthrange
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, time, timedelta
+from itertools import islice
+from typing import Final, Self
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from fairlane.errors import ConfigurationError
+
+_MONTHS: Final = (
+    "JAN",
+    "FEB",
+    "MAR",
+    "APR",
+    "MAY",
+    "JUN",
+    "JUL",
+    "AUG",
+    "SEP",
+    "OCT",
+    "NOV",
+    "DEC",
+)
+_WEEKDAYS: Final = ("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT")
+_SUNDAY: Final = 7
+_SEARCH_DAYS: Final = 366 * 9
+"""Long enough to meet 29 February across a century that is not a leap year."""
+_LARGEST_SHIFT: Final = timedelta(hours=3)
+"""More than clocks go back at once, so no repeated time is overlooked."""
+_DAY: Final = timedelta(days=1)
+
+
+@dataclass(frozen=True, slots=True)
+class Recurrence:
+    """A cron rule and the time zone its times are in."""
+
+    rule: str
+    zone: str
+    _minutes: tuple[int, ...] = field(repr=False, compare=False)
+    _hours: tuple[int, ...] = field(repr=False, compare=False)
+    _days: frozenset[int] = field(repr=False, compare=False)
+    _months: frozenset[int] = field(repr=False, compare=False)
+    _weekdays: frozenset[int] = field(repr=False, compare=False)
+    _either_day: bool = field(repr=False, compare=False)
+    _every_hour: bool = field(repr=False, compare=False)
+
+    @classmethod
+    def parse(cls, rule: str, zone: str) -> Self:
+        """Check a rule and its zone, including that the rule can ever match."""
+        fields = rule.split()
+        if len(fields) != len(("minute", "hour", "day", "month", "weekday")):
+            raise ConfigurationError(
+                f"{rule!r} needs five fields: minute, hour, day of month, month, day of week."
+            )
+        minute, hour, day, month, weekday = fields
+        try:
+            ZoneInfo(zone)
+        except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+            raise ConfigurationError(
+                f"Unknown time zone {zone!r}. Use a name such as Europe/London. If the name is "
+                "right, the system has no time zone data: install the tzdata package."
+            ) from exc
+        recurrence = cls(
+            rule=" ".join(fields),
+            zone=zone,
+            _minutes=tuple(sorted(_members("minute", minute, 0, 59))),
+            _hours=tuple(sorted(_members("hour", hour, 0, 23))),
+            _days=_members("day of month", day, 1, 31),
+            _months=_members("month", month, 1, 12, _MONTHS),
+            _weekdays=frozenset(
+                number % _SUNDAY
+                for number in _members("day of week", weekday, 0, _SUNDAY, _WEEKDAYS)
+            ),
+            _either_day=not day.startswith("*") and not weekday.startswith("*"),
+            _every_hour=hour == "*",
+        )
+        if not recurrence._can_match():
+            raise ConfigurationError(f"{rule!r} names a day that no month has.")
+        return recurrence
+
+    def after(self, instant: datetime) -> Iterator[datetime]:
+        """Yield every run later than ``instant``, in order and in UTC."""
+        zone = ZoneInfo(self.zone)
+        earliest = instant.astimezone(zone).replace(tzinfo=None) - _LARGEST_SHIFT
+        day, last, searched = earliest.date(), instant, 0
+        while searched < _SEARCH_DAYS:
+            searched += 1
+            for run in self._runs_on(day, zone, earliest):
+                if run > last:
+                    last, searched = run, 0
+                    yield run
+            day += _DAY
+
+    def before(self, instant: datetime) -> Iterator[datetime]:
+        """Yield every run at or before ``instant``, latest first and in UTC."""
+        zone = ZoneInfo(self.zone)
+        day, searched = instant.astimezone(zone).date() + _DAY, 0
+        last = instant + timedelta(microseconds=1)
+        while searched < _SEARCH_DAYS:
+            searched += 1
+            for run in reversed(self._runs_on(day, zone)):
+                if run < last:
+                    last, searched = run, 0
+                    yield run
+            day -= _DAY
+
+    def _can_match(self) -> bool:
+        if self._either_day:
+            return True
+        leap_year = 2028
+        return any(min(self._days) <= monthrange(leap_year, month)[1] for month in self._months)
+
+    def _matches(self, day: date) -> bool:
+        if day.month not in self._months:
+            return False
+        by_date = day.day in self._days
+        by_weekday = day.isoweekday() % _SUNDAY in self._weekdays
+        return by_date or by_weekday if self._either_day else by_date and by_weekday
+
+    def _runs_on(
+        self, day: date, zone: ZoneInfo, earliest: datetime | None = None
+    ) -> list[datetime]:
+        """Return the instants of one local day's runs, skipping times before ``earliest``."""
+        if not self._matches(day):
+            return []
+        runs: set[datetime] = set()
+        for hour in self._hours:
+            for minute in self._minutes:
+                local = datetime.combine(day, time(hour, minute))
+                if earliest is None or local >= earliest:
+                    runs.update(self._instants(local, zone))
+        return sorted(runs)
+
+    def _instants(self, local: datetime, zone: ZoneInfo) -> tuple[datetime, ...]:
+        first = local.replace(tzinfo=zone).astimezone(UTC)
+        second = local.replace(tzinfo=zone, fold=1).astimezone(UTC)
+        if first == second:
+            return (first,)
+        if first < second:  # The clocks go back and this time comes twice.
+            return (first, second) if self._every_hour else (first,)
+        # The clocks jump over this time.
+        return () if self._every_hour else (_clock_change(second, first, zone),)
+
+
+def preview(recurrence: Recurrence, after: datetime, count: int) -> list[datetime]:
+    """Return the next ``count`` runs, computed exactly as the runtime does."""
+    return list(islice(recurrence.after(after), count))
+
+
+def _clock_change(low: datetime, high: datetime, zone: ZoneInfo) -> datetime:
+    """Find the instant between two others at which the zone's offset changes."""
+    before = low.astimezone(zone).utcoffset()
+    while high - low > timedelta(seconds=1):
+        middle = low + (high - low) // 2
+        if middle.astimezone(zone).utcoffset() == before:
+            low = middle
+        else:
+            high = middle
+    return high.replace(microsecond=0)
+
+
+def _members(
+    name: str, text: str, low: int, high: int, names: tuple[str, ...] | None = None
+) -> frozenset[int]:
+    """Expand one field into the numbers it allows."""
+    offset = low if names is _MONTHS else 0
+
+    def number(part: str) -> int:
+        if names is not None and part.upper() in names:
+            return names.index(part.upper()) + offset
+        if not part.isascii() or not part.isdigit() or not low <= int(part) <= high:
+            raise ConfigurationError(f"The {name} {part!r} is not a number from {low} to {high}.")
+        return int(part)
+
+    found: set[int] = set()
+    for item in text.split(","):
+        span, slash, step = item.partition("/")
+        if span == "*":
+            first, last = low, high
+        elif "-" in span:
+            start, _, end = span.partition("-")
+            first, last = number(start), number(end)
+        else:
+            first = number(span)
+            last = high if slash else first
+        if slash and (not step.isascii() or not step.isdigit() or int(step) == 0):
+            raise ConfigurationError(f"The {name} step {step!r} is not a whole number above zero.")
+        if first > last:
+            raise ConfigurationError(f"The {name} range {span!r} runs backwards.")
+        found.update(range(first, last + 1, int(step) if slash else 1))
+    return frozenset(found)

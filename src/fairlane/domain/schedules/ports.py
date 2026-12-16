@@ -1,0 +1,36 @@
+"""What recurring work needs from a database."""
+
+from collections.abc import Sequence
+from typing import Protocol
+
+from fairlane.domain.schedules.entities import Schedule, StoredSchedule
+
+
+class ScheduleStore(Protocol):
+    """Durable schedules, kept beside the jobs they submit."""
+
+    async def put_schedule(self, schedule: Schedule) -> StoredSchedule:
+        """Create or replace the tenant's schedule of this name.
+
+        Storing the same rule again keeps the next run, so an application can do it on every
+        start. A new rule or zone counts from now. A paused schedule stays paused.
+        """
+        ...
+
+    async def schedules(self, *, tenant: str) -> Sequence[StoredSchedule]: ...
+
+    async def pause_schedule(self, name: str, *, tenant: str, paused: bool) -> StoredSchedule:
+        """Stop or restart a schedule. Times that pass during a pause are not missed runs."""
+        ...
+
+    async def delete_schedule(self, name: str, *, tenant: str) -> None:
+        """End a schedule. Jobs it already submitted are not affected."""
+        ...
+
+    async def run_schedules(self, *, limit: int) -> float | None:
+        """Submit the jobs of schedules that are due. Return the seconds until the next one is.
+
+        Submitting a schedule's jobs and moving it to its next run is one transaction, so
+        competing workers and a crash cannot repeat or lose a run.
+        """
+        ...

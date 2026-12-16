@@ -1,0 +1,105 @@
+"""Sessions, transactions and row helpers that every part of the SQL store uses.
+
+Statements use ``?`` for values. A tuple value fills an ``IN (?)`` list.
+"""
+
+from abc import ABC, abstractmethod
+from asyncio import sleep
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
+from datetime import datetime, timedelta
+from typing import Any, Final, Protocol
+
+from fairlane import _jitter
+from fairlane.domain.jobs.ports import Clock
+from fairlane.domain.scheduling.resources import Resources
+from fairlane.errors import StoreConflictError
+from fairlane.infrastructure.persistence.schema import from_micros, to_micros
+
+type Row = Mapping[str, Any]
+
+TRANSACTION_TRIES: Final = 4
+"""How often a transaction that the database undid is run."""
+
+
+class Session(Protocol):
+    """One connection, used for the length of one transaction."""
+
+    async def run(self, sql: str, *values: object) -> int:
+        """Execute a statement and return how many rows it changed."""
+        ...
+
+    async def rows(self, sql: str, *values: object) -> list[Row]: ...
+
+
+class SqlBase(ABC):
+    """Transactions over any database that provides sessions."""
+
+    def __init__(self, clock: Clock | None = None) -> None:
+        self._clock = clock
+
+    @abstractmethod
+    def _read(self) -> AbstractAsyncContextManager[Session]:
+        """Lend a connection for reading."""
+
+    @abstractmethod
+    def _write(self, *, urgent: bool = False) -> AbstractAsyncContextManager[Session]:
+        """Lend a connection inside a transaction that commits on success.
+
+        Urgent transactions use a connection that ordinary work cannot take.
+        """
+
+    @abstractmethod
+    async def _database_now(self, session: Session) -> int:
+        """Read the database host's clock in microseconds."""
+
+    async def _now(self, session: Session) -> int:
+        if self._clock is not None:
+            return to_micros(self._clock())
+        return await self._database_now(session)
+
+    async def _transact[T](
+        self, work: Callable[[Session], Awaitable[T]], *, urgent: bool = False
+    ) -> T:
+        """Run work in its own transaction, repeating it when the database undid it whole.
+
+        Only transactions the store owns are repeated. A lost connection is never retried here,
+        because its commit may have succeeded.
+        """
+        for _ in range(TRANSACTION_TRIES - 1):
+            try:
+                async with self._write(urgent=urgent) as session:
+                    return await work(session)
+            except StoreConflictError:
+                await sleep(_jitter.between(0.005, 0.05))
+        async with self._write(urgent=urgent) as session:
+            return await work(session)
+
+
+def expand(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
+    """Give each tuple value as many placeholders as it has members, for ``IN (?)``."""
+    parts = sql.split("?")
+    flat: list[object] = []
+    text = parts[0]
+    for value, following in zip(values, parts[1:], strict=True):
+        members = value if isinstance(value, tuple) else (value,)
+        flat += members
+        text += ", ".join(["?"] * len(members)) + following
+    return text, flat
+
+
+def micros(seconds: float) -> int:
+    return timedelta(seconds=seconds) // timedelta(microseconds=1)
+
+
+def instant(value: int | None) -> datetime | None:
+    return None if value is None else from_micros(value)
+
+
+def demand(row: Row) -> Resources:
+    return Resources(
+        cpu_millicores=row["cpu_millicores"],
+        memory_mib=row["memory_mib"],
+        tasks=1,
+        processes=row["processes"],
+    )

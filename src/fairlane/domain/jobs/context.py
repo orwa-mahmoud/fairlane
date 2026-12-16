@@ -47,6 +47,8 @@ class JobContext:
         self.job_id = job.id
         self.tenant = job.submission.tenant
         self.attempt = job.attempts
+        self.scheduled_for = job.submission.due_at
+        """The due time that was asked for. For a recurring job, the run this job stands for."""
         self.unconfirmed_effect: str | None = None
         """The unrepeatable step that has started and is not known to have ended."""
         self._job = job

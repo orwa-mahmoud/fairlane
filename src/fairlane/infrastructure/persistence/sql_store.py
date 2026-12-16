@@ -4,16 +4,13 @@ Statements use ``?`` for values. An adapter supplies sessions, its clock and the
 that databases write differently.
 """
 
-from abc import ABC, abstractmethod
-from asyncio import sleep
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from abc import abstractmethod
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from typing import Any, ClassVar, Final, Protocol
+from typing import ClassVar, Final
 from uuid import uuid4
 
-from fairlane import _jitter
 from fairlane.domain.idempotency.entities import fingerprint
 from fairlane.domain.jobs.entities import (
     HistoryEntry,
@@ -34,7 +31,6 @@ from fairlane.domain.jobs.policies import (
     state_after_lost_lease,
 )
 from fairlane.domain.jobs.ports import (
-    Clock,
     OperatorAction,
     ReadyWork,
     Settlement,
@@ -43,7 +39,6 @@ from fairlane.domain.jobs.ports import (
     WorkFilter,
 )
 from fairlane.domain.scheduling.ports import Candidate
-from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import (
     DuplicateRowError,
     IdempotencyConflictError,
@@ -54,6 +49,7 @@ from fairlane.errors import (
     StaleJobError,
     StoreConflictError,
 )
+from fairlane.infrastructure.persistence.schedule_queries import ScheduleQueries
 from fairlane.infrastructure.persistence.schema import (
     SCHEMA_VERSION,
     TypeNames,
@@ -61,19 +57,13 @@ from fairlane.infrastructure.persistence.schema import (
     statements,
     to_micros,
 )
-
-type Row = Mapping[str, Any]
-
-TENANTS_PER_ROUND: Final = 50
-"""Tenants considered per lane and round, longest without a start first."""
-JOBS_PER_TENANT: Final = 8
-"""Jobs considered per tenant and lane by priority. The oldest one is always added."""
-DUE_PER_ROUND: Final = 500
-"""Delayed jobs made ready per round."""
-MAX_PARAMETERS: Final = 2000
-"""Values bound per statement. SQL Server accepts 2,100."""
-TRANSACTION_TRIES: Final = 4
-"""How often a transaction that the database undid is run."""
+from fairlane.infrastructure.persistence.sql_base import (
+    Row,
+    Session,
+    demand,
+    instant,
+    micros,
+)
 
 _ITS_TURN: Final = (
     " AND (j.ordering_key IS NULL OR j.active_key IS NOT NULL OR ("
@@ -85,6 +75,14 @@ _ITS_TURN: Final = (
 )
 """A job with an ordering key starts once no earlier one is waiting and none is unfinished."""
 
+TENANTS_PER_ROUND: Final = 50
+"""Tenants considered per lane and round, longest without a start first."""
+JOBS_PER_TENANT: Final = 8
+"""Jobs considered per tenant and lane by priority. The oldest one is always added."""
+DUE_PER_ROUND: Final = 500
+"""Delayed jobs made ready per round."""
+MAX_PARAMETERS: Final = 2000
+"""Values bound per statement. SQL Server accepts 2,100."""
 _SETTLED_EVENT: Final = {
     JobState.SUCCEEDED: JobEvent.SUCCEEDED,
     JobState.RETRYING: JobEvent.RETRYING,
@@ -113,25 +111,12 @@ def claimable_job(*, table_hint: str = "", suffix: str = "") -> str:
     return "".join(parts)
 
 
-class Session(Protocol):
-    """One connection, used for the length of one transaction."""
-
-    async def run(self, sql: str, *values: object) -> int:
-        """Execute a statement and return how many rows it changed."""
-        ...
-
-    async def rows(self, sql: str, *values: object) -> list[Row]: ...
-
-
-class SqlStore(ABC):
+class SqlStore(ScheduleQueries):
     """Job storage over any database that provides sessions."""
 
     types: ClassVar[TypeNames]
     claimable_job: ClassVar[str] = claimable_job()
     """Finds a job to claim. Databases with row locks skip a job another worker is claiming."""
-
-    def __init__(self, clock: Clock | None = None) -> None:
-        self._clock = clock
 
     async def enqueue(
         self, submission: JobSubmission, *, connection: object | None = None
@@ -204,7 +189,7 @@ class SqlStore(ABC):
                     " WHERE id = ?"
                     " AND state = 'running' AND lease_owner = ? AND generation = ?"
                     " AND lease_expires_at > ?",
-                    now + _micros(lease_seconds),
+                    now + micros(lease_seconds),
                     *_fence(job),
                     now,
                 )
@@ -228,7 +213,7 @@ class SqlStore(ABC):
                 event=event,
                 note=settlement.error,
                 result=settlement.result,
-                due_at=now + _micros(settlement.retry_after_seconds),
+                due_at=now + micros(settlement.retry_after_seconds),
                 # A stopping worker gives the job back as if this attempt had not begun.
                 attempts=job.attempts - (event is JobEvent.RELEASED),
             )
@@ -339,7 +324,7 @@ class SqlStore(ABC):
                 attempt=row["attempt"],
                 actor=row["actor"],
                 note=row["note"],
-                started_at=_instant(row["started_at"]),
+                started_at=instant(row["started_at"]),
             )
             for row in rows
         ]
@@ -450,23 +435,8 @@ class SqlStore(ABC):
         """Tell workers about new work, if the database can do so when it commits."""
 
     @abstractmethod
-    def _read(self) -> AbstractAsyncContextManager[Session]:
-        """Lend a connection for reading."""
-
-    @abstractmethod
-    def _write(self, *, urgent: bool = False) -> AbstractAsyncContextManager[Session]:
-        """Lend a connection inside a transaction that commits on success.
-
-        Urgent transactions use a connection that ordinary work cannot take.
-        """
-
-    @abstractmethod
     def _join(self, connection: object) -> Session:
         """Wrap a caller's connection without starting, committing or ending anything."""
-
-    @abstractmethod
-    async def _database_now(self, session: Session) -> int:
-        """Read the database host's clock in microseconds."""
 
     @abstractmethod
     async def _remember_tenant(self, session: Session, tenant: str, lane: str) -> None:
@@ -487,28 +457,6 @@ class SqlStore(ABC):
     @abstractmethod
     async def _lock_ordering_key(self, session: Session, tenant: str, key: str) -> None:
         """Hold a lock until the transaction ends so that jobs of one key commit in order."""
-
-    async def _now(self, session: Session) -> int:
-        if self._clock is not None:
-            return to_micros(self._clock())
-        return await self._database_now(session)
-
-    async def _transact[T](
-        self, work: Callable[[Session], Awaitable[T]], *, urgent: bool = False
-    ) -> T:
-        """Run work in its own transaction, repeating it when the database undid it whole.
-
-        Only transactions the store owns are repeated. A lost connection is never retried here,
-        because its commit may have succeeded.
-        """
-        for _ in range(TRANSACTION_TRIES - 1):
-            try:
-                async with self._write(urgent=urgent) as session:
-                    return await work(session)
-            except StoreConflictError:
-                await sleep(_jitter.between(0.005, 0.05))
-        async with self._write(urgent=urgent) as session:
-            return await work(session)
 
     async def _make_ready(self, sequences: Sequence[int], now: int) -> None:
         async def work(session: Session) -> None:
@@ -592,7 +540,7 @@ class SqlStore(ABC):
             " lease_expires_at = ?, started_at = ?"
             " WHERE id = ? AND state = 'waiting' AND generation = ?",
             owner,
-            now + _micros(lease_seconds),
+            now + micros(lease_seconds),
             now,
             job_id,
             found[0]["generation"],
@@ -796,26 +744,10 @@ class _NotClaimableError(Exception):
     """Undoes a claim that lost a race."""
 
 
-def expand(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
-    """Give each tuple value as many placeholders as it has members, for ``IN (?)``."""
-    parts = sql.split("?")
-    flat: list[object] = []
-    text = parts[0]
-    for value, following in zip(values, parts[1:], strict=True):
-        members = value if isinstance(value, tuple) else (value,)
-        flat += members
-        text += ", ".join(["?"] * len(members)) + following
-    return text, flat
-
-
 def _batches(rows: Sequence[Row], parameters_each: int) -> Iterator[Sequence[Row]]:
     size = max(1, MAX_PARAMETERS // parameters_each)
     for start in range(0, len(rows), size):
         yield rows[start : start + size]
-
-
-def _micros(seconds: float) -> int:
-    return timedelta(seconds=seconds) // timedelta(microseconds=1)
 
 
 def _fence(job: Job) -> tuple[str, str, int]:
@@ -831,15 +763,11 @@ def _candidate(row: Row) -> Candidate:
         sequence=row["sequence"],
         tenant=row["tenant"],
         lane=Lane(row["lane"]),
-        demand=_demand(row),
+        demand=demand(row),
         ready_at=from_micros(row["due_at"]),
         priority=row["priority"],
         ordering_key=row["ordering_key"],
     )
-
-
-def _instant(value: int | None) -> datetime | None:
-    return None if value is None else from_micros(value)
 
 
 def _job(row: Row) -> Job:
@@ -850,9 +778,9 @@ def _job(row: Row) -> Job:
         payload_version=row["payload_version"],
         lane=Lane(row["lane"]),
         priority=row["priority"],
-        demand=_demand(row),
+        demand=demand(row),
         max_attempts=row["max_attempts"],
-        due_at=_instant(row["scheduled_for"]),
+        due_at=instant(row["scheduled_for"]),
         ordering_key=row["ordering_key"],
         idempotency_key=row["idempotency_key"],
     )
@@ -875,16 +803,7 @@ def _job(row: Row) -> Job:
         generation=row["generation"],
         lease=lease,
         cancel_requested=bool(row["cancel_requested"]),
-        started_at=_instant(row["started_at"]),
-        finished_at=_instant(row["finished_at"]),
+        started_at=instant(row["started_at"]),
+        finished_at=instant(row["finished_at"]),
         outcome=Outcome(result=row["result"], error=row["error"]),
-    )
-
-
-def _demand(row: Row) -> Resources:
-    return Resources(
-        cpu_millicores=row["cpu_millicores"],
-        memory_mib=row["memory_mib"],
-        tasks=1,
-        processes=row["processes"],
     )

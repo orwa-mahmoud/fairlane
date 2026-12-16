@@ -21,7 +21,8 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.blocking_pool import Lent
 from fairlane.infrastructure.persistence.schema import TypeNames
-from fairlane.infrastructure.persistence.sql_store import Row, Session, SqlStore, expand
+from fairlane.infrastructure.persistence.sql_base import Row, Session, expand
+from fairlane.infrastructure.persistence.sql_store import SqlStore
 from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 
 

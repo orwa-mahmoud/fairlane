@@ -16,6 +16,7 @@ from fairlane.domain.jobs.entities import (
     validate_name,
 )
 from fairlane.domain.jobs.operations import Operation
+from fairlane.domain.schedules.ports import ScheduleStore
 from fairlane.domain.scheduling.ports import Candidate
 from fairlane.domain.scheduling.resources import Resources
 
@@ -85,7 +86,7 @@ class Step:
     result: str | None = field(default=None, repr=False)
 
 
-class JobStore(Protocol):
+class JobStore(ScheduleStore, Protocol):
     """Durable job storage. Each call is one short transaction unless a connection is given."""
 
     async def migrate(self) -> None:
