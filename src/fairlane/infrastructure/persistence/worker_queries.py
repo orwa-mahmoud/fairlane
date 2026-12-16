@@ -1,7 +1,9 @@
 """Worker reports in portable SQL."""
 
+import json
 from collections.abc import Sequence
-from typing import Final
+from dataclasses import asdict
+from typing import Any, Final
 
 from fairlane.domain.jobs.entities import Lane
 from fairlane.domain.scheduling.resources import Resources
@@ -19,42 +21,29 @@ class WorkerQueries(SqlBase):
     """Stores and lists worker reports."""
 
     async def report_worker(self, report: WorkerReport, *, next_in_seconds: float) -> None:
-        amounts = (
-            report.used.cpu_millicores,
-            report.used.memory_mib,
-            report.used.tasks,
-            report.used.processes,
-            report.usable.cpu_millicores,
-            report.usable.memory_mib,
-            report.usable.tasks,
-            report.usable.processes,
-        )
+        text = json.dumps(_document(report))
 
         async def work(session: Session) -> None:
             now = await self._now(session)
             expected_at = now + micros(REPORTS_MISSED * next_in_seconds)
-            state = (now, expected_at, int(report.stopping), report.running, *amounts)
             updated = await session.run(
-                "UPDATE fairlane_workers SET seen_at = ?, expected_at = ?, stopping = ?,"
-                " running = ?, used_cpu_millicores = ?, used_memory_mib = ?, used_tasks = ?,"
-                " used_processes = ?, usable_cpu_millicores = ?, usable_memory_mib = ?,"
-                " usable_tasks = ?, usable_processes = ? WHERE name = ?",
-                *state,
+                "UPDATE fairlane_workers SET seen_at = ?, expected_at = ?, report = ?"
+                " WHERE name = ?",
+                now,
+                expected_at,
+                text,
                 report.name,
             )
             if updated:
                 return
             await session.run(
-                "INSERT INTO fairlane_workers (name, role, lanes, started_at, seen_at,"
-                " expected_at, stopping, running, used_cpu_millicores, used_memory_mib,"
-                " used_tasks, used_processes, usable_cpu_millicores, usable_memory_mib,"
-                " usable_tasks, usable_processes)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO fairlane_workers (name, started_at, seen_at, expected_at, report)"
+                " VALUES (?, ?, ?, ?, ?)",
                 report.name,
-                report.role,
-                ",".join(lane.value for lane in report.lanes),
                 now,
-                *state,
+                now,
+                expected_at,
+                text,
             )
             await session.run(
                 "DELETE FROM fairlane_workers WHERE expected_at < ?",
@@ -77,30 +66,44 @@ class WorkerQueries(SqlBase):
 
 
 def _worker(row: Row, now: int) -> StoredWorker:
+    report = _report(row["name"], json.loads(row["report"]))
     if row["expected_at"] < now:
         health = WorkerHealth.LOST
     else:
-        health = WorkerHealth.STOPPING if row["stopping"] else WorkerHealth.RUNNING
-
-    def amounts(prefix: str) -> Resources:
-        return Resources(
-            cpu_millicores=row[f"{prefix}_cpu_millicores"],
-            memory_mib=row[f"{prefix}_memory_mib"],
-            tasks=row[f"{prefix}_tasks"],
-            processes=row[f"{prefix}_processes"],
-        )
-
+        health = WorkerHealth.STOPPING if report.stopping else WorkerHealth.RUNNING
     return StoredWorker(
-        report=WorkerReport(
-            name=row["name"],
-            role=row["role"],
-            lanes=[Lane(lane) for lane in row["lanes"].split(",")],
-            running=row["running"],
-            used=amounts("used"),
-            usable=amounts("usable"),
-            stopping=bool(row["stopping"]),
-        ),
+        report=report,
         health=health,
         started_at=from_micros(row["started_at"]),
         seen_at=from_micros(row["seen_at"]),
+    )
+
+
+def _document(report: WorkerReport) -> dict[str, Any]:
+    return {
+        "role": report.role,
+        "running": report.running,
+        "stopping": report.stopping,
+        "usable": asdict(report.usable),
+        "guarantees": {lane.value: asdict(room) for lane, room in report.guarantees.items()},
+        "used": {lane.value: asdict(room) for lane, room in report.used.items()},
+        "tenant_limits": {lane.value: limit for lane, limit in report.tenant_limits.items()},
+        "kinds": [list(kind) for kind in report.kinds],
+    }
+
+
+def _report(name: str, document: dict[str, Any]) -> WorkerReport:
+    def by_lane(field: str) -> dict[Lane, Resources]:
+        return {Lane(lane): Resources(**room) for lane, room in document[field].items()}
+
+    return WorkerReport(
+        name=name,
+        role=document["role"],
+        running=document["running"],
+        stopping=document["stopping"],
+        usable=Resources(**document["usable"]),
+        guarantees=by_lane("guarantees"),
+        used=by_lane("used"),
+        tenant_limits={Lane(lane): limit for lane, limit in document["tenant_limits"].items()},
+        kinds=[(kind, version) for kind, version in document["kinds"]],
     )

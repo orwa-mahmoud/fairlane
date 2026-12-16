@@ -197,6 +197,8 @@ async def test_refusals_have_distinct_codes_and_no_private_data(
 ) -> None:
     job = await operator.ok("enqueue", JOBS, "post", '{"flag": ""}', *TENANT)
     job_id = job["job_id"]
+    explained = await operator.ok("explain", job_id, *TENANT)
+    assert explained["reason"] == "no_worker"
     cases = {
         ("show", job_id, "--tenant", "globex"): 3,
         ("cancel", job_id, "--tenant", "globex", *ORLA): 3,

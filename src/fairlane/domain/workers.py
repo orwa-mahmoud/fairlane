@@ -1,6 +1,6 @@
 """What each worker reports about itself."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -26,11 +26,22 @@ class WorkerReport:
 
     name: str
     role: str
-    lanes: Sequence[Lane]
     running: int
-    used: Resources
-    usable: Resources
     stopping: bool
+    usable: Resources
+    guarantees: Mapping[Lane, Resources]
+    """The lanes it serves and what each is guaranteed."""
+    used: Mapping[Lane, Resources]
+    tenant_limits: Mapping[Lane, int]
+    kinds: Sequence[tuple[str, int]]
+    """The job kinds and payload versions it has handlers for."""
+
+    @property
+    def total_used(self) -> Resources:
+        total = Resources()
+        for amount in self.used.values():
+            total += amount
+        return total
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

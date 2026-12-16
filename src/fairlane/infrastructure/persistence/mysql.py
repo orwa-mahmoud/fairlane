@@ -55,13 +55,13 @@ class MysqlPool:
         self._wait_seconds = wait_seconds
         self._given = pool
         self._pool = pool
-        self._gate = ConnectionGate(size if pool is None else pool.maxsize)
+        self.gate = ConnectionGate(size if pool is None else pool.maxsize)
         self._opening = asyncio.Lock()
 
     @asynccontextmanager
     async def lend(self, *, urgent: bool = False) -> AsyncIterator[Connection]:
         """Lend a connection. The pool discards one that comes back inside a transaction."""
-        async with self._gate.enter(urgent=urgent):
+        async with self.gate.enter(urgent=urgent):
             pool = await self._open()
             async with asyncio.timeout(self._wait_seconds):
                 connection = await pool.acquire()
@@ -97,7 +97,7 @@ class MysqlPool:
                 lock_wait = max(1, int(self._wait_seconds))  # MySQL accepts whole seconds only.
                 self._pool = await asyncmy.create_pool(
                     minsize=0,
-                    maxsize=self._gate.size,
+                    maxsize=self.gate.size,
                     autocommit=True,
                     charset="utf8mb4",
                     connect_timeout=self._wait_seconds,
@@ -151,6 +151,11 @@ class MysqlStore(SqlStore):
     def __init__(self, pool: MysqlPool, *, clock: Clock | None = None) -> None:
         super().__init__(clock)
         self._pool = pool
+
+    @property
+    @override
+    def gate(self) -> ConnectionGate:
+        return self._pool.gate
 
     @override
     async def close(self) -> None:

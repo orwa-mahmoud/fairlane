@@ -25,6 +25,7 @@ from fairlane.domain.jobs.entities import (
 )
 from fairlane.domain.jobs.operations import Operation
 from fairlane.domain.jobs.policies import (
+    EVENT_OF_STATE,
     FINISHED,
     RESOLVED_STATE,
     require_transition,
@@ -33,6 +34,7 @@ from fairlane.domain.jobs.policies import (
 from fairlane.domain.jobs.ports import (
     JobQuery,
     OperatorAction,
+    PoolUsage,
     ReadyWork,
     Settlement,
     Step,
@@ -50,6 +52,7 @@ from fairlane.errors import (
     StaleJobError,
     StoreConflictError,
 )
+from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.retention_queries import RetentionQueries
 from fairlane.infrastructure.persistence.schedule_queries import ScheduleQueries
 from fairlane.infrastructure.persistence.schema import (
@@ -87,14 +90,6 @@ DUE_PER_ROUND: Final = 500
 """Delayed jobs made ready per round."""
 MAX_PARAMETERS: Final = 2000
 """Values bound per statement. SQL Server accepts 2,100."""
-_SETTLED_EVENT: Final = {
-    JobState.SUCCEEDED: JobEvent.SUCCEEDED,
-    JobState.RETRYING: JobEvent.RETRYING,
-    JobState.FAILED: JobEvent.FAILED,
-    JobState.CANCELLED: JobEvent.CANCELLED,
-    JobState.UNCERTAIN: JobEvent.UNCERTAIN,
-    JobState.WAITING: JobEvent.RELEASED,
-}
 _CANDIDATES: Final = (
     "SELECT * FROM (SELECT j.id, j.sequence, j.tenant, j.lane, j.priority, j.due_at,"
     " j.cpu_millicores, j.memory_mib, j.processes, j.ordering_key FROM fairlane_jobs j"
@@ -209,7 +204,7 @@ class SqlStore(ScheduleQueries, RetentionQueries, WorkerQueries):
         async def work(session: Session) -> None:
             now = await self._hold_lease(session, job)
             current = await self._load(session, job.id)
-            state, event = settlement.state, _SETTLED_EVENT[settlement.state]
+            state, event = settlement.state, EVENT_OF_STATE[settlement.state]
             if current.cancel_requested and state in (JobState.RETRYING, JobState.WAITING):
                 state, event = JobState.CANCELLED, JobEvent.CANCELLED
             ended = _Ended(
@@ -409,6 +404,44 @@ class SqlStore(ScheduleQueries, RetentionQueries, WorkerQueries):
         arguments: Sequence[object],
         keywords: Mapping[str, object],
     ) -> ResultT: ...
+
+    @property
+    @abstractmethod
+    def gate(self) -> ConnectionGate:
+        """Counts the connections in use and the callers waiting for one."""
+
+    def pool_usage(self) -> PoolUsage:
+        gate = self.gate
+        return PoolUsage(size=gate.size, in_use=gate.in_use, waiting=gate.waiting)
+
+    async def blocker(self, job: Job) -> Job | None:
+        """Read the job of the same ordering key that has to finish first."""
+        key, tenant = job.submission.ordering_key, job.submission.tenant
+        if key is None:
+            return None
+        async with self._read() as session:
+            rows = await session.rows(
+                "SELECT * FROM fairlane_jobs WHERE tenant = ? AND active_key = ?", tenant, key
+            ) or await session.rows(
+                "SELECT * FROM fairlane_jobs WHERE tenant = ? AND ordering_key = ?"
+                " AND state = 'waiting' AND sequence < ? ORDER BY sequence LIMIT ?",
+                tenant,
+                key,
+                job.sequence,
+                1,
+            )
+        return _job(rows[0]) if rows and rows[0]["id"] != job.id else None
+
+    async def running_jobs(self, *, tenant: str, lane: Lane) -> int:
+        async with self._read() as session:
+            rows = await session.rows(
+                "SELECT COUNT(*) AS jobs FROM fairlane_jobs"
+                " WHERE state = 'running' AND lane = ? AND tenant = ?",
+                lane.value,
+                tenant,
+            )
+        found: int = rows[0]["jobs"]
+        return found
 
     async def jobs(self, query: JobQuery) -> Sequence[Job]:
         """Read each wanted state through its index, then keep the newest of all of them."""

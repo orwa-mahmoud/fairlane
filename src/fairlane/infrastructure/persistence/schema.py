@@ -150,21 +150,10 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
         """
         CREATE TABLE fairlane_workers (
             name {key} NOT NULL,
-            role {name} NOT NULL,
-            lanes {key} NOT NULL,
             started_at {instant} NOT NULL,
             seen_at {instant} NOT NULL,
             expected_at {instant} NOT NULL,
-            stopping {number} NOT NULL,
-            running {number} NOT NULL,
-            used_cpu_millicores {number} NOT NULL,
-            used_memory_mib {number} NOT NULL,
-            used_tasks {number} NOT NULL,
-            used_processes {number} NOT NULL,
-            usable_cpu_millicores {number} NOT NULL,
-            usable_memory_mib {number} NOT NULL,
-            usable_tasks {number} NOT NULL,
-            usable_processes {number} NOT NULL,
+            report {text} NOT NULL,
             PRIMARY KEY (name)
         ) {keyed_table}
         """,

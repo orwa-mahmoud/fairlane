@@ -1,0 +1,134 @@
+"""Events and metrics never slow down or fail a job."""
+
+import asyncio
+import threading
+from collections.abc import AsyncIterator
+
+import pytest
+import pytest_asyncio
+
+from fairlane import Client, JobContext, JobRegistry, JobState, Metrics, Settings, Worker
+from fairlane.application import observe
+from fairlane.domain.events import AttemptEnded, JobReference, Observer, WorkerEvent, WorkerSampled
+from fairlane.domain.jobs.entities import JobEvent, Lane
+from fairlane.errors import JobFailedError
+from support.databases import Database
+from support.jobs import Message
+from support.workers import STANDARD_ROLE, finished
+
+
+@pytest_asyncio.fixture
+async def client(database: Database) -> AsyncIterator[Client]:
+    settings = Settings(poll_seconds=0.02, report_seconds=0.02, lease_seconds=0.3)
+    async with Client.connect(database.url, settings=settings) as connected:
+        await connected.migrate()
+        yield connected
+
+
+def define(seconds: float = 0.0) -> JobRegistry:
+    jobs = JobRegistry()
+
+    @jobs.job("send", Message, max_attempts=1)
+    async def send(context: JobContext, payload: Message) -> None:
+        await asyncio.sleep(seconds)
+        if payload.text == "fail":
+            raise JobFailedError("refused")
+
+    return jobs
+
+
+async def run(client: Client, jobs: JobRegistry, texts: list[str], *observers: Observer) -> None:
+    """Run one job per text to its end with the given observers."""
+    definition = jobs.resolve("send", 1)
+    worker = Worker(client, jobs, role=STANDARD_ROLE, name="w", observers=observers)
+    task = asyncio.create_task(worker.run())
+    for text in texts:
+        submitted = await client.enqueue(
+            definition, Message(text), tenant="private-tenant", correlation_id="request-7"
+        )
+        job = await finished(client, submitted.job_id, tenant="private-tenant")
+        assert job.state in (JobState.SUCCEEDED, JobState.FAILED)
+        assert job.attempts == 1
+    worker.stop()
+    async with asyncio.timeout(10):
+        await task
+
+
+async def test_metrics_count_outcomes_without_identifying_anyone(client: Client) -> None:
+    metrics = Metrics()
+    await run(client, define(), ["private-text", "fail", "b"], metrics)
+    text = metrics.prometheus()
+    labels = 'kind="send",lane="standard"'
+    assert f'fairlane_attempts_total{{{labels},outcome="succeeded"}} 2.0' in text
+    assert f'fairlane_attempts_total{{{labels},outcome="failed"}} 1.0' in text
+    assert f"fairlane_start_delay_seconds_count{{{labels}}} 3.0" in text
+    assert 'fairlane_pool_size{worker="w"} 5.0' in text
+    assert 'fairlane_capacity{worker="w",resource="tasks"} 20.0' in text
+    assert "private" not in text
+    assert "request-7" not in text
+
+
+async def test_events_carry_the_correlation_for_traces(client: Client) -> None:
+    ended: list[AttemptEnded] = []
+
+    async def observer(event: WorkerEvent) -> None:
+        if isinstance(event, AttemptEnded):
+            ended.append(event)
+
+    await run(client, define(), ["a"], observer)
+    (event,) = ended
+    assert (event.job.correlation_id, event.outcome) == ("request-7", JobEvent.SUCCEEDED)
+    assert event.duration_seconds >= 0
+
+
+async def test_stalled_exporter_stops_neither_jobs_nor_renewals(
+    client: Client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(observe, "QUEUE_LENGTH", 5)
+    monkeypatch.setattr(observe, "CLOSING_SECONDS", 0.05)
+    release = threading.Event()
+    dropped: list[int] = []
+
+    def stalled(event: WorkerEvent) -> None:
+        release.wait()
+
+    async def healthy(event: WorkerEvent) -> None:
+        if isinstance(event, WorkerSampled):
+            dropped.append(event.events_dropped)
+
+    # Each job lasts longer than a lease, so it succeeds at once only if renewals went on.
+    await run(client, define(seconds=0.5), ["a", "b"], stalled, healthy)
+    release.set()
+    assert dropped[-1] > 0
+    assert "Events are being dropped" in caplog.text
+    assert "'a'" not in caplog.text
+
+
+async def test_failing_exporter_is_logged_once_per_streak(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(event: WorkerEvent) -> None:
+        raise ConnectionError("collector is down")
+
+    await run(client, define(), ["a", "b", "c"], broken)
+    assert caplog.text.count("An observer failed") == 1
+
+
+def test_number_of_label_sets_is_bounded() -> None:
+    metrics = Metrics()
+    for number in range(500):
+        job = JobReference(
+            job_id="j",
+            tenant="t",
+            correlation_id=None,
+            kind=f'kind"{number}',
+            lane=Lane.STANDARD,
+            attempt=1,
+        )
+        metrics(AttemptEnded(job=job, outcome=JobEvent.SUCCEEDED, duration_seconds=1.0))
+    lines = [
+        line for line in metrics.prometheus().splitlines() if line.startswith("fairlane_attempts")
+    ]
+    assert len(lines) == 101
+    assert any('kind="other"' in line and line.endswith(" 400.0") for line in lines)
+    assert 'kind="kind\\"0"' in lines[0]

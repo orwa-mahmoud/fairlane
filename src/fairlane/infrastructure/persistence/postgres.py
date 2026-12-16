@@ -56,12 +56,12 @@ class PostgresPool:
         self._wait_seconds = wait_seconds
         self._given = pool
         self._pool = pool
-        self._gate = ConnectionGate(size if pool is None else pool.get_max_size())
+        self.gate = ConnectionGate(size if pool is None else pool.get_max_size())
         self._opening = asyncio.Lock()
 
     @asynccontextmanager
     async def lend(self, *, urgent: bool = False) -> AsyncIterator[Connection]:
-        async with self._gate.enter(urgent=urgent):
+        async with self.gate.enter(urgent=urgent):
             pool = await self._open()
             async with pool.acquire(timeout=self._wait_seconds) as connection:
                 yield connection
@@ -82,7 +82,7 @@ class PostgresPool:
                 self._pool = await asyncpg.create_pool(
                     self._url,
                     min_size=0,
-                    max_size=self._gate.size,
+                    max_size=self.gate.size,
                     timeout=self._wait_seconds,
                     server_settings={"lock_timeout": f"{int(self._wait_seconds * 1000)}ms"},
                 )
@@ -106,6 +106,11 @@ class PostgresStore(SqlStore):
     def __init__(self, pool: PostgresPool, *, clock: Clock | None = None) -> None:
         super().__init__(clock)
         self._pool = pool
+
+    @property
+    @override
+    def gate(self) -> ConnectionGate:
+        return self._pool.gate
 
     @override
     async def close(self) -> None:

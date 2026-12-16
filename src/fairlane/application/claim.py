@@ -8,7 +8,14 @@ from datetime import datetime
 from fairlane.domain.jobs.entities import Job, Lane
 from fairlane.domain.jobs.ports import JobStore, WorkFilter
 from fairlane.domain.scheduling.budget import ResourceLedger
-from fairlane.domain.scheduling.ports import Candidate, Scheduler, SchedulingPolicy, WorkerLoad
+from fairlane.domain.scheduling.ports import (
+    Candidate,
+    Decision,
+    Scheduler,
+    SchedulingPolicy,
+    WaitReason,
+    WorkerLoad,
+)
 
 
 class Intake:
@@ -36,6 +43,8 @@ class Intake:
         self._work = work
         self._owner = owner
         self._lease_seconds = lease_seconds
+        self.waiting: Counter[tuple[Lane, WaitReason]] = Counter()
+        self.oldest_wait_seconds: dict[Lane, float] = {}
 
     async def fill(self, start: Callable[[Job, float], None]) -> float | None:
         """Start jobs until none may start. Return the seconds until a delayed one is due.
@@ -50,7 +59,13 @@ class Intake:
             last_started = dict(view.last_started)
             taken_keys: set[tuple[str, str]] = set()
             started = 0
-            while chosen := self._choose(candidates, view.now, running, last_started, taken_keys):
+            while True:
+                load = self._load(view.now, running, last_started, taken_keys)
+                decision = self._scheduler.pick(list(candidates.values()), load)
+                chosen = decision.start
+                if chosen is None:
+                    self._remember(candidates, decision, view.now)
+                    break
                 del candidates[chosen.job_id]
                 claimed_at = time.monotonic()
                 job = await self._claim(chosen)
@@ -67,15 +82,14 @@ class Intake:
             return None
         return (view.next_due_at - view.now).total_seconds()
 
-    def _choose(
+    def _load(
         self,
-        candidates: dict[str, Candidate],
         now: datetime,
         running: Counter[tuple[str, Lane]],
         last_started: dict[tuple[str, Lane], datetime],
         taken_keys: set[tuple[str, str]],
-    ) -> Candidate | None:
-        load = WorkerLoad(
+    ) -> WorkerLoad:
+        return WorkerLoad(
             now=now,
             free=self._ledger.free,
             used=self._ledger.used_by_lane,
@@ -83,7 +97,19 @@ class Intake:
             last_started=last_started,
             active_keys=frozenset(taken_keys),
         )
-        return self._scheduler.pick(list(candidates.values()), load).start
+
+    def _remember(
+        self, candidates: dict[str, Candidate], decision: Decision, now: datetime
+    ) -> None:
+        """Keep a summary of the jobs passed over, for the next report."""
+        self.waiting = Counter(
+            (candidates[job_id].lane, wait.reason) for job_id, wait in decision.waits.items()
+        )
+        self.oldest_wait_seconds = {}
+        for candidate in candidates.values():
+            waited = max(0.0, (now - candidate.ready_at).total_seconds())
+            longest = self.oldest_wait_seconds.get(candidate.lane, 0.0)
+            self.oldest_wait_seconds[candidate.lane] = max(longest, waited)
 
     async def _claim(self, chosen: Candidate) -> Job | None:
         """Hold the capacity first, so a claimed job always has room to run."""

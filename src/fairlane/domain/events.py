@@ -1,0 +1,58 @@
+"""What a worker tells its observers. Events carry no payload, result or error text."""
+
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+
+from fairlane.domain.jobs.entities import JobEvent, Lane
+from fairlane.domain.jobs.ports import PoolUsage
+from fairlane.domain.scheduling.ports import WaitReason
+from fairlane.domain.scheduling.resources import Resources
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class JobReference:
+    """Identifies a job for logs and traces. Only ``kind`` and ``lane`` are fit for metrics."""
+
+    job_id: str
+    tenant: str
+    correlation_id: str | None
+    kind: str
+    lane: Lane
+    attempt: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AttemptStarted:
+    job: JobReference
+    waited_seconds: float
+    """From the moment the job was due until this attempt began."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AttemptEnded:
+    job: JobReference
+    outcome: JobEvent
+    duration_seconds: float
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WorkerSampled:
+    """A worker's load, at every report."""
+
+    worker: str
+    role: str
+    running: int
+    used: Mapping[Lane, Resources]
+    usable: Resources
+    pool: PoolUsage
+    waiting: Mapping[tuple[Lane, WaitReason], int]
+    """Jobs passed over in the last scheduling round, out of those that round looked at."""
+    oldest_wait_seconds: Mapping[Lane, float]
+    """How long the oldest job each lane's last round looked at has been ready."""
+    wakeups_degraded: bool
+    events_dropped: int
+    """Events lost so far because an observer was too slow."""
+
+
+type WorkerEvent = AttemptStarted | AttemptEnded | WorkerSampled
+type Observer = Callable[[WorkerEvent], Awaitable[None] | None]

@@ -77,10 +77,10 @@ def worker_document(worker: StoredWorker) -> Document:
     return {
         "name": report.name,
         "role": report.role,
-        "lanes": [lane.value for lane in report.lanes],
+        "lanes": [lane.value for lane in report.guarantees],
         "health": worker.health.value,
         "running": report.running,
-        "used": asdict(report.used),
+        "used": asdict(report.total_used),
         "usable": asdict(report.usable),
         "started_at": _time(worker.started_at),
         "seen_at": _time(worker.seen_at),
@@ -93,7 +93,7 @@ def as_json(value: object) -> str:
 
 def details(document: Document) -> str:
     """One line per field that has a value."""
-    shown = {name: value for name, value in document.items() if value not in (None, "")}
+    shown = {name: value for name, value in document.items() if value not in (None, "", [])}
     width = max(map(len, shown), default=0)
     return "\n".join(f"{name:<{width}}  {_text(value)}" for name, value in shown.items())
 

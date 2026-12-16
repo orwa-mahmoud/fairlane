@@ -20,6 +20,7 @@ from fairlane.errors import (
     StoreError,
 )
 from fairlane.infrastructure.persistence.blocking_pool import Lent
+from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import Row, Session, expand
 from fairlane.infrastructure.persistence.sql_store import SqlStore
@@ -80,6 +81,11 @@ class SqliteStore(SqlStore):
                 "CREATE TABLE IF NOT EXISTS fairlane_schema (version INTEGER NOT NULL PRIMARY KEY)"
             )
             yield session
+
+    @property
+    @override
+    def gate(self) -> ConnectionGate:
+        return self._pool.gate
 
     @override
     async def close(self) -> None:

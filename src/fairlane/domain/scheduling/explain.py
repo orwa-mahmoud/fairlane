@@ -1,0 +1,124 @@
+"""Says why a job has not started, by asking the scheduler about every live worker."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Final
+
+from fairlane.domain.jobs.entities import Job, JobState
+from fairlane.domain.scheduling.budget import WorkerBudget
+from fairlane.domain.scheduling.ports import (
+    Candidate,
+    SchedulingPolicy,
+    Wait,
+    WaitReason,
+    WorkerLoad,
+)
+from fairlane.domain.scheduling.resources import Dimension, Resources
+from fairlane.domain.scheduling.roles import WorkerRole
+from fairlane.domain.scheduling.weighted_picker import WeightedPicker
+from fairlane.domain.workers import WorkerReport
+
+_CLOSEST_FIRST: Final = (
+    WaitReason.QUEUED,
+    WaitReason.TENANT_LIMIT,
+    WaitReason.BUSY,
+    WaitReason.PROTECTED,
+    WaitReason.UNSCHEDULABLE,
+    WaitReason.NO_HANDLER,
+    WaitReason.UNSERVED_LANE,
+)
+"""When workers differ, the one nearest to starting the job explains the wait."""
+
+_MEANING: Final = {
+    WaitReason.QUEUED: "Nothing prevents it. Work whose turn comes first starts before it.",
+    WaitReason.TENANT_LIMIT: "The tenant already runs as many jobs in this lane as it may.",
+    WaitReason.BUSY: "Every worker that could run it is full.",
+    WaitReason.PROTECTED: "The room that is free is guaranteed to other lanes.",
+    WaitReason.UNSCHEDULABLE: "It needs more than any running worker can give its lane. "
+    "Start a larger worker or cancel it.",
+    WaitReason.NO_HANDLER: "No running worker has a handler for its kind and payload version.",
+    WaitReason.UNSERVED_LANE: "No running worker serves its lane.",
+    WaitReason.NO_WORKER: "No worker is running.",
+    WaitReason.DELAYED: "Its time has not come.",
+    WaitReason.ORDERING: "An earlier job with the same ordering key has not finished.",
+}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Explanation:
+    """Why a job is where it is. It names nothing that belongs to another tenant."""
+
+    state: JobState
+    reason: WaitReason | None
+    """None when the job is not waiting to start."""
+    summary: str
+    short_of: tuple[Dimension, ...] = ()
+    """The resources that are missing, when capacity is the reason."""
+    starts_after: datetime | None = None
+    blocked_by: str | None = None
+    """The tenant's own job that has to finish first."""
+
+
+def explain(
+    job: Job, *, blocker: Job | None, workers: Sequence[WorkerReport], tenant_running: int
+) -> Explanation:
+    """Explain a job from the stored facts and the latest reports of live workers."""
+    if job.state in (JobState.SCHEDULED, JobState.RETRYING):
+        return _because(job, WaitReason.DELAYED, starts_after=job.due_at)
+    if job.state is not JobState.WAITING:
+        summary = f"The job is {job.state}."
+        return Explanation(state=job.state, reason=None, summary=summary)
+    if blocker is not None:
+        return _because(job, WaitReason.ORDERING, blocked_by=blocker.id)
+    if not workers:
+        return _because(job, WaitReason.NO_WORKER)
+    waits = [_ask(job, worker, tenant_running) for worker in workers]
+    closest = min(waits, key=lambda wait: _CLOSEST_FIRST.index(wait.reason))
+    return _because(job, closest.reason, short_of=closest.short_of)
+
+
+def _ask(job: Job, worker: WorkerReport, tenant_running: int) -> Wait:
+    """Ask one worker's scheduler about this job alone."""
+    submission = job.submission
+    budget = WorkerBudget(limit=worker.usable, overhead=Resources(), headroom_percent=0)
+    role = WorkerRole(name=worker.role, budget=budget, guarantees=worker.guarantees)
+    policy = SchedulingPolicy(tenant_limits=worker.tenant_limits)
+    candidate = Candidate(
+        job_id=job.id,
+        sequence=job.sequence,
+        tenant=submission.tenant,
+        lane=submission.lane,
+        demand=submission.demand,
+        ready_at=job.due_at,
+    )
+    load = WorkerLoad(
+        now=job.due_at,
+        free=worker.usable - worker.total_used,
+        used=worker.used,
+        running={(submission.tenant, submission.lane): tenant_running},
+    )
+    wait = WeightedPicker(role, policy).pick([candidate], load).waits.get(job.id)
+    if wait is not None and wait.reason in (WaitReason.UNSERVED_LANE, WaitReason.UNSCHEDULABLE):
+        return wait
+    if (submission.kind, submission.payload_version) not in worker.kinds:
+        return Wait(reason=WaitReason.NO_HANDLER)
+    return wait or Wait(reason=WaitReason.QUEUED)
+
+
+def _because(
+    job: Job,
+    reason: WaitReason,
+    *,
+    short_of: tuple[Dimension, ...] = (),
+    starts_after: datetime | None = None,
+    blocked_by: str | None = None,
+) -> Explanation:
+    return Explanation(
+        state=job.state,
+        reason=reason,
+        summary=_MEANING[reason],
+        short_of=short_of,
+        starts_after=starts_after,
+        blocked_by=blocked_by,
+    )

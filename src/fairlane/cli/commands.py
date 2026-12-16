@@ -109,6 +109,20 @@ async def show(client: Client, arguments: Namespace) -> Answer:
     return Answer({**document, "history": entries}, text)
 
 
+async def explain(client: Client, arguments: Namespace) -> Answer:
+    explanation = await client.explain(arguments.job, tenant=arguments.tenant)
+    starts_after = explanation.starts_after
+    document = {
+        "state": explanation.state.value,
+        "reason": explanation.reason.value if explanation.reason else None,
+        "summary": explanation.summary,
+        "short_of": [dimension.value for dimension in explanation.short_of],
+        "starts_after": starts_after.isoformat() if starts_after else None,
+        "blocked_by": explanation.blocked_by,
+    }
+    return Answer(document, output.details(document))
+
+
 async def list_jobs(client: Client, arguments: Namespace) -> Answer:
     jobs = await client.jobs(
         tenant=arguments.tenant,
@@ -177,7 +191,7 @@ async def list_workers(client: Client, _: Namespace) -> Answer:
     workers = await client.workers()
     documents = [output.worker_document(worker) for worker in workers]
     rows = [
-        {**document, "load": output.load_text(worker.report.used, worker.report.usable)}
+        {**document, "load": output.load_text(worker.report.total_used, worker.report.usable)}
         for document, worker in zip(documents, workers, strict=True)
     ]
     columns = ("name", "role", "health", "running", "load", "seen_at")

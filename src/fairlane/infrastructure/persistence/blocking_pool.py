@@ -51,20 +51,22 @@ class BlockingPool[ConnectionT: BlockingConnection]:
 
     def __init__(self, connect: Callable[[], ConnectionT], *, size: int) -> None:
         self._connect = connect
-        self._gate = ConnectionGate(size)
+        self.gate = ConnectionGate(size)
         self._idle: list[Lent[ConnectionT]] = []
-        self.in_use = 0
+
+    @property
+    def in_use(self) -> int:
+        """How many connections are lent out."""
+        return self.gate.in_use
 
     @asynccontextmanager
     async def lend(self, *, urgent: bool = False) -> AsyncIterator[Lent[ConnectionT]]:
         """Lend a connection. One that could not roll back is closed instead of reused."""
-        async with self._gate.enter(urgent=urgent):
+        async with self.gate.enter(urgent=urgent):
             lent = self._idle.pop() if self._idle else await self._open()
-            self.in_use += 1
             try:
                 yield lent
             finally:
-                self.in_use -= 1
                 if lent.broken:
                     await lent.close()
                 else:

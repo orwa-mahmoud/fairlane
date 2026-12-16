@@ -109,6 +109,15 @@ class JobQuery:
             raise InvalidJobError(f"A page holds from 1 to {LARGEST_PAGE} jobs.")
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PoolUsage:
+    """How busy this process's database connections are."""
+
+    size: int
+    in_use: int
+    waiting: int
+
+
 class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
     """Durable job storage. Each call is one short transaction unless a connection is given."""
 
@@ -133,6 +142,16 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
     async def get(self, job_id: str, *, tenant: str) -> Job | None: ...
 
     async def jobs(self, query: JobQuery) -> Sequence[Job]: ...
+
+    async def blocker(self, job: Job) -> Job | None:
+        """Return the job that must finish before ``job`` because they share an ordering key."""
+        ...
+
+    async def running_jobs(self, *, tenant: str, lane: Lane) -> int:
+        """Count the jobs a tenant is running in one lane, on all workers."""
+        ...
+
+    def pool_usage(self) -> PoolUsage: ...
 
     async def ready(self, work: WorkFilter) -> ReadyWork:
         """Read candidates from many tenants without scanning the whole backlog.

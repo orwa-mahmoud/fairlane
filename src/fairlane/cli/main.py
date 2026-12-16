@@ -171,6 +171,8 @@ def _add_jobs(group: "Group") -> None:
     show = _job(group, "show", commands.show, "show a job and its history")
     show.add_argument("--content", action="store_true", help="include the payload and the result")
 
+    _job(group, "explain", commands.explain, "say why a job has not started")
+
     jobs = _add(group, "list", commands.list_jobs, "list jobs, newest first")
     jobs.add_argument("--state", action="append", default=[], choices=list(JobState))
     jobs.add_argument("--kind")

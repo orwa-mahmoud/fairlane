@@ -28,6 +28,14 @@ class WaitReason(StrEnum):
     """This worker does not serve its lane."""
     UNSCHEDULABLE = "unschedulable"
     """It needs more than this worker can ever give its lane."""
+    QUEUED = "queued"
+    """Nothing prevents it. Work whose turn comes first is started before it."""
+    DELAYED = "delayed"
+    """Its due time or retry delay has not passed."""
+    NO_WORKER = "no_worker"
+    """No worker is running."""
+    NO_HANDLER = "no_handler"
+    """No running worker has a handler for its kind and payload version."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

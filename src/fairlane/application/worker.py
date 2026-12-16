@@ -2,19 +2,30 @@
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import Enum, auto
 
 from fairlane import _jitter
 from fairlane.application.claim import Intake
 from fairlane.application.execute import Executor, run_attempt, unconfirmed
+from fairlane.application.observe import EventStream
 from fairlane.application.recover import RECLAIMED_PER_ROUND, LeaseKeeper
 from fairlane.application.wakeup import WakeSignal, WakeTransport
+from fairlane.domain.events import (
+    AttemptEnded,
+    AttemptStarted,
+    JobReference,
+    Observer,
+    WorkerSampled,
+)
 from fairlane.domain.jobs.context import JobContext
-from fairlane.domain.jobs.entities import Job, JobState, Profile
+from fairlane.domain.jobs.entities import Job, JobEvent, JobState, Profile
 from fairlane.domain.jobs.operations import Operation
+from fairlane.domain.jobs.policies import EVENT_OF_STATE
 from fairlane.domain.jobs.ports import JobStore, Settlement, Step, WorkFilter
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.scheduling.budget import ResourceLedger
@@ -29,7 +40,6 @@ logger = logging.getLogger("fairlane.worker")
 
 OUTAGE_PAUSE_SECONDS = 0.5
 SCHEDULES_PER_ROUND = 50
-REPORT_SECONDS = 10.0
 
 
 class StopReason(Enum):
@@ -47,6 +57,7 @@ class WorkerTiming:
     lease_seconds: float
     poll_seconds: float
     drain_seconds: float
+    report_seconds: float
 
 
 class WorkerRunner:
@@ -64,6 +75,7 @@ class WorkerRunner:
         name: str,
         executors: Mapping[Profile, Executor],
         transport: WakeTransport | None = None,
+        observers: Sequence[Observer] = (),
     ) -> None:
         self.name = name
         self._store = store
@@ -73,6 +85,8 @@ class WorkerRunner:
         self._signal = signal
         self._executors = executors
         self._transport = transport
+        self._events = EventStream(observers)
+        self._policy = policy
         self._ledger = ResourceLedger(role.budget.usable)
         self._capacity_freed = asyncio.Condition()
         self.stopping = False
@@ -105,6 +119,7 @@ class WorkerRunner:
     async def run(self) -> None:
         """Work until stopped, then drain. Nothing is touched when the schema does not fit."""
         await self._store.check_schema()
+        self._events.start()
         await self._report()
         background = [
             asyncio.create_task(self._keep_reporting()),
@@ -124,10 +139,11 @@ class WorkerRunner:
             for executor in self._executors.values():
                 await executor.close()
             await self._sign_off()
+            await self._events.close()
 
     async def _keep_reporting(self) -> None:
         while True:
-            await asyncio.sleep(REPORT_SECONDS)
+            await asyncio.sleep(self._timing.report_seconds)
             await self._report()
 
     async def _report(self) -> None:
@@ -135,14 +151,30 @@ class WorkerRunner:
         report = WorkerReport(
             name=self.name,
             role=self._role.name,
-            lanes=tuple(self._role.guarantees),
             running=len(self._tasks),
-            used=self._ledger.used,
-            usable=self._ledger.usable,
             stopping=self.stopping,
+            usable=self._ledger.usable,
+            guarantees=self._role.guarantees,
+            used=self._ledger.used_by_lane,
+            tenant_limits=self._policy.tenant_limits,
+            kinds=self._registry.kinds_for(self._executors),
+        )
+        self._events.emit(
+            WorkerSampled(
+                worker=self.name,
+                role=self._role.name,
+                running=report.running,
+                used=report.used,
+                usable=report.usable,
+                pool=self._store.pool_usage(),
+                waiting=self._intake.waiting,
+                oldest_wait_seconds=self._intake.oldest_wait_seconds,
+                wakeups_degraded=self._transport is not None and self._transport.degraded,
+                events_dropped=self._events.dropped,
+            )
         )
         try:
-            await self._store.report_worker(report, next_in_seconds=REPORT_SECONDS)
+            await self._store.report_worker(report, next_in_seconds=self._timing.report_seconds)
         except StoreError:
             logger.warning("Worker %s could not report its state.", self.name, exc_info=True)
 
@@ -169,34 +201,51 @@ class WorkerRunner:
 
     def _start(self, job: Job, claimed_at: float) -> None:
         self._leases.hold(job, claimed_at=claimed_at)
+        waited = job.started_at - job.due_at if job.started_at else timedelta()
+        self._events.emit(
+            AttemptStarted(job=_reference(job), waited_seconds=max(0.0, waited.total_seconds()))
+        )
         self._tasks[job.id] = asyncio.create_task(self._run(job), name=f"fairlane-job-{job.id}")
 
     async def _run(self, job: Job) -> None:
         submission = job.submission
         context = JobContext(job, self)
+        started = time.monotonic()
+        outcome = JobEvent.LEASE_LOST
         try:
             definition = self._registry.resolve(submission.kind, submission.payload_version)
             executor = self._executors[definition.options.profile]
             settlement = await run_attempt(executor, job, definition, context)
-            await self._settle(job, settlement)
+            if await self._settle(job, settlement):
+                outcome = EVENT_OF_STATE[settlement.state]
         except asyncio.CancelledError:
             reason = self._stop_reasons.get(job.id, StopReason.SHUTDOWN)
             if reason is not StopReason.LEASE_LOST:
-                await self._settle(job, _settlement_when_stopped(reason, context))
+                settlement = _settlement_when_stopped(reason, context)
+                if await self._settle(job, settlement):
+                    outcome = EVENT_OF_STATE[settlement.state]
         finally:
             self._stop_reasons.pop(job.id, None)
             self._leases.drop(job.id)
             self._ledger.release(job.id)
             del self._tasks[job.id]
+            duration = time.monotonic() - started
+            self._events.emit(
+                AttemptEnded(job=_reference(job), outcome=outcome, duration_seconds=duration)
+            )
             await self._announce_capacity()
 
-    async def _settle(self, job: Job, settlement: Settlement) -> None:
+    async def _settle(self, job: Job, settlement: Settlement) -> bool:
+        """Store an outcome. Return False when the job was lost before that worked."""
         try:
             await self._while_leased(job, lambda: self._store.settle(job, settlement))
         except LeaseLostError:
             logger.warning("Job %s changed hands before its outcome was recorded.", job.id)
         except StoreError:
             logger.exception("The outcome of job %s could not be recorded.", job.id)
+        else:
+            return True
+        return False
 
     async def _while_leased(self, job: Job, write: Callable[[], Awaitable[None]]) -> None:
         """Repeat a write through a short outage for as long as this worker owns the job.
@@ -278,3 +327,15 @@ def _settlement_when_stopped(reason: StopReason, context: JobContext) -> Settlem
     if reason is StopReason.CANCELLED:
         return Settlement(state=JobState.CANCELLED)
     return Settlement(state=JobState.WAITING)
+
+
+def _reference(job: Job) -> JobReference:
+    submission = job.submission
+    return JobReference(
+        job_id=job.id,
+        tenant=submission.tenant,
+        correlation_id=submission.correlation_id,
+        kind=submission.kind,
+        lane=submission.lane,
+        attempt=job.attempts,
+    )

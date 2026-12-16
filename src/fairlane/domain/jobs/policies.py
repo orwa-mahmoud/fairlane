@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Final
 
-from fairlane.domain.jobs.entities import Job, JobState, Resolution
+from fairlane.domain.jobs.entities import Job, JobEvent, JobState, Resolution
 from fairlane.errors import ConfigurationError, InvalidTransitionError
 
 _ALLOWED: Final = {
@@ -30,6 +30,16 @@ FINISHED: Final = frozenset({JobState.SUCCEEDED, JobState.FAILED, JobState.CANCE
 """States in which nothing more happens unless an operator acts."""
 SETTLED: Final = FINISHED | {JobState.UNCERTAIN}
 """States a job stays in until an operator acts, whether or not its outcome is known."""
+
+EVENT_OF_STATE: Final = {
+    JobState.SUCCEEDED: JobEvent.SUCCEEDED,
+    JobState.RETRYING: JobEvent.RETRYING,
+    JobState.FAILED: JobEvent.FAILED,
+    JobState.CANCELLED: JobEvent.CANCELLED,
+    JobState.UNCERTAIN: JobEvent.UNCERTAIN,
+    JobState.WAITING: JobEvent.RELEASED,
+}
+"""What the history records when an attempt leaves its job in a state."""
 
 RESOLVED_STATE: Final = {
     Resolution.SUCCEEDED: JobState.SUCCEEDED,

@@ -3,11 +3,13 @@
 import logging
 import os
 import socket
+from collections.abc import Sequence
 from uuid import uuid4
 
 from fairlane.application.execute import Executor
 from fairlane.application.wakeup import WakeSignal
 from fairlane.application.worker import WorkerRunner, WorkerTiming
+from fairlane.domain.events import Observer
 from fairlane.domain.jobs.entities import Profile
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.scheduling.budget import WorkerBudget
@@ -28,6 +30,9 @@ class Worker:
     """Takes jobs from a client's queue and runs their registered handlers.
 
     The worker uses the client's connections and leaves them open when it stops.
+
+    ``observers`` receive typed events, for example a ``Metrics`` object. They run in the
+    background and can neither delay nor fail a job.
     """
 
     def __init__(
@@ -38,6 +43,7 @@ class Worker:
         role: WorkerRole | None = None,
         policy: SchedulingPolicy | None = None,
         name: str | None = None,
+        observers: Sequence[Observer] = (),
     ) -> None:
         settings = client.settings
         self._client = client
@@ -56,9 +62,11 @@ class Worker:
                 lease_seconds=settings.lease_seconds,
                 poll_seconds=settings.poll_seconds,
                 drain_seconds=settings.drain_seconds,
+                report_seconds=settings.report_seconds,
             ),
             signal=self._signal,
             transport=client.transport,
+            observers=observers,
             name=self.name,
             executors=_executors(registry, chosen, settings.max_payload_bytes),
         )

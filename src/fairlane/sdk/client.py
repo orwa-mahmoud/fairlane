@@ -18,7 +18,8 @@ from fairlane.domain.jobs.registration import JobDefinition
 from fairlane.domain.jobs.retention import Cleanup, Retention
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
-from fairlane.domain.workers import StoredWorker
+from fairlane.domain.scheduling.explain import Explanation, explain
+from fairlane.domain.workers import StoredWorker, WorkerHealth
 from fairlane.errors import JobNotFoundError
 
 FIRST_PAUSE_SECONDS = 0.01
@@ -131,6 +132,22 @@ class Client:
         """
         query = JobQuery(tenant=tenant, states=states, kind=kind, before=before, limit=limit)
         return await self.store.jobs(query)
+
+    async def explain(self, job_id: str, *, tenant: str) -> Explanation:
+        """Say why a job has not started, from its state and the reports of live workers.
+
+        Reports can be a few seconds old. The answer names nothing of other tenants.
+        """
+        job = await self.get(job_id, tenant=tenant)
+        if job is None:
+            raise JobNotFoundError(job_id)
+        workers = await self.store.workers()
+        return explain(
+            job,
+            blocker=await self.store.blocker(job),
+            workers=[w.report for w in workers if w.health is WorkerHealth.RUNNING],
+            tenant_running=await self.store.running_jobs(tenant=tenant, lane=job.submission.lane),
+        )
 
     async def workers(self) -> Sequence[StoredWorker]:
         """List every worker with its load, including ones that stopped reporting."""

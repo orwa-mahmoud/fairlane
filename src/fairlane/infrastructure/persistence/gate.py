@@ -23,8 +23,19 @@ class ConnectionGate:
         self.size = size
         self._ordinary = asyncio.Semaphore(size - 1)
         self._urgent = asyncio.Semaphore(1)
+        self.in_use = 0
+        self.waiting = 0
 
     @asynccontextmanager
     async def enter(self, *, urgent: bool) -> AsyncIterator[None]:
-        async with self._urgent if urgent else self._ordinary:
+        self.waiting += 1
+        try:
+            await (slots := self._urgent if urgent else self._ordinary).acquire()
+        finally:
+            self.waiting -= 1
+        self.in_use += 1
+        try:
             yield
+        finally:
+            self.in_use -= 1
+            slots.release()

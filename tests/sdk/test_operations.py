@@ -25,11 +25,13 @@ async def test_silent_worker_is_reported_as_lost_and_later_forgotten(
         return WorkerReport(
             name=name,
             role="shared",
-            lanes=(Lane.STANDARD,),
             running=0,
-            used=Resources(),
-            usable=room,
             stopping=False,
+            usable=room,
+            guarantees={Lane.STANDARD: Resources()},
+            used={},
+            tenant_limits={},
+            kinds=[],
         )
 
     await store.report_worker(report("old"), next_in_seconds=10)

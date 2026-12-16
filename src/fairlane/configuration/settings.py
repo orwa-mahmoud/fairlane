@@ -32,6 +32,8 @@ class Settings:
     """How long a job stays with a worker that stopped responding. Renewed three times as often."""
     poll_seconds: float = 1.0
     """How often an idle worker looks at the queue when nothing wakes it."""
+    report_seconds: float = 10.0
+    """How often a worker reports its load. It counts as lost after missing three reports."""
     drain_seconds: float = 30.0
     """How long a stopping worker lets running jobs finish."""
 
