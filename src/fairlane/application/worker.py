@@ -2,19 +2,20 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from enum import Enum, auto
 
 from fairlane import _jitter
 from fairlane.application.claim import Intake
-from fairlane.application.execute import run_attempt
+from fairlane.application.execute import run_attempt, unconfirmed
 from fairlane.application.recover import RECLAIMED_PER_ROUND, LeaseKeeper
 from fairlane.application.wakeup import WakeSignal
 from fairlane.domain.jobs.context import JobContext
 from fairlane.domain.jobs.entities import Job, JobState, Profile
 from fairlane.domain.jobs.operations import Operation
-from fairlane.domain.jobs.ports import JobStore, Settlement, WorkFilter
+from fairlane.domain.jobs.ports import JobStore, Settlement, Step, WorkFilter
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.scheduling.budget import ResourceLedger
 from fairlane.domain.scheduling.ports import SchedulingPolicy
@@ -23,6 +24,17 @@ from fairlane.domain.scheduling.weighted_picker import WeightedPicker
 from fairlane.errors import LeaseLostError, StoreError
 
 logger = logging.getLogger("fairlane.worker")
+
+
+OUTAGE_PAUSE_SECONDS = 0.5
+
+
+class StopReason(Enum):
+    """Why a running job is being stopped from outside its handler."""
+
+    SHUTDOWN = auto()
+    CANCELLED = auto()
+    LEASE_LOST = auto()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -59,7 +71,7 @@ class WorkerRunner:
         self._capacity_freed = asyncio.Condition()
         self._stopping = False
         self._tasks: dict[str, asyncio.Task[None]] = {}
-        self._lost: set[str] = set()
+        self._stop_reasons: dict[str, StopReason] = {}
         self._leases = LeaseKeeper(store, lease_seconds=timing.lease_seconds, on_lost=self._abandon)
         self._intake = Intake(
             store=store,
@@ -101,6 +113,9 @@ class WorkerRunner:
         wait = self._timing.poll_seconds * _jitter.between(0.8, 1.2)
         try:
             await self._store.reclaim(limit=RECLAIMED_PER_ROUND)
+            if self._tasks:
+                for job_id in await self._store.cancel_requests(self.name):
+                    self._stop_job(job_id, StopReason.CANCELLED)
             due_in = await self._intake.fill(self._start)
         except StoreError:
             logger.exception("Worker %s could not read the queue. Trying again.", self.name)
@@ -113,45 +128,57 @@ class WorkerRunner:
 
     async def _run(self, job: Job) -> None:
         submission = job.submission
-        definition = self._registry.resolve(submission.kind, submission.payload_version)
+        context = JobContext(job, self)
         try:
             settlement = await run_attempt(
                 job,
-                definition,
-                JobContext(job, self),
+                self._registry.resolve(submission.kind, submission.payload_version),
+                context,
                 max_result_bytes=self._max_result_bytes,
             )
             await self._settle(job, settlement)
         except asyncio.CancelledError:
-            if job.id not in self._lost:
-                await self._settle(job, Settlement(state=JobState.WAITING))
+            reason = self._stop_reasons.get(job.id, StopReason.SHUTDOWN)
+            if reason is not StopReason.LEASE_LOST:
+                await self._settle(job, _settlement_when_stopped(reason, context))
         finally:
-            self._lost.discard(job.id)
+            self._stop_reasons.pop(job.id, None)
             self._leases.drop(job.id)
             self._ledger.release(job.id)
             del self._tasks[job.id]
             await self._announce_capacity()
 
     async def _settle(self, job: Job, settlement: Settlement) -> None:
-        """Record the outcome, repeating through short outages while the lease lasts."""
+        try:
+            await self._while_leased(job, lambda: self._store.settle(job, settlement))
+        except LeaseLostError:
+            logger.warning("Job %s changed hands before its outcome was recorded.", job.id)
+        except StoreError:
+            logger.exception("The outcome of job %s could not be recorded.", job.id)
+
+    async def _while_leased(self, job: Job, write: Callable[[], Awaitable[None]]) -> None:
+        """Repeat a write through a short outage for as long as this worker owns the job.
+
+        Each write checks the lease and leaves the same row behind, so repeating one whose
+        answer was lost is safe.
+        """
         while True:
             try:
-                await self._store.settle(job, settlement)
-            except LeaseLostError:
-                logger.warning("Job %s changed hands before its outcome was recorded.", job.id)
+                return await write()
             except StoreError:
                 if self._leases.seconds_left(job.id) <= 0:
-                    logger.exception("The outcome of job %s could not be recorded.", job.id)
-                    return
-                await asyncio.sleep(min(self._timing.poll_seconds, 0.5))
-                continue
-            return
+                    raise
+            await asyncio.sleep(min(self._timing.poll_seconds, OUTAGE_PAUSE_SECONDS))
+
+    def _stop_job(self, job_id: str, reason: "StopReason") -> None:
+        if job_id in self._tasks and job_id not in self._stop_reasons:
+            self._stop_reasons[job_id] = reason
+            self._tasks[job_id].cancel()
 
     def _abandon(self, job_id: str) -> None:
         """Stop a job whose lease is gone. Another worker may be running it by now."""
         logger.warning("Worker %s lost the lease of job %s and stops it.", self.name, job_id)
-        self._lost.add(job_id)
-        self._tasks[job_id].cancel()
+        self._stop_job(job_id, StopReason.LEASE_LOST)
 
     async def _drain(self) -> None:
         if self._tasks:
@@ -166,6 +193,19 @@ class WorkerRunner:
         keywords: Mapping[str, object],
     ) -> ResultT:
         return await self._store.operate(operation, arguments, keywords)
+
+    async def step(self, job: Job, name: str) -> Step | None:
+        return await self._store.step(job, name)
+
+    async def start_step(self, job: Job, name: str) -> None:
+        # Not repeated: the marker must be known to be stored before the step acts.
+        await self._store.start_step(job, name)
+
+    async def finish_step(self, job: Job, name: str, result: str) -> None:
+        await self._while_leased(job, lambda: self._store.finish_step(job, name, result))
+
+    async def clear_step(self, job: Job, name: str) -> None:
+        await self._while_leased(job, lambda: self._store.clear_step(job, name))
 
     @asynccontextmanager
     async def without_cpu(self, job_id: str) -> AsyncIterator[None]:
@@ -188,3 +228,11 @@ class WorkerRunner:
         async with self._capacity_freed:
             self._capacity_freed.notify_all()
         self._signal.wake()
+
+
+def _settlement_when_stopped(reason: StopReason, context: JobContext) -> Settlement:
+    if context.unconfirmed_effect is not None:
+        return unconfirmed(context.unconfirmed_effect, "The attempt was stopped.")
+    if reason is StopReason.CANCELLED:
+        return Settlement(state=JobState.CANCELLED)
+    return Settlement(state=JobState.WAITING)

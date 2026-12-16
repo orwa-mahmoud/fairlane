@@ -82,11 +82,12 @@ async def test_retry_keeps_its_place_in_the_conversation(
     first = await add(store, ordering_key="chat")
     second = await add(store, ordering_key="chat")
     job = await claim(store, first)
-    retry_at = clock.now + timedelta(seconds=60)
-    await store.settle(job, Settlement(state=JobState.RETRYING, error="busy", retry_at=retry_at))
+    await store.settle(
+        job, Settlement(state=JobState.RETRYING, error="busy", retry_after_seconds=60)
+    )
     assert await ready_ids(store) == []
     assert await store.claim(second, owner="w", lease_seconds=LEASE) is None
-    assert (await store.ready(EVERYTHING)).next_due_at == retry_at
+    assert (await store.ready(EVERYTHING)).next_due_at == clock.now + timedelta(seconds=60)
     clock.advance(60)
     assert await ready_ids(store) == [first]
     retried = await claim(store, first)

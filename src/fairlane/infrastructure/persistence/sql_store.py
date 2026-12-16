@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from asyncio import sleep
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, Protocol
 from uuid import uuid4
@@ -15,19 +16,29 @@ from uuid import uuid4
 from fairlane import _jitter
 from fairlane.domain.idempotency.entities import fingerprint
 from fairlane.domain.jobs.entities import (
+    HistoryEntry,
     Job,
+    JobEvent,
     JobState,
     JobSubmission,
     Lane,
     Lease,
     Outcome,
+    Resolution,
 )
 from fairlane.domain.jobs.operations import Operation
-from fairlane.domain.jobs.policies import FINISHED, require_transition, state_after_lost_lease
+from fairlane.domain.jobs.policies import (
+    FINISHED,
+    RESOLVED_STATE,
+    require_transition,
+    state_after_lost_lease,
+)
 from fairlane.domain.jobs.ports import (
     Clock,
+    OperatorAction,
     ReadyWork,
     Settlement,
+    Step,
     Submitted,
     WorkFilter,
 )
@@ -36,7 +47,10 @@ from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import (
     DuplicateRowError,
     IdempotencyConflictError,
+    InvalidTransitionError,
+    JobNotFoundError,
     LeaseLostError,
+    StaleJobError,
     StoreConflictError,
 )
 from fairlane.infrastructure.persistence.schema import from_micros, to_micros
@@ -64,6 +78,14 @@ _ITS_TURN: Final = (
 )
 """A job with an ordering key starts once no earlier one is waiting and none is unfinished."""
 
+_SETTLED_EVENT: Final = {
+    JobState.SUCCEEDED: JobEvent.SUCCEEDED,
+    JobState.RETRYING: JobEvent.RETRYING,
+    JobState.FAILED: JobEvent.FAILED,
+    JobState.CANCELLED: JobEvent.CANCELLED,
+    JobState.UNCERTAIN: JobEvent.UNCERTAIN,
+    JobState.WAITING: JobEvent.RELEASED,
+}
 _WAITING_JOB: Final = (
     "SELECT j.generation FROM fairlane_jobs j WHERE j.id = ? AND j.state = 'waiting'"
 )
@@ -175,24 +197,21 @@ class SqlStore(ABC):
         require_transition(job.state, settlement.state)
 
         async def work(session: Session) -> None:
-            now = await self._now(session)
-            finished = settlement.state in FINISHED
-            changed = await session.run(
-                "UPDATE fairlane_jobs SET state = ?, result = ?, error = ?, due_at = ?,"
-                " finished_at = ?, active_key = ?, lease_owner = NULL, lease_expires_at = NULL"
-                " WHERE id = ? AND state = 'running' AND lease_owner = ? AND generation = ?"
-                " AND lease_expires_at > ?",
-                settlement.state.value,
-                settlement.result,
-                settlement.error,
-                to_micros(settlement.retry_at or job.due_at),
-                now if finished else None,
-                None if finished else job.submission.ordering_key,
-                *_fence(job),
-                now,
+            now = await self._hold_lease(session, job)
+            current = await self._load(session, job.id)
+            state, event = settlement.state, _SETTLED_EVENT[settlement.state]
+            if current.cancel_requested and state in (JobState.RETRYING, JobState.WAITING):
+                state, event = JobState.CANCELLED, JobEvent.CANCELLED
+            ended = _Ended(
+                state=state,
+                event=event,
+                note=settlement.error,
+                result=settlement.result,
+                due_at=now + _micros(settlement.retry_after_seconds),
+                # A stopping worker gives the job back as if this attempt had not begun.
+                attempts=job.attempts - (event is JobEvent.RELEASED),
             )
-            if not changed:
-                raise LeaseLostError(job.id)
+            await self._end_attempt(session, current, ended, now)
 
         await self._transact(work)
 
@@ -206,6 +225,161 @@ class SqlStore(ABC):
                 limit,
             )
         return [job.id for job in map(_job, expired) if await self._reclaim(job)]
+
+    async def cancel(self, job_id: str, *, tenant: str, action: OperatorAction) -> Job:
+        async def work(session: Session) -> Job:
+            now, job = await self._lock_job(session, job_id, tenant)
+            if job.state is JobState.RUNNING:
+                await session.run(
+                    "UPDATE fairlane_jobs SET cancel_requested = 1 WHERE id = ?", job.id
+                )
+                event = JobEvent.CANCEL_REQUESTED
+            else:
+                require_transition(job.state, JobState.CANCELLED)
+                await self._move(session, job, JobState.CANCELLED, now)
+                event = JobEvent.CANCELLED
+            await self._record(session, job, event, now, action.actor, note=action.reason)
+            return await self._load(session, job.id)
+
+        return await self._transact(work)
+
+    async def cancel_requests(self, owner: str) -> Sequence[str]:
+        async with self._read() as session:
+            rows = await session.rows(
+                "SELECT id FROM fairlane_jobs"
+                " WHERE state = 'running' AND cancel_requested = 1 AND lease_owner = ?",
+                owner,
+            )
+        return [row["id"] for row in rows]
+
+    async def retry(
+        self, job_id: str, *, tenant: str, generation: int, action: OperatorAction
+    ) -> Job:
+        async def work(session: Session) -> Job:
+            now, job = await self._lock_job(session, job_id, tenant, generation)
+            if job.state is not JobState.FAILED:
+                raise InvalidTransitionError(job.state, JobState.WAITING)
+            await self._run_again(session, job, now)
+            await self._record(
+                session, job, JobEvent.RETRIED, now, action.actor, note=action.reason
+            )
+            return await self._load(session, job.id)
+
+        return await self._transact(work)
+
+    async def resolve(
+        self,
+        job_id: str,
+        *,
+        tenant: str,
+        generation: int,
+        resolution: Resolution,
+        action: OperatorAction,
+    ) -> Job:
+        target = RESOLVED_STATE[resolution]
+
+        async def work(session: Session) -> Job:
+            now, job = await self._lock_job(session, job_id, tenant, generation)
+            if job.state is not JobState.UNCERTAIN:
+                raise InvalidTransitionError(job.state, target)
+            if resolution is Resolution.REPEAT:
+                await session.run(
+                    "DELETE FROM fairlane_steps WHERE job_id = ? AND finished_at IS NULL", job.id
+                )
+            elif resolution is Resolution.CONTINUE:
+                await session.run(
+                    "UPDATE fairlane_steps SET finished_at = ?, result = 'null'"
+                    " WHERE job_id = ? AND finished_at IS NULL",
+                    now,
+                    job.id,
+                )
+            if target is JobState.WAITING:
+                await self._run_again(session, job, now)
+            else:
+                await self._move(session, job, target, now)
+            note = resolution.value + (f": {action.reason}" if action.reason else "")
+            await self._record(session, job, JobEvent.RESOLVED, now, action.actor, note=note)
+            return await self._load(session, job.id)
+
+        return await self._transact(work)
+
+    async def history(self, job_id: str, *, tenant: str) -> Sequence[HistoryEntry]:
+        async with self._read() as session:
+            rows = await session.rows(
+                "SELECT * FROM fairlane_history WHERE job_id = ? AND tenant = ? ORDER BY sequence",
+                job_id,
+                tenant,
+            )
+        return [
+            HistoryEntry(
+                at=from_micros(row["at"]),
+                event=JobEvent(row["event"]),
+                generation=row["generation"],
+                attempt=row["attempt"],
+                actor=row["actor"],
+                note=row["note"],
+                started_at=_instant(row["started_at"]),
+            )
+            for row in rows
+        ]
+
+    async def step(self, job: Job, name: str) -> Step | None:
+        async with self._read() as session:
+            rows = await session.rows(
+                "SELECT finished_at, result FROM fairlane_steps WHERE job_id = ? AND name = ?",
+                job.id,
+                name,
+            )
+        return (
+            Step(done=rows[0]["finished_at"] is not None, result=rows[0]["result"])
+            if rows
+            else None
+        )
+
+    async def start_step(self, job: Job, name: str) -> None:
+        async def work(session: Session) -> None:
+            now = await self._hold_lease(session, job)
+            await session.run(
+                "INSERT INTO fairlane_steps (job_id, name, started_at) VALUES (?, ?, ?)",
+                job.id,
+                name,
+                now,
+            )
+
+        await self._transact(work)
+
+    async def finish_step(self, job: Job, name: str, result: str) -> None:
+        async def work(session: Session) -> None:
+            now = await self._hold_lease(session, job)
+            updated = await session.run(
+                "UPDATE fairlane_steps SET finished_at = ?, result = ?"
+                " WHERE job_id = ? AND name = ?",
+                now,
+                result,
+                job.id,
+                name,
+            )
+            if not updated:
+                await session.run(
+                    "INSERT INTO fairlane_steps (job_id, name, started_at, finished_at, result)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    job.id,
+                    name,
+                    now,
+                    now,
+                    result,
+                )
+
+        await self._transact(work)
+
+    async def clear_step(self, job: Job, name: str) -> None:
+        async def work(session: Session) -> None:
+            await self._hold_lease(session, job)
+            await session.run(
+                "DELETE FROM fairlane_steps WHERE job_id = ? AND name = ?", job.id, name
+            )
+
+        await self._transact(work)
 
     @abstractmethod
     async def migrate(self) -> None: ...
@@ -377,24 +551,132 @@ class SqlStore(ABC):
         return await self._load(session, job_id)
 
     async def _reclaim(self, job: Job) -> bool:
-        state = state_after_lost_lease(job)
-        finished = state in FINISHED
-
-        async def work(session: Session) -> int:
+        async def work(session: Session) -> bool:
             now = await self._now(session)
-            return await session.run(
-                "UPDATE fairlane_jobs SET state = ?, error = ?, finished_at = ?, active_key = ?,"
-                " lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND state = 'running'"
-                " AND lease_owner = ? AND generation = ? AND lease_expires_at <= ?",
-                state.value,
-                "The worker stopped responding and its lease expired.",
-                now if finished else None,
-                None if finished else job.submission.ordering_key,
+            # Locking the row first keeps a worker that is settling late out of the decision.
+            expired = await session.run(
+                "UPDATE fairlane_jobs SET lease_expires_at = lease_expires_at WHERE id = ?"
+                " AND state = 'running' AND lease_owner = ? AND generation = ?"
+                " AND lease_expires_at <= ?",
                 *_fence(job),
                 now,
             )
+            if not expired:
+                return False
+            unconfirmed = await session.rows(
+                "SELECT name FROM fairlane_steps WHERE job_id = ? AND finished_at IS NULL", job.id
+            )
+            current = await self._load(session, job.id)
+            state = state_after_lost_lease(current, effect_unconfirmed=bool(unconfirmed))
+            ended = _Ended(
+                state=state,
+                event=JobEvent.LEASE_LOST,
+                note="The worker stopped responding.",
+                due_at=now,
+                attempts=current.attempts,
+            )
+            await self._end_attempt(session, current, ended, now)
+            return True
 
-        return await self._transact(work) == 1
+        return await self._transact(work)
+
+    async def _hold_lease(self, session: Session, job: Job) -> int:
+        """Lock the job's row for a worker that still owns it, and return the time."""
+        now = await self._now(session)
+        held = await session.run(
+            "UPDATE fairlane_jobs SET lease_expires_at = lease_expires_at WHERE id = ?"
+            " AND state = 'running' AND lease_owner = ? AND generation = ?"
+            " AND lease_expires_at > ?",
+            *_fence(job),
+            now,
+        )
+        if not held:
+            raise LeaseLostError(job.id)
+        return now
+
+    async def _lock_job(
+        self, session: Session, job_id: str, tenant: str, generation: int | None = None
+    ) -> tuple[int, Job]:
+        """Lock a job for an operator's action, refusing one that changed since it was read."""
+        found = await session.run(
+            "UPDATE fairlane_jobs SET generation = generation WHERE id = ? AND tenant = ?",
+            job_id,
+            tenant,
+        )
+        if not found:
+            raise JobNotFoundError(job_id)
+        job = await self._load(session, job_id)
+        if generation is not None and job.generation != generation:
+            raise StaleJobError(job_id)
+        return await self._now(session), job
+
+    async def _end_attempt(self, session: Session, job: Job, ended: "_Ended", now: int) -> None:
+        """Leave the running state, freeing the ordering key only when the job is finished."""
+        finished = ended.state in FINISHED
+        due_at = ended.due_at if ended.state is JobState.RETRYING else to_micros(job.due_at)
+        await session.run(
+            "UPDATE fairlane_jobs SET state = ?, result = ?, error = ?, due_at = ?, attempts = ?,"
+            " finished_at = ?, active_key = ?, lease_owner = NULL, lease_expires_at = NULL"
+            " WHERE id = ?",
+            ended.state.value,
+            ended.result,
+            ended.note,
+            due_at,
+            ended.attempts,
+            now if finished else None,
+            None if finished else job.submission.ordering_key,
+            job.id,
+        )
+        owner = job.lease.owner if job.lease else ""
+        started_at = None if job.started_at is None else to_micros(job.started_at)
+        await self._record(
+            session, job, ended.event, now, owner, note=ended.note, started_at=started_at
+        )
+
+    async def _move(self, session: Session, job: Job, state: JobState, now: int) -> None:
+        """Finish a job that is not running."""
+        await session.run(
+            "UPDATE fairlane_jobs SET state = ?, finished_at = ?, active_key = NULL WHERE id = ?",
+            state.value,
+            now,
+            job.id,
+        )
+
+    async def _run_again(self, session: Session, job: Job, now: int) -> None:
+        """Queue a settled job with a fresh allowance of attempts."""
+        await session.run(
+            "UPDATE fairlane_jobs SET state = 'waiting', due_at = ?, attempt_limit = ?,"
+            " cancel_requested = 0, finished_at = NULL WHERE id = ?",
+            now,
+            job.attempts + job.submission.max_attempts,
+            job.id,
+        )
+
+    async def _record(
+        self,
+        session: Session,
+        job: Job,
+        event: JobEvent,
+        now: int,
+        actor: str,
+        *,
+        note: str | None,
+        started_at: int | None = None,
+    ) -> None:
+        await session.run(
+            "INSERT INTO fairlane_history"
+            " (job_id, tenant, at, event, generation, attempt, actor, note, started_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            job.id,
+            job.submission.tenant,
+            now,
+            event.value,
+            job.generation,
+            job.attempts,
+            actor,
+            note,
+            started_at,
+        )
 
     async def _load(self, session: Session, job_id: str) -> Job:
         return _job((await session.rows("SELECT * FROM fairlane_jobs WHERE id = ?", job_id))[0])
@@ -418,8 +700,8 @@ class SqlStore(ABC):
         await session.run(
             "INSERT INTO fairlane_jobs (id, tenant, kind, payload_version, payload, lane,"
             " priority, cpu_millicores, memory_mib, processes, max_attempts, ordering_key,"
-            " idempotency_key, scheduled_for, state, due_at, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " idempotency_key, scheduled_for, state, due_at, created_at, attempt_limit)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             job_id,
             job.tenant,
             job.kind,
@@ -437,8 +719,21 @@ class SqlStore(ABC):
             state.value,
             due,
             now,
+            job.max_attempts,
         )
         return Submitted(job_id=job_id, replayed=False)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Ended:
+    """What an attempt leaves behind."""
+
+    state: JobState
+    event: JobEvent
+    attempts: int
+    due_at: int
+    note: str | None = None
+    result: str | None = None
 
 
 class _NotClaimableError(Exception):
@@ -520,6 +815,7 @@ def _job(row: Row) -> Job:
         created_at=from_micros(row["created_at"]),
         due_at=from_micros(row["due_at"]),
         attempts=row["attempts"],
+        attempt_limit=row["attempt_limit"],
         generation=row["generation"],
         lease=lease,
         cancel_requested=bool(row["cancel_requested"]),

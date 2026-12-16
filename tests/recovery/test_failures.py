@@ -1,0 +1,288 @@
+"""Retries, timeouts, cancellation and operator actions."""
+
+import asyncio
+import sqlite3
+from collections.abc import AsyncIterator, Awaitable, Callable
+
+import pytest
+import pytest_asyncio
+
+from fairlane import (
+    Client,
+    JobContext,
+    JobEvent,
+    JobRegistry,
+    JobState,
+    Resolution,
+    RetryPolicy,
+    Settings,
+    Worker,
+)
+from fairlane.domain.jobs.registration import JobDefinition
+from fairlane.errors import (
+    EffectNotAppliedError,
+    InvalidTransitionError,
+    JobFailedError,
+    StaleJobError,
+)
+from support.databases import Database, SqliteDatabase
+from support.jobs import Message
+from support.workers import STANDARD_ROLE, eventually, finished, running
+
+AT_ONCE = RetryPolicy(first_delay_seconds=0)
+type Handler = Callable[[JobContext], Awaitable[None]]
+
+
+@pytest_asyncio.fixture
+async def client(database: Database) -> AsyncIterator[Client]:
+    settings = Settings(poll_seconds=0.02, lease_seconds=0.5, database_wait_seconds=0.05)
+    async with Client.connect(database.url, settings=settings) as connected:
+        await connected.migrate()
+        yield connected
+
+
+def define(
+    jobs: JobRegistry, handler: Handler, *, attempts: int = 3, timeout: float | None = None
+) -> JobDefinition[Message, None]:
+    @jobs.job("task", Message, max_attempts=attempts, retry=AT_ONCE, timeout_seconds=timeout)
+    async def task(context: JobContext, payload: Message) -> None:
+        await handler(context)
+
+    return task
+
+
+async def events(client: Client, job_id: str) -> list[JobEvent]:
+    return [entry.event for entry in await client.history(job_id, tenant="acme")]
+
+
+async def test_repeated_failure_ends_queryable_and_one_operator_may_retry(client: Client) -> None:
+    jobs = JobRegistry()
+    healthy = False
+
+    async def handler(context: JobContext) -> None:
+        if not healthy:
+            raise JobFailedError("the mail server refused the message")
+
+    task = define(jobs, handler, attempts=2)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        failed = await finished(client, submitted.job_id)
+        assert failed.state is JobState.FAILED
+        assert failed.outcome.error == "JobFailedError: the mail server refused the message"
+        healthy = True
+        await client.retry(failed, actor="orla", reason="server repaired")
+        with pytest.raises((StaleJobError, InvalidTransitionError)):
+            await client.retry(failed, actor="someone else")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 3)
+    assert await events(client, job.id) == [
+        JobEvent.RETRYING,
+        JobEvent.FAILED,
+        JobEvent.RETRIED,
+        JobEvent.SUCCEEDED,
+    ]
+    retried = (await client.history(job.id, tenant="acme"))[2]
+    assert (retried.actor, retried.note) == ("orla", "server repaired")
+
+
+async def test_error_that_a_retry_cannot_fix_fails_at_once(client: Client) -> None:
+    jobs = JobRegistry()
+
+    async def handler(context: JobContext) -> None:
+        raise JobFailedError("no such customer", retry=False)
+
+    task = define(jobs, handler)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.FAILED, 1)
+
+
+async def test_timeout_stops_the_attempt_and_retries(client: Client) -> None:
+    jobs = JobRegistry()
+
+    async def handler(context: JobContext) -> None:
+        if context.attempt == 1:
+            await asyncio.Event().wait()
+
+    task = define(jobs, handler, timeout=0.05)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert job.state is JobState.SUCCEEDED
+    first = (await client.history(job.id, tenant="acme"))[0]
+    assert first.note == "AttemptTimeoutError: The attempt was stopped after 0.05 seconds."
+
+
+async def test_failed_send_is_retried_only_when_it_certainly_did_not_happen(
+    client: Client,
+) -> None:
+    jobs = JobRegistry()
+    tries = 0
+
+    async def send() -> str:
+        nonlocal tries
+        tries += 1
+        if tries == 1:
+            raise EffectNotAppliedError("connection refused")
+        raise ConnectionResetError
+
+    async def handler(context: JobContext) -> None:
+        await context.step("send", send, repeatable=False)
+
+    task = define(jobs, handler)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+        assert (job.state, tries) == (JobState.UNCERTAIN, 2)
+        assert "'send'" in (job.outcome.error or "")
+        with pytest.raises(InvalidTransitionError):
+            await client.retry(job, actor="orla")
+        resolved = await client.resolve(job, Resolution.SUCCEEDED, actor="orla")
+    assert resolved.state is JobState.SUCCEEDED
+
+
+async def test_finished_step_is_not_repeated_by_a_later_attempt(client: Client) -> None:
+    jobs = JobRegistry()
+    downloads = 0
+    seen = []
+
+    async def download() -> dict[str, str]:
+        nonlocal downloads
+        downloads += 1
+        return {"path": "/reports/7"}
+
+    async def handler(context: JobContext) -> None:
+        seen.append(await context.step("download", download))
+        if context.attempt == 1:
+            raise RuntimeError
+
+    task = define(jobs, handler)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        await finished(client, submitted.job_id)
+    assert downloads == 1
+    assert seen == [{"path": "/reports/7"}] * 2
+
+
+async def test_cancelling_is_confirmed_only_after_the_handler_stops(client: Client) -> None:
+    jobs = JobRegistry()
+    started, may_stop = asyncio.Event(), asyncio.Event()
+
+    async def handler(context: JobContext) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await may_stop.wait()
+
+    task = define(jobs, handler)
+    waiting = await client.enqueue(task, Message("a"), tenant="acme")
+    cancelled = await client.cancel(waiting.job_id, tenant="acme", actor="orla")
+    assert cancelled.state is JobState.CANCELLED
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("b"), tenant="acme")
+        await started.wait()
+        asked = await client.cancel(submitted.job_id, tenant="acme", actor="orla")
+        assert (asked.state, asked.cancel_requested) == (JobState.RUNNING, True)
+        may_stop.set()
+        job = await finished(client, submitted.job_id)
+    assert job.state is JobState.CANCELLED
+    assert await events(client, job.id) == [JobEvent.CANCEL_REQUESTED, JobEvent.CANCELLED]
+    with pytest.raises(InvalidTransitionError):
+        await client.cancel(job.id, tenant="acme", actor="orla")
+
+
+async def test_shutdown_drains_then_returns_the_rest_uncounted(database: Database) -> None:
+    jobs = JobRegistry()
+    started, both_running, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def handler(context: JobContext) -> None:
+        if context.attempt == 1 and not started.is_set():
+            started.set()
+            await finish.wait()
+        else:
+            both_running.set()
+            await asyncio.Event().wait()
+
+    task = define(jobs, handler)
+    settings = Settings(poll_seconds=0.02, drain_seconds=0.2)
+    async with Client.connect(database.url, settings=settings) as client:
+        await client.migrate()
+        quick = await client.enqueue(task, Message("a"), tenant="acme")
+        worker = Worker(client, jobs, role=STANDARD_ROLE)
+        run = asyncio.create_task(worker.run())
+        await started.wait()
+        slow = await client.enqueue(task, Message("b"), tenant="acme")
+        await both_running.wait()
+        worker.stop()
+        late = await client.enqueue(task, Message("c"), tenant="acme")
+        finish.set()
+        await run
+        states = [
+            await client.get(submitted.job_id, tenant="acme") for submitted in (quick, slow, late)
+        ]
+    assert [job and (job.state, job.attempts) for job in states] == [
+        (JobState.SUCCEEDED, 1),
+        (JobState.WAITING, 0),
+        (JobState.WAITING, 0),
+    ]
+
+
+async def test_outcome_survives_a_short_database_outage(
+    client: Client, database: SqliteDatabase
+) -> None:
+    jobs = JobRegistry()
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def handler(context: JobContext) -> None:
+        started.set()
+        await finish.wait()
+
+    task = define(jobs, handler)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        await started.wait()
+        blocker = sqlite3.connect(database.path, isolation_level=None)
+        blocker.execute("BEGIN IMMEDIATE")
+        finish.set()
+        await asyncio.sleep(0.15)  # Longer than the store waits for a lock.
+        blocker.rollback()
+        blocker.close()
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
+
+
+async def test_worker_stops_a_job_it_can_no_longer_prove_it_owns(
+    client: Client, database: SqliteDatabase
+) -> None:
+    jobs = JobRegistry()
+    attempts: list[int] = []
+    stopped: list[int] = []
+
+    async def handler(context: JobContext) -> None:
+        attempts.append(context.attempt)
+        if context.attempt == 1:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.append(context.attempt)
+
+    task = define(jobs, handler)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        await eventually(lambda: attempts == [1])
+        blocker = sqlite3.connect(database.path, isolation_level=None)
+        blocker.execute("BEGIN IMMEDIATE")
+        await eventually(lambda: stopped == [1])
+        blocker.rollback()
+        blocker.close()
+        job = await finished(client, submitted.job_id)
+    assert (job.state, attempts) == (JobState.SUCCEEDED, [1, 2])
+    assert await events(client, job.id) == [JobEvent.LEASE_LOST, JobEvent.SUCCEEDED]
+
+
+def test_backoff_grows_to_its_cap_and_spreads() -> None:
+    policy = RetryPolicy(first_delay_seconds=2, multiplier=3, longest_delay_seconds=60)
+    assert [policy.delay(attempt, spread=0) for attempt in (1, 2, 3, 4, 500)] == [2, 6, 18, 54, 60]
+    assert policy.delay(2, spread=1) == 3

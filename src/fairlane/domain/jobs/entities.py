@@ -42,6 +42,38 @@ class JobState(StrEnum):
     """An external effect may or may not have happened. An operator decides what follows."""
 
 
+class JobEvent(StrEnum):
+    """What an entry in a job's history records."""
+
+    SUCCEEDED = "succeeded"
+    RETRYING = "retrying"
+    FAILED = "failed"
+    UNCERTAIN = "uncertain"
+    CANCELLED = "cancelled"
+    RELEASED = "released"
+    """A stopping worker gave the job back. The attempt does not count."""
+    LEASE_LOST = "lease_lost"
+    """The worker vanished and its lease ran out."""
+    CANCEL_REQUESTED = "cancel_requested"
+    RETRIED = "retried"
+    """An operator allowed new attempts after a failure."""
+    RESOLVED = "resolved"
+    """An operator decided what an uncertain outcome was."""
+
+
+class Resolution(StrEnum):
+    """What an operator found out about an uncertain job."""
+
+    SUCCEEDED = "succeeded"
+    """The work is complete."""
+    FAILED = "failed"
+    """The work will not be completed."""
+    REPEAT = "repeat"
+    """The unconfirmed effect did not happen. Run the job again, including that step."""
+    CONTINUE = "continue"
+    """The unconfirmed effect did happen. Run the job again, skipping that step."""
+
+
 class Profile(StrEnum):
     """How a handler spends its time, which decides where it runs."""
 
@@ -121,6 +153,8 @@ class Job:
     created_at: datetime
     due_at: datetime
     attempts: int = 0
+    attempt_limit: int = 1
+    """Attempts allowed so far. An operator's retry raises it."""
     generation: int = 0
     lease: Lease | None = None
     cancel_requested: bool = False
@@ -128,6 +162,20 @@ class Job:
     """When the latest attempt started."""
     finished_at: datetime | None = None
     outcome: Outcome = Outcome()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HistoryEntry:
+    """One ended attempt, or one action an operator took."""
+
+    at: datetime
+    event: JobEvent
+    generation: int
+    attempt: int
+    actor: str
+    """The worker that ran the attempt, or whoever took the action."""
+    note: str | None = None
+    started_at: datetime | None = None
 
 
 def as_utc(name: str, value: datetime) -> datetime:

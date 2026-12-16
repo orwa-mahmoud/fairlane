@@ -5,7 +5,16 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
-from fairlane.domain.jobs.entities import Job, JobState, JobSubmission, Lane
+from fairlane.domain.jobs.entities import (
+    MAX_KEY_LENGTH,
+    HistoryEntry,
+    Job,
+    JobState,
+    JobSubmission,
+    Lane,
+    Resolution,
+    validate_name,
+)
 from fairlane.domain.jobs.operations import Operation
 from fairlane.domain.scheduling.ports import Candidate
 from fairlane.domain.scheduling.resources import Resources
@@ -51,8 +60,29 @@ class Settlement:
     state: JobState
     result: str | None = field(default=None, repr=False)
     error: str | None = None
-    retry_at: datetime | None = None
-    """When the next attempt may start. Set only for a job that becomes retrying."""
+    retry_after_seconds: float = 0.0
+    """The wait before the next attempt of a job that becomes retrying."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OperatorAction:
+    """Who changed a job by hand, and why."""
+
+    actor: str
+    reason: str | None = None
+
+    def __post_init__(self) -> None:
+        validate_name("actor", self.actor)
+        if self.reason is not None:
+            validate_name("reason", self.reason, limit=MAX_KEY_LENGTH)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Step:
+    """A named part of a job that is remembered across attempts."""
+
+    done: bool
+    result: str | None = field(default=None, repr=False)
 
 
 class JobStore(Protocol):
@@ -102,6 +132,50 @@ class JobStore(Protocol):
 
     async def reclaim(self, *, limit: int) -> Sequence[str]:
         """Take back jobs whose lease expired and return their ids."""
+        ...
+
+    async def cancel(self, job_id: str, *, tenant: str, action: OperatorAction) -> Job:
+        """Cancel a job that is not running, or ask the worker that runs it to stop."""
+        ...
+
+    async def cancel_requests(self, owner: str) -> Sequence[str]:
+        """Ids of the jobs ``owner`` is running that were asked to stop."""
+        ...
+
+    async def retry(
+        self, job_id: str, *, tenant: str, generation: int, action: OperatorAction
+    ) -> Job:
+        """Give a failed job new attempts, unless it changed since ``generation`` was read."""
+        ...
+
+    async def resolve(
+        self,
+        job_id: str,
+        *,
+        tenant: str,
+        generation: int,
+        resolution: Resolution,
+        action: OperatorAction,
+    ) -> Job:
+        """Settle an uncertain job, unless it changed since ``generation`` was read."""
+        ...
+
+    async def history(self, job_id: str, *, tenant: str) -> Sequence[HistoryEntry]:
+        """Ended attempts and operator actions, oldest first."""
+        ...
+
+    async def step(self, job: Job, name: str) -> Step | None:
+        """Read a step of this job, whichever attempt left it."""
+        ...
+
+    async def start_step(self, job: Job, name: str) -> None:
+        """Record durably that an unrepeatable step is about to act."""
+        ...
+
+    async def finish_step(self, job: Job, name: str, result: str) -> None: ...
+
+    async def clear_step(self, job: Job, name: str) -> None:
+        """Forget a started step that is known to have had no effect."""
         ...
 
     async def operate[ResultT](

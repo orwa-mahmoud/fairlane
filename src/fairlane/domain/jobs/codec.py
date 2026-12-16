@@ -7,7 +7,7 @@ the data. Error messages give the path of a bad field and leave its value out.
 
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import MISSING, dataclass, fields, is_dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -19,6 +19,7 @@ from uuid import UUID
 from fairlane.errors import ConfigurationError, InvalidPayloadError, PayloadTooLargeError
 
 type JsonValue = bool | int | float | str | list[JsonValue] | dict[str, JsonValue] | None
+type JsonInput = bool | int | float | str | Sequence[JsonInput] | Mapping[str, JsonInput] | None
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,12 +1,22 @@
 """What a running handler knows about its job and may ask of its worker."""
 
-from collections.abc import Mapping, Sequence
+import json
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from typing import Protocol
+from typing import Protocol, cast
 
-from fairlane.domain.jobs.entities import Job
+from fairlane.domain.jobs.codec import JsonInput
+from fairlane.domain.jobs.entities import Job, validate_name
 from fairlane.domain.jobs.operations import Access, Operation, require_plain
-from fairlane.errors import ConfigurationError, FairlaneError, OperationError
+from fairlane.domain.jobs.ports import Step
+from fairlane.errors import (
+    ConfigurationError,
+    EffectNotAppliedError,
+    FairlaneError,
+    OperationError,
+    OperationResultError,
+    UncertainOutcomeError,
+)
 
 
 class WorkerServices(Protocol):
@@ -21,6 +31,14 @@ class WorkerServices(Protocol):
 
     def without_cpu(self, job_id: str) -> AbstractAsyncContextManager[None]: ...
 
+    async def step(self, job: Job, name: str) -> Step | None: ...
+
+    async def start_step(self, job: Job, name: str) -> None: ...
+
+    async def finish_step(self, job: Job, name: str, result: str) -> None: ...
+
+    async def clear_step(self, job: Job, name: str) -> None: ...
+
 
 class JobContext:
     """Identifies the attempt and gives a handler short, bounded access to the database."""
@@ -29,6 +47,9 @@ class JobContext:
         self.job_id = job.id
         self.tenant = job.submission.tenant
         self.attempt = job.attempts
+        self.unconfirmed_effect: str | None = None
+        """The unrepeatable step that has started and is not known to have ended."""
+        self._job = job
         self._services = services
 
     async def read[**P, ResultT](
@@ -50,6 +71,45 @@ class JobContext:
         """
         return self._services.without_cpu(self.job_id)
 
+    def operation_key(self, name: str) -> str:
+        """Return a key that stays the same in every attempt of this job.
+
+        Send it as the idempotency key of a downstream call, and a repeated attempt is
+        recognised there.
+        """
+        return f"{self.job_id}:{name}"
+
+    async def step[ResultT: JsonInput](
+        self, name: str, action: Callable[[], Awaitable[ResultT]], *, repeatable: bool = True
+    ) -> ResultT:
+        """Run ``action`` and remember its result, so later attempts skip it.
+
+        With ``repeatable=False`` the step is recorded before it acts. If it stops half way, by
+        an error, a timeout or a crash, nobody knows whether the effect happened: the job
+        becomes uncertain and is not run again until an operator resolves it. Raise
+        ``EffectNotAppliedError`` in the action when the effect certainly did not happen.
+        """
+        validate_name("step name", name)
+        saved = await self._services.step(self._job, name)
+        if saved is not None and saved.done:
+            return cast("ResultT", json.loads(saved.result or "null"))
+        if saved is not None:
+            self.unconfirmed_effect = name
+            raise UncertainOutcomeError(f"An earlier attempt stopped during step {name!r}.")
+        if not repeatable:
+            await self._services.start_step(self._job, name)
+            self.unconfirmed_effect = name
+        try:
+            value = await action()
+        except EffectNotAppliedError:
+            if not repeatable:
+                await self._services.clear_step(self._job, name)
+                self.unconfirmed_effect = None
+            raise
+        await self._services.finish_step(self._job, name, _json(name, value))
+        self.unconfirmed_effect = None
+        return value
+
     async def _operate[ResultT](
         self,
         operation: Operation[..., ResultT],
@@ -70,3 +130,14 @@ class JobContext:
             raise OperationError(operation.name) from exc
         require_plain(operation.name, result)
         return result
+
+
+def _json(name: str, value: JsonInput) -> str:
+    """Encode a step's result, refusing values that would read back differently."""
+    try:
+        text = json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise OperationResultError(name, type(value).__qualname__) from exc
+    if json.loads(text) != value:
+        raise OperationResultError(name, type(value).__qualname__)
+    return text

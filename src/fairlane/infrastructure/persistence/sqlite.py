@@ -51,6 +51,7 @@ _MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
             due_at INTEGER NOT NULL,
             created_at INTEGER NOT NULL,
             attempts INTEGER NOT NULL DEFAULT 0,
+            attempt_limit INTEGER NOT NULL,
             generation INTEGER NOT NULL DEFAULT 0,
             lease_owner TEXT,
             lease_expires_at INTEGER,
@@ -71,6 +72,31 @@ _MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
         " ON fairlane_jobs (tenant, ordering_key, state, sequence)",
         "CREATE INDEX fairlane_jobs_due ON fairlane_jobs (state, due_at, sequence)",
         "CREATE INDEX fairlane_jobs_leased ON fairlane_jobs (state, lease_expires_at, sequence)",
+        """
+        CREATE TABLE fairlane_history (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id TEXT NOT NULL,
+            tenant TEXT NOT NULL,
+            at INTEGER NOT NULL,
+            event TEXT NOT NULL,
+            generation INTEGER NOT NULL,
+            attempt INTEGER NOT NULL,
+            actor TEXT NOT NULL,
+            note TEXT,
+            started_at INTEGER
+        )
+        """,
+        "CREATE INDEX fairlane_history_job ON fairlane_history (job_id, sequence)",
+        """
+        CREATE TABLE fairlane_steps (
+            job_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            started_at INTEGER NOT NULL,
+            finished_at INTEGER,
+            result TEXT,
+            PRIMARY KEY (job_id, name)
+        ) WITHOUT ROWID
+        """,
         """
         CREATE TABLE fairlane_tenants (
             tenant TEXT NOT NULL,

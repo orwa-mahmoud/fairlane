@@ -131,7 +131,45 @@ class JobFailedError(FairlaneError):
     """Raise this in a handler to fail an attempt with a message that is safe to store.
 
     Any other exception is stored by its type name only, because its text may hold private data.
+    Pass ``retry=False`` when another attempt cannot help, or ``retry_after_seconds`` when the
+    other side said how long to wait.
     """
+
+    def __init__(
+        self, message: str, *, retry: bool = True, retry_after_seconds: float | None = None
+    ) -> None:
+        super().__init__(message)
+        self.retry = retry
+        self.retry_after_seconds = retry_after_seconds
+
+
+class EffectNotAppliedError(JobFailedError):
+    """Raise this inside an unrepeatable step when its effect certainly did not happen."""
+
+
+class UncertainOutcomeError(FairlaneError):
+    """An external effect may or may not have happened, so the job needs an operator.
+
+    A handler may raise it, and an unrepeatable step raises it when an earlier attempt stopped
+    in the middle of it.
+    """
+
+
+class AttemptTimeoutError(FairlaneError):
+    """An attempt ran longer than its job allows."""
+
+    def __init__(self, seconds: float) -> None:
+        super().__init__(f"The attempt was stopped after {seconds:g} seconds.")
+
+
+class StaleJobError(FairlaneError):
+    """The job changed since it was read, so the requested action was not taken."""
+
+    def __init__(self, job_id: str) -> None:
+        super().__init__(
+            f"Job {job_id} changed since it was read. Read it again before acting on it."
+        )
+        self.job_id = job_id
 
 
 class StoreError(FairlaneError):

@@ -1,9 +1,10 @@
-"""The legal moves between job states. Every adapter asks this module."""
+"""The legal moves between job states and what follows a failure. Every adapter asks this module."""
 
+from dataclasses import dataclass
 from typing import Final
 
-from fairlane.domain.jobs.entities import Job, JobState
-from fairlane.errors import InvalidTransitionError
+from fairlane.domain.jobs.entities import Job, JobState, Resolution
+from fairlane.errors import ConfigurationError, InvalidTransitionError
 
 _ALLOWED: Final = {
     JobState.SCHEDULED: frozenset({JobState.WAITING, JobState.CANCELLED}),
@@ -27,15 +28,53 @@ _ALLOWED: Final = {
 
 FINISHED: Final = frozenset({JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED})
 """States in which nothing more happens unless an operator acts."""
-
-
 SETTLED: Final = FINISHED | {JobState.UNCERTAIN}
 """States a job stays in until an operator acts, whether or not its outcome is known."""
 
+RESOLVED_STATE: Final = {
+    Resolution.SUCCEEDED: JobState.SUCCEEDED,
+    Resolution.FAILED: JobState.FAILED,
+    Resolution.REPEAT: JobState.WAITING,
+    Resolution.CONTINUE: JobState.WAITING,
+}
 
-def state_after_lost_lease(job: Job) -> JobState:
-    """Decide what follows when a worker vanished during an attempt."""
-    if job.attempts >= job.submission.max_attempts:
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RetryPolicy:
+    """How long to wait before another attempt. The wait grows up to a cap."""
+
+    first_delay_seconds: float = 1.0
+    multiplier: float = 2.0
+    longest_delay_seconds: float = 300.0
+
+    def __post_init__(self) -> None:
+        if self.first_delay_seconds < 0 or self.multiplier < 1:
+            raise ConfigurationError("A retry delay cannot be negative or shrink.")
+        if self.longest_delay_seconds < self.first_delay_seconds:
+            raise ConfigurationError("The longest retry delay is shorter than the first.")
+
+    def delay(self, attempt: int, *, spread: float) -> float:
+        """Return the wait after a failed attempt, counted from 1.
+
+        ``spread`` from 0 to 1 shortens the wait by up to half, so that jobs which failed
+        together do not all come back together.
+        """
+        # The exponent is capped because a large one overflows before the cap applies.
+        grown = self.first_delay_seconds * self.multiplier ** min(attempt - 1, 64)
+        return min(grown, self.longest_delay_seconds) * (1 - spread / 2)
+
+
+def state_after_lost_lease(job: Job, *, effect_unconfirmed: bool) -> JobState:
+    """Decide what follows when a worker vanished during an attempt.
+
+    An effect that must not repeat and was never confirmed needs an operator, whatever else
+    applies.
+    """
+    if effect_unconfirmed:
+        return JobState.UNCERTAIN
+    if job.cancel_requested:
+        return JobState.CANCELLED
+    if job.attempts >= job.attempt_limit:
         return JobState.FAILED
     return JobState.WAITING
 

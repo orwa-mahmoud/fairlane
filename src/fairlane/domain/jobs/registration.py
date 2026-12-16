@@ -9,11 +9,15 @@ from fairlane.domain.jobs.codec import Codec
 from fairlane.domain.jobs.context import JobContext
 from fairlane.domain.jobs.entities import DEFAULT_DEMAND, JobSubmission, Lane, Profile
 from fairlane.domain.jobs.operations import Access, Operation, OperationFunction
+from fairlane.domain.jobs.policies import RetryPolicy
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import ConfigurationError, UnknownJobError
 
 type AsyncHandler[PayloadT, ResultT] = Callable[[JobContext, PayloadT], Awaitable[ResultT]]
 type ComputeHandler[PayloadT, ResultT] = Callable[[PayloadT], ResultT]
+
+
+DEFAULT_RETRY = RetryPolicy()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -27,6 +31,8 @@ class JobOptions:
     priority: int
     demand: Resources
     max_attempts: int
+    retry: RetryPolicy
+    timeout_seconds: float | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -61,6 +67,8 @@ class JobRegistry:
         priority: int = 0,
         demand: Resources | None = None,
         max_attempts: int = 3,
+        retry: RetryPolicy = DEFAULT_RETRY,
+        timeout_seconds: float | None = None,
     ) -> "Registration[PayloadT]":
         """Register the decorated handler for ``kind`` and ``version``.
 
@@ -75,6 +83,8 @@ class JobRegistry:
             priority=priority,
             demand=demand or DEFAULT_DEMAND[profile],
             max_attempts=max_attempts,
+            retry=retry,
+            timeout_seconds=timeout_seconds,
         )
         return Registration(self, payload, options)
 
@@ -137,6 +147,8 @@ class JobRegistry:
                 f"Job {options.kind!r} must use one process slot if it is a compute job "
                 "and none if it is an I/O job."
             )
+        if options.timeout_seconds is not None and not options.timeout_seconds > 0:
+            raise ConfigurationError(f"Job {options.kind!r} needs a timeout greater than zero.")
         key = (options.kind, options.version)
         if key in self._definitions:
             raise ConfigurationError(

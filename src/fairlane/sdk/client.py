@@ -1,15 +1,16 @@
 """Submits jobs and reads them back."""
 
 import asyncio
+from collections.abc import Sequence
 from datetime import datetime
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Self
 
 from fairlane.bootstrap.stores import open_store
 from fairlane.configuration.settings import Settings
-from fairlane.domain.jobs.entities import Job, JobSubmission
+from fairlane.domain.jobs.entities import HistoryEntry, Job, JobSubmission, Resolution
 from fairlane.domain.jobs.policies import SETTLED
-from fairlane.domain.jobs.ports import Clock, JobStore, Submitted
+from fairlane.domain.jobs.ports import Clock, JobStore, OperatorAction, Submitted
 from fairlane.domain.jobs.registration import JobDefinition
 from fairlane.errors import JobNotFoundError
 
@@ -98,6 +99,51 @@ class Client:
     async def get(self, job_id: str, *, tenant: str) -> Job | None:
         """Read one job, or None when the tenant has no such job."""
         return await self.store.get(job_id, tenant=tenant)
+
+    async def history(self, job_id: str, *, tenant: str) -> Sequence[HistoryEntry]:
+        """Read every ended attempt and operator action of a job, oldest first."""
+        return await self.store.history(job_id, tenant=tenant)
+
+    async def cancel(
+        self, job_id: str, *, tenant: str, actor: str, reason: str | None = None
+    ) -> Job:
+        """Cancel a job, or ask its worker to stop it.
+
+        The returned job is ``cancelled`` when it had not started. While it is still
+        ``running``, its ``cancel_requested`` is true and it becomes ``cancelled`` only once the
+        handler has really stopped. A handler that finishes first keeps its result.
+        """
+        action = OperatorAction(actor=actor, reason=reason)
+        return await self.store.cancel(job_id, tenant=tenant, action=action)
+
+    async def retry(self, job: Job, *, actor: str, reason: str | None = None) -> Job:
+        """Give a failed job new attempts.
+
+        Pass the job as you read it. If it has changed since, ``StaleJobError`` is raised and
+        nothing happens, so two operators cannot both retry one failure.
+        """
+        retried = await self.store.retry(
+            job.id,
+            tenant=job.submission.tenant,
+            generation=job.generation,
+            action=OperatorAction(actor=actor, reason=reason),
+        )
+        self.wake()
+        return retried
+
+    async def resolve(
+        self, job: Job, resolution: Resolution, *, actor: str, reason: str | None = None
+    ) -> Job:
+        """Say what really happened to an uncertain job, after checking with the other side."""
+        resolved = await self.store.resolve(
+            job.id,
+            tenant=job.submission.tenant,
+            generation=job.generation,
+            resolution=resolution,
+            action=OperatorAction(actor=actor, reason=reason),
+        )
+        self.wake()
+        return resolved
 
     async def wait(self, job_id: str, *, tenant: str, timeout_seconds: float | None = None) -> Job:
         """Return the job once it has finished or needs an operator.
