@@ -38,9 +38,9 @@ that filled 150 MiB used 182 MiB in its child process.
 - **A dedicated worker** gives everything to one lane: `WorkerRole.dedicated(Lane.HEAVY, budget)` or
   `--role heavy`.
 
-On SQLite run one shared worker process. Processes take turns on the single write lock and cannot
-wake each other, so dedicated workers made replies slower in the
-[measurements](performance.md#mixed-load).
+Which one is better depends on the database. In the [measurements](performance.md#mixed-load) a
+worker of its own made replies faster on PostgreSQL, and slower on SQLite, where processes take turns
+on the single write lock and cannot wake each other.
 
 `Deployment(host=..., workers=[(role, 2)])` checks that planned workers fit their host, and
 `require_room_for(jobs.demands)` that every job has a role that could run it.

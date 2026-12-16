@@ -11,5 +11,5 @@ Background jobs for asyncio in the database your application already uses.
 - The `fairlane` command to run workers and to find, explain and repair jobs.
 - Prometheus metrics and typed events.
 
-Verified on SQLite with Python 3.12 to 3.14. The PostgreSQL, MySQL and SQL Server adapters and Redis
-wake-ups are included and not yet verified against real servers.
+Verified with Python 3.12 to 3.14 on SQLite, and on PostgreSQL 17 and MySQL 8.4 with and without Redis
+wake-ups. The SQL Server adapter is included and not yet verified against a real server.

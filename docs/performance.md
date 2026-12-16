@@ -14,33 +14,59 @@ misses a sample is named and left out. p95 needs 20 samples and p99 needs 100.
 
 ## What was measured
 
-SQLite on an Apple M1 Max with Python 3.12, three trials each, no CPU or memory limit, while other
-programs were using the machine. These figures show orders of magnitude, not limits. No figures
-exist yet for the other databases.
+On an Apple M1 Max with Python 3.12, two or three trials each, with no CPU or memory limit and other
+programs running. PostgreSQL 17 and MySQL 8.4 ran in containers on the same machine. These figures
+show orders of magnitude, not limits. There are none yet for SQL Server.
 
-| Measurement | Median | p95 |
-| --- | --- | --- |
-| Start of a job submitted in the worker's process | 7 ms | 11 ms |
-| Start of a job submitted by another client, with a 0.5 s poll | 500 ms | 591 ms |
-| Start for a second tenant behind 1,500 jobs of the first | 11 ms | 32 ms |
-| Start of a delayed job after its due time | 5 ms | 9 ms |
+Median and 95th percentile:
 
-A backlog of jobs that each wait 20 ms finished at 37 jobs a second with one slot, 152 with 4, and
-between 289 and 579 with 16, depending on what else the machine was doing.
+| Measurement | SQLite | PostgreSQL | MySQL |
+| --- | --- | --- | --- |
+| Start of a job submitted in the worker's process | 4 / 9 ms | 16 / 25 ms | 33 / 87 ms |
+| The same from another process, 0.5 s poll | 473 / 562 ms | 16 / 31 ms | 457 / 548 ms |
+| The same with Redis | 21 / 52 ms | 15 / 24 ms | 66 / 162 ms |
+| Start for a second tenant behind 1,500 jobs | 11 / 32 ms | 30 / 42 ms | 59 / 206 ms |
+| Start of a delayed job after its due time | 5 / 9 ms | 17 / 54 ms | 27 / 92 ms |
 
-A scheduling round took under 1 ms for one tenant with 1,500 or with 100,000 waiting jobs, and 9 ms
-with 1,000 tenants. One shape grows with its length: a single ordering key with 100,000 waiting jobs
-took 98 ms a round.
+PostgreSQL wakes workers by itself, so Redis adds nothing there. On SQLite and MySQL it replaces the
+wait for the next poll.
+
+With 16 slots, a backlog of jobs that each wait 20 ms finished at 289 to 579 jobs a second on
+SQLite, 272 on PostgreSQL and 107 on MySQL. Every start and every end of a job is stored durably. On
+this MySQL one such commit took about 4 ms.
+
+## Deep queues
+
+The median time of one scheduling round with 100,000 waiting jobs:
+
+| Queue | SQLite | PostgreSQL | MySQL |
+| --- | --- | --- | --- |
+| One tenant | 1 ms | 3 ms | 8 ms |
+| 1,000 tenants | 11 ms | 24 ms | 153 ms |
+| Ordering keys with 100 jobs each | 4 ms | 15 ms | 122 ms |
+| One ordering key with all jobs | 30 ms | 31 ms | 198 ms |
+
+The PostgreSQL figures are with table statistics, which it gathers by itself. Right after 100,000
+jobs arrived at once, a round took up to 152 ms.
 
 ## Mixed load
 
-Replies, 12,000 bulk jobs, exports that hold 150 MiB, schedules and one large job ran together. Both
-layouts had 4 CPUs, 4 GiB and 60 slots in total. Before the runs the limit for 95% of replies was
-set to 130 ms.
+Replies, 6,000 to 12,000 bulk jobs, exports that hold 150 MiB, schedules and one large job ran
+together. Both layouts had 4 CPUs, 4 GiB and 60 slots in total. Before the runs the limit for 95% of
+replies was set to 130 ms.
 
-| Layout | Reply median | Trials within the limit | Worst p95 |
+| Database and layout | Reply median | Reply p95 | Trials within the limit |
 | --- | --- | --- | --- |
-| One shared worker | 27 to 29 ms | 4 of 6 | 955 ms |
-| One worker per lane | 80 to 177 ms | 0 of 6 | 1,915 ms |
+| SQLite, one shared worker | 22 ms | 41 ms | 3 of 3 |
+| SQLite, one worker per lane | 165 ms | 452 ms | 0 of 3 |
+| PostgreSQL, one shared worker | 44 ms | 123 ms | 1 of 3 |
+| PostgreSQL, one worker per lane | 13 ms | 58 ms | 2 of 3 |
+| MySQL, one shared worker | 116 ms | 360 ms | 0 of 3 |
+| MySQL, one worker per lane | 97 ms | 481 ms | 0 of 3 |
 
-The large job started within 3.2 seconds every time. On SQLite prefer one shared worker.
+The large job started within 3.4 seconds every time. An earlier series on SQLite, on a much busier
+machine, kept the limit in 4 of 6 trials with a shared worker.
+
+- **SQLite:** run one shared worker process.
+- **PostgreSQL:** give interactive work a worker of its own when replies matter.
+- **MySQL:** neither layout kept replies under 130 ms at this load. Plan for fewer jobs a second.

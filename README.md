@@ -79,13 +79,13 @@ fairlane show JOB_ID --tenant acme --content
 | --- | --- | --- | --- |
 | SQLite | `fairlane` | `sqlite:///jobs.sqlite3` | polling, at once in the same process |
 | PostgreSQL | `fairlane[postgres]` | `postgres://user:password@host/database` | notification on commit |
-| MySQL 8.0.17 or newer | `fairlane[mysql]` | `mysql://user:password@host/database` | polling |
+| MySQL 8.0.17 or newer | `fairlane[mysql]` | `mysql://user:password@host/database?encrypt=yes` | polling |
 | SQL Server 2019 or newer | `fairlane[sqlserver]` | `sqlserver://user:password@host/database` | polling |
 
 `fairlane[redis]` adds wake-ups through Redis to any of them.
 
-**Status:** version 0.1.0 is verified on SQLite. The PostgreSQL, MySQL and SQL Server adapters and
-the Redis wake-ups are implemented and have not yet been verified against real servers. The
+**Status:** version 0.1.0 is verified on SQLite, PostgreSQL 17 and MySQL 8.4, with and without Redis.
+The SQL Server adapter is implemented and has not yet been verified against a real server. The
 [database guide](docs/databases.md) says what differs between them.
 
 ## Learn more
