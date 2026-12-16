@@ -213,3 +213,27 @@ async def test_running_job_cannot_settle_into_an_impossible_state(store: JobStor
     job = await claim(store, await add(store))
     with pytest.raises(InvalidTransitionError):
         await store.settle(job, Settlement(state=JobState.SCHEDULED))
+
+
+async def test_long_and_blocked_conversations_hide_nothing(store: JobStore) -> None:
+    """Pages full of blocked messages must not end the search."""
+    for _ in range(3):
+        await add(store, ordering_key="urgent", priority=90)
+    busy = await add(store, ordering_key="busy", priority=90)
+    await claim(store, busy)
+    long = await add(store, ordering_key="long", priority=-10)
+    for _ in range(70):
+        await add(store, ordering_key="long", priority=80)
+    elsewhere = await add(store, ordering_key="split", lane=Lane.HEAVY)
+    for _ in range(40):
+        await add(store, ordering_key="split", priority=70)
+        await add(store, ordering_key="busy", priority=70)
+    last = await add(store, ordering_key="last", priority=-50)
+    plain = await add(store, priority=-60)
+    work = WorkFilter(lanes={Lane.STANDARD: LARGE}, kinds=[("reply", 1)])
+    found = await ready_ids(store, work)
+    # "long" is represented by its first message although seventy later ones are more urgent.
+    assert {long, last, plain} <= set(found)
+    assert len(found) == 4
+    assert elsewhere not in found
+    assert elsewhere in await ready_ids(store)

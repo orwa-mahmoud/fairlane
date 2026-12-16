@@ -1,0 +1,188 @@
+"""Finds a few startable jobs of each tenant without reading the whole backlog.
+
+Asking for every waiting job whether an earlier one of its ordering key exists would make a round
+grow with the length of a conversation. Instead each key is looked up once: a page of the most
+urgent jobs names some keys, the first waiting job of each key is its only candidate, and the next
+page leaves those keys out.
+"""
+
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
+from typing import Final
+
+from fairlane.domain.jobs.entities import Lane
+from fairlane.domain.jobs.ports import WorkFilter
+from fairlane.domain.scheduling.ports import Candidate
+from fairlane.infrastructure.persistence.schema import from_micros
+from fairlane.infrastructure.persistence.sql_base import Row, Session, SqlBase, demand
+
+JOBS_PER_TENANT: Final = 8
+"""Candidates looked for per tenant and lane. The oldest job is always considered as well."""
+LATER_PAGE: Final = 64
+"""Waiting jobs read per tenant when the first few were held up by their keys."""
+MOST_KEYS: Final = 1000
+"""Ordering keys left out of later pages. A tenant with more has had enough candidates."""
+MAX_PARAMETERS: Final = 2000
+"""Values bound per statement. SQL Server accepts 2,100."""
+
+_WAITING: Final = (
+    "SELECT * FROM (SELECT j.id, j.sequence, j.tenant, j.lane, j.priority, j.due_at,"
+    " j.cpu_millicores, j.memory_mib, j.processes, j.ordering_key, j.active_key"
+    " FROM fairlane_jobs j WHERE j.state = 'waiting' AND j.lane = ? AND j.tenant = ?"
+    " AND j.cpu_millicores <= ? AND j.memory_mib <= ? AND j.processes <= ?"
+)
+_WITHOUT_KEYS: Final = " AND (j.ordering_key IS NULL OR j.ordering_key NOT IN (?))"
+_MOST_URGENT: Final = " ORDER BY j.priority DESC, j.sequence LIMIT ?) bounded"
+_OLDEST: Final = " ORDER BY j.sequence LIMIT ?) bounded"
+_THESE: Final = " AND j.sequence IN (?)) bounded"
+# Adding zero keeps PostgreSQL from walking the whole table in order of its primary key, which it
+# prefers when it expects to meet a matching row soon.
+_FIRST_OF_KEYS: Final = (
+    "SELECT tenant, ordering_key, MIN(sequence + 0) AS first_waiting FROM fairlane_jobs"
+    " WHERE tenant = ? AND ordering_key IN (?) AND state = 'waiting' GROUP BY tenant, ordering_key"
+)
+_STARTED_KEYS: Final = (
+    "SELECT tenant, active_key FROM fairlane_jobs WHERE tenant = ? AND active_key IN (?)"
+)
+
+type _Part = tuple[str, tuple[object, ...]]
+"""One SELECT of a combined statement, with its values."""
+
+
+@dataclass(slots=True)
+class _Search:
+    """The candidates of one tenant and lane found so far."""
+
+    tenant: str
+    scope: tuple[object, ...]
+    """The lane, the tenant and the most a job there may need."""
+    found: dict[int, Row] = field(default_factory=dict)
+    keys: set[str] = field(default_factory=set)
+    finished: bool = False
+
+    @property
+    def page(self) -> int:
+        return LATER_PAGE if self.keys else JOBS_PER_TENANT
+
+    def candidates(self) -> list[Row]:
+        """Keep the most urgent jobs and the oldest one, which its priority could hide."""
+        by_age = sorted(self.found.values(), key=lambda row: row["sequence"])
+        urgent = sorted(by_age, key=lambda row: -row["priority"])[:JOBS_PER_TENANT]
+        return urgent + [row for row in by_age[:1] if row not in urgent]
+
+
+class CandidateQueries(SqlBase):
+    """Reads the jobs a worker chooses from."""
+
+    async def _candidates(
+        self, session: Session, work: WorkFilter, tenants: Sequence[Row]
+    ) -> list[Candidate]:
+        if not work.kinds:
+            return []
+        searches = [_search(row, work) for row in tenants]
+        kinds = tuple(part for kind in work.kinds for part in kind)
+        handled = " OR ".join(["j.kind = ? AND j.payload_version = ?"] * len(work.kinds))
+        eligible = _WAITING + " AND (" + handled + ")"
+        first_page = True
+        while open_searches := [search for search in searches if not search.finished]:
+            asked = {id(search): search.page for search in open_searches}
+            pages = [_page(search, eligible, kinds) for search in open_searches]
+            if first_page:
+                pages += [
+                    (eligible + _OLDEST, (*search.scope, *kinds, 1)) for search in open_searches
+                ]
+                first_page = False
+            rows = await _combined(session, pages)
+            await self._follow_keys(session, open_searches, rows, eligible, kinds)
+            for search in open_searches:
+                read = sum((row["lane"], row["tenant"]) == search.scope[:2] for row in rows)
+                enough = len(search.found) >= JOBS_PER_TENANT or len(search.keys) >= MOST_KEYS
+                search.finished = enough or read < asked[id(search)]
+        return [_candidate(row) for search in searches for row in search.candidates()]
+
+    async def _follow_keys(
+        self,
+        session: Session,
+        searches: Sequence[_Search],
+        rows: Sequence[Row],
+        eligible: str,
+        kinds: tuple[object, ...],
+    ) -> None:
+        """Take the jobs on a page that may start, and the first job of every new key."""
+        new_keys: dict[int, set[str]] = {}
+        for index, search in enumerate(searches):
+            mine = [row for row in rows if (row["lane"], row["tenant"]) == search.scope[:2]]
+            for row in mine:
+                if row["ordering_key"] is None or row["active_key"] is not None:
+                    search.found[row["sequence"]] = row
+            keys = {row["ordering_key"] for row in mine if row["ordering_key"] is not None}
+            new_keys[index] = keys - search.keys
+            search.keys |= keys
+        asked = [(searches[index].tenant, tuple(keys)) for index, keys in new_keys.items() if keys]
+        first = await _combined(session, [(_FIRST_OF_KEYS, pair) for pair in asked])
+        started = await _combined(session, [(_STARTED_KEYS, pair) for pair in asked])
+        blocked = {(row["tenant"], row["active_key"]) for row in started}
+        heads: dict[str, list[int]] = {}
+        for row in first:
+            if (row["tenant"], row["ordering_key"]) not in blocked:
+                heads.setdefault(row["tenant"], []).append(row["first_waiting"])
+        # A key's first job may be in another lane or need another worker, so it is checked again.
+        wanted = [
+            (eligible + _THESE, (*search.scope, *kinds, tuple(heads[search.tenant])))
+            for search in searches
+            if search.tenant in heads
+        ]
+        startable = await _combined(session, wanted)
+        for search in searches:
+            for row in startable:
+                if (row["lane"], row["tenant"]) == search.scope[:2]:
+                    search.found[row["sequence"]] = row
+
+
+def _search(row: Row, work: WorkFilter) -> _Search:
+    most = work.lanes[Lane(row["lane"])]
+    limits = (most.cpu_millicores, most.memory_mib, most.processes)
+    return _Search(tenant=row["tenant"], scope=(row["lane"], row["tenant"], *limits))
+
+
+def _page(search: _Search, eligible: str, kinds: tuple[object, ...]) -> _Part:
+    if search.keys:
+        values = (*search.scope, *kinds, tuple(sorted(search.keys)), search.page)
+        return eligible + _WITHOUT_KEYS + _MOST_URGENT, values
+    return eligible + _MOST_URGENT, (*search.scope, *kinds, search.page)
+
+
+async def _combined(session: Session, parts: Sequence[_Part]) -> list[Row]:
+    """Run several SELECTs in as few statements as the number of values allows."""
+    rows: list[Row] = []
+    for batch in _batches(parts):
+        sql = " UNION ALL ".join(part for part, _ in batch)
+        rows += await session.rows(sql, *(value for _, values in batch for value in values))
+    return rows
+
+
+def _batches(parts: Sequence[_Part]) -> Iterator[list[_Part]]:
+    batch: list[_Part] = []
+    bound = 0
+    for part in parts:
+        size = sum(len(value) if isinstance(value, tuple) else 1 for value in part[1])
+        if batch and bound + size > MAX_PARAMETERS:
+            yield batch
+            batch, bound = [], 0
+        batch.append(part)
+        bound += size
+    if batch:
+        yield batch
+
+
+def _candidate(row: Row) -> Candidate:
+    return Candidate(
+        job_id=row["id"],
+        sequence=row["sequence"],
+        tenant=row["tenant"],
+        lane=Lane(row["lane"]),
+        demand=demand(row),
+        ready_at=from_micros(row["due_at"]),
+        priority=row["priority"],
+        ordering_key=row["ordering_key"],
+    )

@@ -5,7 +5,7 @@ that databases write differently.
 """
 
 from abc import abstractmethod
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import ClassVar, Final
@@ -41,7 +41,6 @@ from fairlane.domain.jobs.ports import (
     Submitted,
     WorkFilter,
 )
-from fairlane.domain.scheduling.ports import Candidate
 from fairlane.errors import (
     DuplicateRowError,
     IdempotencyConflictError,
@@ -52,6 +51,7 @@ from fairlane.errors import (
     StaleJobError,
     StoreConflictError,
 )
+from fairlane.infrastructure.persistence.candidate_queries import CandidateQueries
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.retention_queries import RetentionQueries
 from fairlane.infrastructure.persistence.schedule_queries import ScheduleQueries
@@ -83,19 +83,9 @@ _ITS_TURN: Final = (
 
 TENANTS_PER_ROUND: Final = 50
 """Tenants considered per lane and round, longest without a start first."""
-JOBS_PER_TENANT: Final = 8
-"""Jobs considered per tenant and lane by priority. The oldest one is always added."""
 LARGEST_SEQUENCE: Final = 2**63 - 1
 DUE_PER_ROUND: Final = 500
 """Delayed jobs made ready per round."""
-MAX_PARAMETERS: Final = 2000
-"""Values bound per statement. SQL Server accepts 2,100."""
-_CANDIDATES: Final = (
-    "SELECT * FROM (SELECT j.id, j.sequence, j.tenant, j.lane, j.priority, j.due_at,"
-    " j.cpu_millicores, j.memory_mib, j.processes, j.ordering_key FROM fairlane_jobs j"
-    " WHERE j.state = 'waiting' AND j.lane = ? AND j.tenant = ?"
-    " AND j.cpu_millicores <= ? AND j.memory_mib <= ? AND j.processes <= ?"
-)
 
 
 def claimable_job(*, table_hint: str = "", suffix: str = "") -> str:
@@ -110,7 +100,7 @@ def claimable_job(*, table_hint: str = "", suffix: str = "") -> str:
     return "".join(parts)
 
 
-class SqlStore(ScheduleQueries, RetentionQueries, WorkerQueries):
+class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQueries):
     """Job storage over any database that provides sessions."""
 
     types: ClassVar[TypeNames]
@@ -559,29 +549,6 @@ class SqlStore(ScheduleQueries, RetentionQueries, WorkerQueries):
             )
         return tenants
 
-    async def _candidates(
-        self, session: Session, work: WorkFilter, tenants: Sequence[Row]
-    ) -> list[Candidate]:
-        if not work.kinds:
-            return []
-        handled = " OR ".join(["j.kind = ? AND j.payload_version = ?"] * len(work.kinds))
-        eligible = _CANDIDATES + " AND (" + handled + ")" + _ITS_TURN
-        urgent = eligible + " ORDER BY j.priority DESC, j.sequence LIMIT ?) bounded"
-        oldest = eligible + " ORDER BY j.sequence LIMIT ?) bounded"
-        kinds = [part for kind in work.kinds for part in kind]
-        found = {}
-        for batch in _batches(tenants, 2 * (len(kinds) + 6)):
-            values: list[object] = []
-            for row in batch:
-                most = work.lanes[Lane(row["lane"])]
-                limits = (most.cpu_millicores, most.memory_mib, most.processes)
-                shared = (row["lane"], row["tenant"], *limits, *kinds)
-                values += [*shared, JOBS_PER_TENANT, *shared, 1]
-            sql = " UNION ALL ".join([urgent, oldest] * len(batch))
-            for row in await session.rows(sql, *values):
-                found[row["id"]] = _candidate(row)
-        return list(found.values())
-
     async def _claim(
         self,
         session: Session,
@@ -823,30 +790,11 @@ class _NotClaimableError(Exception):
     """Undoes a claim that lost a race."""
 
 
-def _batches(rows: Sequence[Row], parameters_each: int) -> Iterator[Sequence[Row]]:
-    size = max(1, MAX_PARAMETERS // parameters_each)
-    for start in range(0, len(rows), size):
-        yield rows[start : start + size]
-
-
 def _fence(job: Job) -> tuple[str, str, int]:
     """Identify one attempt: the job, its owner and the generation of its lease."""
     if job.lease is None:
         raise LeaseLostError(job.id)
     return job.id, job.lease.owner, job.lease.generation
-
-
-def _candidate(row: Row) -> Candidate:
-    return Candidate(
-        job_id=row["id"],
-        sequence=row["sequence"],
-        tenant=row["tenant"],
-        lane=Lane(row["lane"]),
-        demand=demand(row),
-        ready_at=from_micros(row["due_at"]),
-        priority=row["priority"],
-        ordering_key=row["ordering_key"],
-    )
 
 
 def _job(row: Row) -> Job:
