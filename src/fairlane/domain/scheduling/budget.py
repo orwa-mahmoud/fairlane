@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 
+from fairlane.domain.jobs.entities import Lane
 from fairlane.domain.scheduling.resources import Dimension, Resources
 from fairlane.errors import CapacityExceededError, ConfigurationError
 
@@ -46,6 +47,7 @@ class WorkerBudget:
 
 @dataclass(slots=True)
 class _Reservation:
+    lane: Lane
     demand: Resources
     cpu_held: bool = True
 
@@ -65,9 +67,16 @@ class ResourceLedger:
     @property
     def used(self) -> Resources:
         total = Resources()
-        for reservation in self._reservations.values():
-            total += _held(reservation)
+        for amount in self.used_by_lane.values():
+            total += amount
         return total
+
+    @property
+    def used_by_lane(self) -> dict[Lane, Resources]:
+        totals = dict.fromkeys(Lane, Resources())
+        for reservation in self._reservations.values():
+            totals[reservation.lane] += _held(reservation)
+        return totals
 
     @property
     def free(self) -> Resources:
@@ -75,12 +84,12 @@ class ResourceLedger:
         owed = sum(self._reservations[job].demand.cpu_millicores for job in self._cpu_queue)
         return self.usable - self.used - Resources(cpu_millicores=owed)
 
-    def reserve(self, job_id: str, demand: Resources) -> None:
+    def reserve(self, job_id: str, lane: Lane, demand: Resources) -> None:
         """Hold ``demand`` for a job, or refuse without changing anything."""
         shortage = demand.shortage(self.free)
         if shortage or job_id in self._reservations:
             raise CapacityExceededError(job_id, tuple(shortage))
-        self._reservations[job_id] = _Reservation(demand)
+        self._reservations[job_id] = _Reservation(lane, demand)
 
     def release(self, job_id: str) -> bool:
         """Free everything a job holds. Releasing it again changes nothing and returns False."""

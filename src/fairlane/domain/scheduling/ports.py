@@ -1,6 +1,6 @@
 """What a scheduler is given and what it answers."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -8,6 +8,7 @@ from typing import Protocol
 
 from fairlane.domain.jobs.entities import Lane
 from fairlane.domain.scheduling.resources import Dimension, Resources
+from fairlane.errors import ConfigurationError
 
 
 class WaitReason(StrEnum):
@@ -15,8 +16,18 @@ class WaitReason(StrEnum):
 
     BUSY = "busy"
     """It fits this worker once running jobs finish."""
+    PROTECTED = "protected"
+    """The free capacity is guaranteed to another lane."""
+    HELD = "held"
+    """The free capacity is being collected for a job that has waited longer."""
+    TENANT_LIMIT = "tenant_limit"
+    """Its tenant already runs as many jobs in this lane as it may."""
+    ORDERING = "ordering"
+    """An earlier job with the same ordering key has not finished."""
+    UNSERVED_LANE = "unserved_lane"
+    """This worker does not serve its lane."""
     UNSCHEDULABLE = "unschedulable"
-    """It needs more than this worker can ever give it."""
+    """It needs more than this worker can ever give its lane."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -30,6 +41,48 @@ class Candidate:
     demand: Resources
     ready_at: datetime
     priority: int = 0
+    ordering_key: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SchedulingPolicy:
+    """How waiting time, tenants and priority are weighed."""
+
+    aging_seconds: float = 5.0
+    """Waiting this long is worth one priority step."""
+    hold_after_seconds: float = 30.0
+    """A job next in turn that has waited this long may collect capacity as it drains."""
+    tenant_limits: Mapping[Lane, int] = field(default_factory=dict)
+    """The most jobs one tenant may run at once in a lane, across all workers."""
+    tenant_weights: Mapping[str, int] = field(default_factory=dict)
+    """Relative shares. A tenant that is not listed weighs 1."""
+
+    def __post_init__(self) -> None:
+        if not self.aging_seconds > 0 or not self.hold_after_seconds > 0:
+            raise ConfigurationError("Aging and hold times must be greater than zero.")
+        if any(
+            limit < 1 for limit in (*self.tenant_limits.values(), *self.tenant_weights.values())
+        ):
+            raise ConfigurationError("Tenant limits and weights must be at least 1.")
+
+    def weight(self, tenant: str) -> int:
+        return self.tenant_weights.get(tenant, 1)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WorkerLoad:
+    """What is running when a decision is made."""
+
+    now: datetime
+    free: Resources
+    used: Mapping[Lane, Resources] = field(default_factory=dict)
+    """What this worker's jobs hold in each lane."""
+    running: Mapping[tuple[str, Lane], int] = field(default_factory=dict)
+    """Running jobs per tenant and lane, across all workers."""
+    last_started: Mapping[tuple[str, Lane], datetime] = field(default_factory=dict)
+    """When this worker last started a job for each tenant and lane."""
+    active_keys: frozenset[tuple[str, str]] = frozenset()
+    """Tenant and ordering key of work known to be unfinished."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -42,15 +95,15 @@ class Wait:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Decision:
-    """The job to start, if any, and the reason every candidate passed over has to wait."""
+    """The job to start, if any, and the reason each candidate that was considered must wait."""
 
     start: Candidate | None = None
-    waits: dict[str, Wait] = field(default_factory=dict)
+    waits: Mapping[str, Wait] = field(default_factory=dict)
 
 
 class Scheduler(Protocol):
     """Chooses the next job from a bounded set of ready candidates."""
 
-    def pick(self, candidates: Sequence[Candidate], free: Resources) -> Decision:
-        """Choose at most one candidate that fits ``free``. Must not change any state."""
+    def pick(self, candidates: Sequence[Candidate], load: WorkerLoad) -> Decision:
+        """Choose at most one candidate that may start now. Must not change any state."""
         ...

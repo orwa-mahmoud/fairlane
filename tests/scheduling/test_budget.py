@@ -7,11 +7,19 @@ import pytest
 
 from fairlane.domain.jobs.entities import Lane
 from fairlane.domain.scheduling.budget import ResourceLedger, WorkerBudget
-from fairlane.domain.scheduling.ports import Candidate, WaitReason
+from fairlane.domain.scheduling.ports import (
+    Candidate,
+    Decision,
+    SchedulingPolicy,
+    WaitReason,
+    WorkerLoad,
+)
 from fairlane.domain.scheduling.resources import Dimension, Resources
+from fairlane.domain.scheduling.roles import WorkerRole
 from fairlane.domain.scheduling.weighted_picker import WeightedPicker
 from fairlane.errors import CapacityExceededError, ConfigurationError
 
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
 USABLE = Resources(cpu_millicores=2000, memory_mib=1024, tasks=8, processes=2)
 LIGHT = Resources(cpu_millicores=50, memory_mib=32, tasks=1)
 EXPORT = Resources(cpu_millicores=1500, memory_mib=900, tasks=1, processes=1)
@@ -24,15 +32,20 @@ def candidate(sequence: int, demand: Resources) -> Candidate:
         tenant="acme",
         lane=Lane.STANDARD,
         demand=demand,
-        ready_at=datetime(2026, 1, 1, tzinfo=UTC),
+        ready_at=NOW,
     )
+
+
+def pick(candidates: list[Candidate], free: Resources) -> Decision:
+    budget = WorkerBudget(limit=USABLE, overhead=Resources(), headroom_percent=0)
+    role = WorkerRole.dedicated(Lane.STANDARD, budget)
+    return WeightedPicker(role, SchedulingPolicy()).pick(candidates, WorkerLoad(now=NOW, free=free))
 
 
 def test_random_mixtures_fill_the_worker_without_overcommitting() -> None:
     random_source = random.Random(7)  # noqa: S311 - a reproducible workload, not a secret.
     for _ in range(200):
         ledger = ResourceLedger(USABLE)
-        picker = WeightedPicker(USABLE)
         waiting = [
             candidate(
                 sequence,
@@ -45,8 +58,8 @@ def test_random_mixtures_fill_the_worker_without_overcommitting() -> None:
             )
             for sequence in range(20)
         ]
-        while (job := picker.pick(waiting, ledger.free).start) is not None:
-            ledger.reserve(job.job_id, job.demand)
+        while (job := pick(waiting, ledger.free).start) is not None:
+            ledger.reserve(job.job_id, Lane.STANDARD, job.demand)
             waiting.remove(job)
         assert ledger.used.fits(USABLE)
         assert not any(job.demand.fits(ledger.free) for job in waiting)
@@ -54,8 +67,8 @@ def test_random_mixtures_fill_the_worker_without_overcommitting() -> None:
 
 def test_light_job_uses_the_room_a_large_job_cannot() -> None:
     ledger = ResourceLedger(USABLE)
-    ledger.reserve("running", EXPORT)
-    decision = WeightedPicker(USABLE).pick([candidate(1, EXPORT), candidate(2, LIGHT)], ledger.free)
+    ledger.reserve("running", Lane.STANDARD, EXPORT)
+    decision = pick([candidate(1, EXPORT), candidate(2, LIGHT)], ledger.free)
     assert decision.start is not None
     assert decision.start.sequence == 2
     assert decision.waits["job-1"].reason is WaitReason.BUSY
@@ -66,35 +79,35 @@ def test_light_job_uses_the_room_a_large_job_cannot() -> None:
 def test_one_exhausted_dimension_is_enough_to_wait(dimension: Dimension) -> None:
     free = USABLE - Resources(**{dimension.value: USABLE.amount(dimension)})
     demand = Resources(cpu_millicores=1, memory_mib=1, tasks=1, processes=1)
-    decision = WeightedPicker(USABLE).pick([candidate(1, demand)], free)
+    decision = pick([candidate(1, demand)], free)
     assert decision.start is None
     assert decision.waits["job-1"].short_of == (dimension,)
 
 
 def test_oversized_job_is_reported_instead_of_waiting_silently() -> None:
     oversized = Resources(cpu_millicores=100, memory_mib=2048, tasks=1)
-    decision = WeightedPicker(USABLE).pick([candidate(1, oversized)], USABLE)
+    decision = pick([candidate(1, oversized)], USABLE)
     assert decision.waits["job-1"].reason is WaitReason.UNSCHEDULABLE
     assert decision.waits["job-1"].short_of == (Dimension.MEMORY,)
 
 
 def test_releasing_twice_does_not_create_capacity() -> None:
     ledger = ResourceLedger(USABLE)
-    ledger.reserve("a", EXPORT)
-    ledger.reserve("b", LIGHT)
+    ledger.reserve("a", Lane.STANDARD, EXPORT)
+    ledger.reserve("b", Lane.STANDARD, LIGHT)
     assert ledger.release("a")
     assert not ledger.release("a")
     assert ledger.used == LIGHT
     with pytest.raises(CapacityExceededError, match="already holds"):
-        ledger.reserve("b", LIGHT)
+        ledger.reserve("b", Lane.STANDARD, LIGHT)
 
 
 def test_paused_job_keeps_memory_and_gets_its_cpu_back_before_new_work() -> None:
     ledger = ResourceLedger(USABLE)
-    ledger.reserve("export", EXPORT)
+    ledger.reserve("export", Lane.STANDARD, EXPORT)
     ledger.pause_cpu("export")
     assert ledger.free.memory_mib == USABLE.memory_mib - EXPORT.memory_mib
-    ledger.reserve("other", Resources(cpu_millicores=1000, memory_mib=10, tasks=1))
+    ledger.reserve("other", Lane.STANDARD, Resources(cpu_millicores=1000, memory_mib=10, tasks=1))
     assert not ledger.resume_cpu("export")
     assert ledger.free.cpu_millicores == 0
     ledger.release("other")
