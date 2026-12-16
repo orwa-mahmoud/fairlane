@@ -8,10 +8,9 @@ import pytest
 import pytest_asyncio
 
 from fairlane import Client, JobContext, JobRegistry, JobState, Settings
-from fairlane.domain.jobs.ports import JobStore
 from fairlane.errors import StoreError
-from fairlane.infrastructure.persistence.sqlserver import SqlServerPool, _begin
-from support.jobs import Message, reply
+from fairlane.infrastructure.persistence.sqlserver import SqlServerPool
+from support.jobs import Message, registry, reply
 from support.sqlserver import SqlServerDatabase
 from support.workers import eventually, finished, role, running
 
@@ -25,27 +24,52 @@ async def pool(database: SqlServerDatabase) -> AsyncIterator[SqlServerPool]:
     await owned.close()
 
 
-@pytest.mark.parametrize("versioned", [False, True])
-async def test_claims_pass_over_locked_jobs_with_and_without_row_versions(
-    client: Client, store: JobStore, database: SqlServerDatabase, versioned: bool
+@pytest.mark.parametrize("row_versions", [True, False])
+async def test_open_submission_does_not_stop_the_workers(
+    database: SqlServerDatabase, row_versions: bool
 ) -> None:
-    setting = "ON" if versioned else "OFF"
-    await database.rows(
-        f"ALTER DATABASE [{database.name}] SET READ_COMMITTED_SNAPSHOT {setting}"
-        " WITH ROLLBACK IMMEDIATE"
-    )
-    first = await client.enqueue(reply, Message("a"), tenant="acme")
-    second = await client.enqueue(reply, Message("b"), tenant="globex")
-    locker = await database.begin()
-    with locker.connection.cursor() as cursor:
-        cursor.execute(
-            "SELECT id FROM fairlane_jobs WITH (UPDLOCK, ROWLOCK) WHERE id = ?", first.job_id
+    """Other tenants and keys go on while an application keeps its transaction open."""
+    await database.keep_row_versions(row_versions)
+    settings = Settings(poll_seconds=0.1, database_wait_seconds=2)
+    async with Client.connect(database.url, settings=settings) as client:
+        await client.migrate()
+        transaction = await database.begin()
+        uncommitted = await client.enqueue(
+            reply,
+            Message("a"),
+            tenant="acme",
+            idempotency_key="m",
+            connection=transaction.connection,
         )
-    async with asyncio.timeout(2):
-        assert await store.claim(first.job_id, owner="w", lease_seconds=30) is None
-        assert await store.claim(second.job_id, owner="w", lease_seconds=30) is not None
-    await locker.rollback()
-    await locker.close()
+        async with running(client, registry):
+            other = await client.enqueue(reply, Message("b"), tenant="globex")
+            assert (
+                await finished(client, other.job_id, tenant="globex")
+            ).state is JobState.SUCCEEDED
+            await transaction.commit()
+            await transaction.close()
+            assert (await finished(client, uncommitted.job_id)).state is JobState.SUCCEEDED
+
+
+@pytest.mark.parametrize("row_versions", [True, False])
+async def test_claims_pass_over_locked_jobs(
+    database: SqlServerDatabase, row_versions: bool
+) -> None:
+    await database.keep_row_versions(row_versions)
+    async with Client.connect(database.url) as client:
+        await client.migrate()
+        first = await client.enqueue(reply, Message("a"), tenant="acme")
+        second = await client.enqueue(reply, Message("b"), tenant="globex")
+        locker = await database.begin()
+        with locker.connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT id FROM fairlane_jobs WITH (UPDLOCK, ROWLOCK) WHERE id = ?", first.job_id
+            )
+        async with asyncio.timeout(5):
+            assert await client.store.claim(first.job_id, owner="w", lease_seconds=30) is None
+            assert await client.store.claim(second.job_id, owner="w", lease_seconds=30)
+        await locker.rollback()
+        await locker.close()
 
 
 async def test_lost_connection_is_replaced_without_an_open_transaction(
@@ -53,26 +77,21 @@ async def test_lost_connection_is_replaced_without_an_open_transaction(
 ) -> None:
     async with Client.connect(database.url, pool=pool) as client:
         await client.migrate()
-        async with pool.lend() as lent:
-            session = await lent.call(lambda c: c.cursor().execute("SELECT @@SPID").fetchval())
-        await database.rows(f"KILL {int(session)}")
+        await database.end_connections()
         with pytest.raises(StoreError):
             await client.enqueue(reply, Message("a"), tenant="acme")
         submitted = await client.enqueue(reply, Message("b"), tenant="acme")
         assert await client.get(submitted.job_id, tenant="acme") is not None
 
 
-async def test_transactions_do_not_nest(pool: SqlServerPool) -> None:
-    """One commit must be enough, or a borrowed connection would keep its locks."""
-
-    def depth(connection: Any) -> int:
-        with connection.cursor() as cursor:
-            return int(cursor.execute("SELECT @@TRANCOUNT").fetchval())
-
-    async with pool.transaction(_begin) as lent:
-        assert await lent.call(depth) == 1
-    async with pool.lend() as lent:
-        assert await lent.call(depth) == 0
+async def test_one_commit_ends_a_pooled_transaction(
+    database: SqlServerDatabase, pool: SqlServerPool
+) -> None:
+    """Otherwise the next borrower would keep the locks and lose the work."""
+    await database.rows("CREATE TABLE orders (number INT)")
+    async with pool.transaction() as lent:
+        await lent.call(lambda c: c.cursor().execute("INSERT INTO orders VALUES (1)"))
+    assert await database.rows("SELECT number FROM orders WITH (READCOMMITTEDLOCK)") == [(1,)]
 
 
 async def test_blocked_handlers_hold_no_connection(

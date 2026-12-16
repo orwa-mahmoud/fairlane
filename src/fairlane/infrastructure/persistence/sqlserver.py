@@ -5,6 +5,7 @@ row versioning. No database setting is changed. SQL Server has no notifications 
 workers in other processes find work by polling.
 """
 
+import re
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
@@ -46,7 +47,10 @@ _UNDONE: Final = (1205, 3960)
 _LOCK_TIMEOUT: Final = 1222
 _TIMEOUT_STATES: Final = ("HYT00", "HYT01")
 _EXACT: Final = "COLLATE Latin1_General_100_BIN2"
-_MIGRATION_LOCK: Final = "fairlane:schema"
+_TABLE: Final = re.compile(r"\bFROM fairlane_\w+(?: [a-z]\b)?")
+"""A table that a query reads, with its alias."""
+_LOCK_DEADLOCK: Final = -3
+"""Returned by sp_getapplock, which leaves the transaction as it was."""
 
 
 class SqlServerPool(BlockingPool[Any]):
@@ -139,7 +143,7 @@ class SqlServerStore(SqlStore):
             raise ConfigurationError(
                 f"Operation {operation.name!r} must be a plain function on SQL Server."
             )
-        async with self._pool.transaction(_begin) as lent:
+        async with self._pool.transaction() as lent:
             return await lent.call(
                 lambda connection: cast("ResultT", function(connection, *arguments, **keywords))
             )
@@ -161,9 +165,17 @@ class SqlServerStore(SqlStore):
 
     @override
     @asynccontextmanager
+    async def _read_queue(self) -> AsyncIterator[Session]:
+        # Without row versions a read waits for every row that an open transaction has changed.
+        with _store_errors():
+            async with self._pool.transaction() as lent:
+                yield _QueueSession(lent)
+
+    @override
+    @asynccontextmanager
     async def _write(self, *, urgent: bool = False) -> AsyncIterator[Session]:
         with _store_errors():
-            async with self._pool.transaction(_begin, urgent=urgent) as lent:
+            async with self._pool.transaction(urgent=urgent) as lent:
                 yield _PooledSession(lent)
 
     @override
@@ -185,7 +197,7 @@ class SqlServerStore(SqlStore):
     @asynccontextmanager
     async def _migrating(self) -> AsyncIterator[Session]:
         async with self._write() as session:
-            await self._lock(session, _MIGRATION_LOCK)
+            await self._lock(session, "schema")
             await session.run(
                 "IF OBJECT_ID('fairlane_schema') IS NULL"
                 " CREATE TABLE fairlane_schema (version INT NOT NULL PRIMARY KEY)"
@@ -220,9 +232,10 @@ class SqlServerStore(SqlStore):
             lane,
         )
         if not known:
+            await self._lock(session, "tenant", tenant, lane)
             await session.run(
                 "INSERT INTO fairlane_tenants (tenant, lane) SELECT ?, ? WHERE NOT EXISTS"
-                " (SELECT 1 FROM fairlane_tenants WITH (UPDLOCK, HOLDLOCK)"
+                " (SELECT 1 FROM fairlane_tenants WITH (READCOMMITTEDLOCK)"
                 " WHERE tenant = ? AND lane = ?)",
                 tenant,
                 lane,
@@ -232,16 +245,18 @@ class SqlServerStore(SqlStore):
 
     @override
     async def _keep_first_key(self, session: Session, *values: object) -> bool:
-        # The range lock makes a concurrent submission of the same key wait here. Nothing
-        # fails, because an error would end a caller's transaction when XACT_ABORT is on.
+        # The lock makes a concurrent submission of the same key wait here, and no other one.
+        # Nothing fails, because an error would end a caller's transaction when XACT_ABORT is on.
+        scope = values[:3]
+        await self._lock(session, "key", *scope)
         inserted = await session.run(
             "INSERT INTO fairlane_idempotency_keys"
             " (tenant, kind, idempotency_key, fingerprint, job_id, created_at)"
             " SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS"
-            " (SELECT 1 FROM fairlane_idempotency_keys WITH (UPDLOCK, HOLDLOCK)"
+            " (SELECT 1 FROM fairlane_idempotency_keys WITH (READCOMMITTEDLOCK)"
             " WHERE tenant = ? AND kind = ? AND idempotency_key = ?)",
             *values,
-            *values[:3],
+            *scope,
         )
         return inserted == 1
 
@@ -257,20 +272,23 @@ class SqlServerStore(SqlStore):
 
     @override
     async def _lock_ordering_key(self, session: Session, tenant: str, key: str) -> None:
-        digest = sha256(f"{len(tenant)}:{tenant}:{key}".encode()).hexdigest()
-        await self._lock(session, f"fairlane:order:{digest}")
+        await self._lock(session, "order", tenant, key)
 
-    async def _lock(self, session: Session, name: str) -> None:
+    async def _lock(self, session: Session, *name: object) -> None:
         """Take an application lock that the server releases when the transaction ends."""
+        digest = sha256(repr(name).encode()).hexdigest()
         rows = await session.rows(
             "SET NOCOUNT ON; DECLARE @granted INT;"
             " EXEC @granted = sp_getapplock @Resource = ?, @LockMode = 'Exclusive',"
             " @LockOwner = 'Transaction', @LockTimeout = ?;"
-            " SELECT @granted AS granted; SET NOCOUNT OFF;",
-            name,
+            " SELECT @granted AS granted;",
+            f"fairlane:{digest}",
             self._pool.wait_milliseconds,
         )
-        if rows[0]["granted"] < 0:
+        granted = rows[0]["granted"]
+        if granted == _LOCK_DEADLOCK:
+            raise StoreConflictError("SQL Server refused a lock to end a deadlock.")
+        if granted < 0:
             raise StoreBusyError("Another SQL Server transaction kept a lock for too long.")
 
 
@@ -287,6 +305,16 @@ class _PooledSession:
         return await self._lent.call(lambda connection: _rows(connection, sql, values))
 
 
+class _QueueSession(_PooledSession):
+    """Reads that pass over locked rows instead of waiting for them."""
+
+    @override
+    async def rows(self, sql: str, *values: object) -> list[Row]:
+        return await super().rows(
+            _TABLE.sub(r"\g<0> WITH (READPAST, READCOMMITTEDLOCK)", sql), *values
+        )
+
+
 class _CallerSession:
     """A caller's connection, used on the caller's thread."""
 
@@ -300,17 +328,6 @@ class _CallerSession:
     async def rows(self, sql: str, *values: object) -> list[Row]:
         with _store_errors():
             return _rows(self._connection, sql, values)
-
-
-def _begin(connection: Any) -> None:
-    """Open the transaction by reading a table.
-
-    With autocommit off the server opens one by itself at the first read. BEGIN TRANSACTION would
-    nest a second one inside it, and a single commit would then leave the work uncommitted.
-    """
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT TOP (1) schema_id FROM sys.schemas")
-        cursor.fetchall()
 
 
 def _statement(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:

@@ -42,6 +42,13 @@ class SqlBase(ABC):
     def _read(self) -> AbstractAsyncContextManager[Session]:
         """Lend a connection for reading."""
 
+    def _read_queue(self) -> AbstractAsyncContextManager[Session]:
+        """Lend a connection for choosing work, which never waits for another transaction.
+
+        A job that is locked at that moment may be left out. The next round finds it.
+        """
+        return self._read()
+
     @abstractmethod
     def _write(self, *, urgent: bool = False) -> AbstractAsyncContextManager[Session]:
         """Lend a connection inside a transaction that commits on success.

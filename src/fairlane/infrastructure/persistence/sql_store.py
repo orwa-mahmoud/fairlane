@@ -139,7 +139,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         return _job(rows[0]) if rows else None
 
     async def ready(self, work: WorkFilter) -> ReadyWork:
-        async with self._read() as session:
+        async with self._read_queue() as session:
             now = await self._now(session)
             due = await session.rows(
                 "SELECT sequence FROM fairlane_jobs WHERE state IN ('scheduled', 'retrying')"
@@ -149,7 +149,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
             )
         if due:
             await self._make_ready(sorted(row["sequence"] for row in due), now)
-        async with self._read() as session:
+        async with self._read_queue() as session:
             tenants = await self._waiting_tenants(session, work)
             candidates = await self._candidates(session, work, tenants)
             running = await session.rows(

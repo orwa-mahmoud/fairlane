@@ -18,6 +18,22 @@ class SqlServerDatabase(Database):
     @override
     async def create(self) -> None:
         _query(self._server_url, f"CREATE DATABASE [{self.name}]")
+        await self.keep_row_versions(True)
+
+    async def keep_row_versions(self, wanted: bool) -> None:
+        """Choose whether readers see the last committed row instead of waiting for a writer."""
+        setting = "ON" if wanted else "OFF"
+        _query(
+            self._server_url,
+            f"ALTER DATABASE [{self.name}] SET READ_COMMITTED_SNAPSHOT {setting}"
+            " WITH ROLLBACK IMMEDIATE",
+        )
+
+    async def end_connections(self) -> None:
+        _query(
+            self._server_url,
+            f"ALTER DATABASE [{self.name}] SET RESTRICTED_USER WITH ROLLBACK IMMEDIATE",
+        )
 
     @override
     async def drop(self) -> None:

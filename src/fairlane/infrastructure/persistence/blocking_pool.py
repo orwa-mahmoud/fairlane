@@ -73,12 +73,16 @@ class BlockingPool[ConnectionT: BlockingConnection]:
 
     @asynccontextmanager
     async def transaction(
-        self, begin: Callable[[ConnectionT], object], *, urgent: bool = False
+        self, begin: Callable[[ConnectionT], object] | None = None, *, urgent: bool = False
     ) -> AsyncIterator[Lent[ConnectionT]]:
-        """Lend a connection inside a transaction that commits on success."""
+        """Lend a connection inside a transaction that commits on success.
+
+        Leave ``begin`` out for a driver that opens one with the first statement.
+        """
         async with self.lend(urgent=urgent) as lent:
             try:
-                await lent.call(begin)
+                if begin is not None:
+                    await lent.call(begin)
                 yield lent
                 await lent.call(lambda connection: connection.commit())
             except BaseException:
