@@ -49,9 +49,12 @@ more files beside it. Do not put it on a network drive.
 
 ## MySQL
 
-The default login of MySQL 8 needs an encrypted connection. Add `?encrypt=yes` to the URL. If the
-server signed its own certificate, as a fresh container does, add `&trust_server_certificate=yes`
-and use it only on a network you trust. `allow_public_key_retrieval=yes` logs in without encryption.
+The default login of MySQL 8 needs an encrypted connection. Add `?encrypt=yes` to the URL. Fairlane
+then checks the server's certificate and host name. If a private authority signed the certificate,
+name its file as well: `?encrypt=yes&ca_file=/etc/ssl/mysql-ca.pem`.
+
+A fresh container signs its own certificate, which fails that check. For a development server on the
+same computer use `?allow_public_key_retrieval=yes`, which logs in without encryption.
 
 ## SQL Server
 

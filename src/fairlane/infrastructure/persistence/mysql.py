@@ -44,7 +44,8 @@ KEY_RETRIEVAL_REFUSED: Final = 2061
 """Raised by the driver itself, before it sends a password over an open connection."""
 
 DEFAULT_PORT: Final = 3306
-URL_OPTIONS: Final = ("encrypt", "trust_server_certificate", "allow_public_key_retrieval")
+URL_SWITCHES: Final = ("encrypt", "allow_public_key_retrieval")
+AUTHORITY_FILE: Final = "ca_file"
 ORDERING_LOCKS: Final = 512
 """Rows that stand for ordering keys. Keys that share one only wait for each other's commit."""
 _EXACT: Final = "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin"
@@ -119,14 +120,18 @@ def connection_options(url: str) -> dict[str, Any]:
     if not parts.hostname or not database:
         raise ConfigurationError("A MySQL URL looks like mysql://user:password@host:3306/database.")
     options = dict(parse_qsl(parts.query, keep_blank_values=True))
-    if unknown := options.keys() - URL_OPTIONS or set(options.values()) - {"yes", "no"}:
+    authority = options.pop(AUTHORITY_FILE, None)
+    if unknown := options.keys() - URL_SWITCHES or set(options.values()) - {"yes", "no"}:
         raise ConfigurationError(
-            f"A MySQL URL accepts {', '.join(URL_OPTIONS)}, each with yes or no. "
-            f"It has {', '.join(sorted(unknown))}."
+            f"A MySQL URL accepts {' and '.join(URL_SWITCHES)} with yes or no, and "
+            f"{AUTHORITY_FILE} with a path. It has {', '.join(sorted(unknown))}."
         )
+    encrypted = options.get("encrypt") == "yes"
+    if authority is not None and not encrypted:
+        raise ConfigurationError(f"{AUTHORITY_FILE} in a MySQL URL also needs encrypt=yes.")
     encryption: dict[str, Any] = {}
-    if options.get("encrypt") == "yes":
-        encryption["ssl"] = _tls(trust=options.get("trust_server_certificate") == "yes")
+    if encrypted:
+        encryption["ssl"] = _tls(authority)
     if options.get("allow_public_key_retrieval") == "yes":
         encryption["allow_public_key_retrieval"] = True
     return encryption | {
@@ -138,13 +143,14 @@ def connection_options(url: str) -> dict[str, Any]:
     }
 
 
-def _tls(*, trust: bool) -> ssl.SSLContext:
-    """Encrypt, and check who the server is unless its certificate is to be trusted as it is."""
-    context = ssl.create_default_context()
-    if trust:
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
-    return context
+def _tls(authority: str | None) -> ssl.SSLContext:
+    """Encrypt and check who the server is, by the system's authorities or the one in a file."""
+    try:
+        return ssl.create_default_context(cafile=authority)
+    except OSError as exc:
+        raise ConfigurationError(
+            f"The {AUTHORITY_FILE} of the MySQL URL, {authority!r}, is not a readable certificate."
+        ) from exc
 
 
 class MysqlStore(SqlStore):
@@ -252,10 +258,11 @@ class MysqlStore(SqlStore):
                 if not locked[0]["locked"]:
                     raise StoreBusyError("Another process is changing the schema.")
                 try:
-                    await session.run(
-                        "CREATE TABLE IF NOT EXISTS fairlane_schema"
-                        " (version INT NOT NULL PRIMARY KEY) ENGINE=InnoDB"
-                    )
+                    if not await self._has_schema(session):
+                        await session.run(
+                            "CREATE TABLE fairlane_schema"
+                            " (version INT NOT NULL PRIMARY KEY) ENGINE=InnoDB"
+                        )
                     yield session
                     await connection.commit()
                 finally:
@@ -342,8 +349,8 @@ _MEANINGS: Final[dict[object, tuple[type[StoreError], str]]] = {
     DEADLOCK: (StoreConflictError, "MySQL undid a transaction to end a deadlock."),
     KEY_RETRIEVAL_REFUSED: (
         StoreError,
-        "MySQL wants an encrypted connection for this login. Add ?encrypt=yes to the URL, with "
-        "&trust_server_certificate=yes if the server signed its own certificate.",
+        "MySQL wants an encrypted connection for this login. Add ?encrypt=yes to the URL, or "
+        "?allow_public_key_retrieval=yes for a development server on the same computer.",
     ),
 }
 
@@ -404,6 +411,11 @@ def _store_errors() -> Iterator[None]:
 
 
 def _translated(error: Exception) -> StoreError:
+    if isinstance(error.__cause__ or error.__context__, ssl.SSLCertVerificationError):
+        return StoreError(
+            "The certificate of the MySQL server could not be verified. If a private authority "
+            f"signed it, add &{AUTHORITY_FILE}=/path/to/ca.pem to the URL."
+        )
     code = error.args[0] if error.args else None
     if code in _MEANINGS:
         kind, message = _MEANINGS[code]

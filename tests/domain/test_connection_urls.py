@@ -28,12 +28,9 @@ def test_mysql_password_is_decoded() -> None:
     assert (options["password"], options["port"]) == ("p@ss/word", 3307)
 
 
-def test_mysql_checks_the_server_unless_told_to_trust_it() -> None:
-    url = "mysql://app:word@db.example/jobs?encrypt=yes"
-    assert mysql.connection_options(url)["ssl"].verify_mode is ssl.CERT_REQUIRED
-    trusting = mysql.connection_options(url + "&trust_server_certificate=yes")
-    assert trusting["ssl"].verify_mode is ssl.CERT_NONE
-    assert "ssl" not in mysql.connection_options("mysql://app:word@db.example/jobs")
+def test_encrypted_mysql_connection_checks_who_the_server_is() -> None:
+    context = mysql.connection_options("mysql://app:word@db.example/jobs?encrypt=yes")["ssl"]
+    assert (context.verify_mode, context.check_hostname) == (ssl.CERT_REQUIRED, True)
 
 
 @pytest.mark.parametrize(
@@ -42,6 +39,8 @@ def test_mysql_checks_the_server_unless_told_to_trust_it() -> None:
         "mysql://app:secret@db.example",
         "mysql://app:secret@db.example/jobs?ssl=on",
         "mysql://app:secret@db.example/jobs?encrypt=maybe",
+        "mysql://app:secret@db.example/jobs?encrypt=yes&ca_file=/missing/ca.pem",
+        "mysql://app:secret@db.example/jobs?ca_file=/etc/ssl/ca.pem",
         "sqlserver://app:secret@db.example/jobs?timeout=5",
         "oracle://app:secret@db.example/jobs",
         "jobs.sqlite3",

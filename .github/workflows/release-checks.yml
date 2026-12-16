@@ -49,7 +49,7 @@ jobs:
           docker run --detach --name server --publish 3306:3306 \
             --env MYSQL_ROOT_PASSWORD="$PASSWORD" \
             --health-cmd 'mysqladmin ping --protocol tcp' mysql:8.4
-          echo "FAIRLANE_TEST_MYSQL_URL=mysql://root:$PASSWORD@127.0.0.1:3306/mysql" >> "$GITHUB_ENV"
+          echo "FAIRLANE_TEST_MYSQL_URL=mysql://root:$PASSWORD@127.0.0.1:3306/mysql?allow_public_key_retrieval=yes" >> "$GITHUB_ENV"
 
       - name: Start Redis
         if: inputs.group == 'redis'
