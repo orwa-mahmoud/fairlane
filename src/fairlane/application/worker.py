@@ -1,0 +1,190 @@
+"""The worker: takes jobs on, runs them and reports how they ended."""
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+
+from fairlane import _jitter
+from fairlane.application.claim import Intake
+from fairlane.application.execute import run_attempt
+from fairlane.application.recover import RECLAIMED_PER_ROUND, LeaseKeeper
+from fairlane.application.wakeup import WakeSignal
+from fairlane.domain.jobs.context import JobContext
+from fairlane.domain.jobs.entities import Job, JobState, Profile
+from fairlane.domain.jobs.operations import Operation
+from fairlane.domain.jobs.ports import JobStore, Settlement, WorkFilter
+from fairlane.domain.jobs.registration import JobRegistry
+from fairlane.domain.scheduling.budget import ResourceLedger
+from fairlane.domain.scheduling.ports import SchedulingPolicy
+from fairlane.domain.scheduling.roles import WorkerRole
+from fairlane.domain.scheduling.weighted_picker import WeightedPicker
+from fairlane.errors import LeaseLostError, StoreError
+
+logger = logging.getLogger("fairlane.worker")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WorkerTiming:
+    """How often a worker looks around and how long it waits."""
+
+    lease_seconds: float
+    poll_seconds: float
+    drain_seconds: float
+
+
+class WorkerRunner:
+    """Runs jobs for one role until it is stopped."""
+
+    def __init__(
+        self,
+        *,
+        store: JobStore,
+        registry: JobRegistry,
+        role: WorkerRole,
+        policy: SchedulingPolicy,
+        timing: WorkerTiming,
+        signal: WakeSignal,
+        name: str,
+        max_result_bytes: int,
+    ) -> None:
+        self.name = name
+        self._store = store
+        self._registry = registry
+        self._timing = timing
+        self._signal = signal
+        self._max_result_bytes = max_result_bytes
+        self._ledger = ResourceLedger(role.budget.usable)
+        self._capacity_freed = asyncio.Condition()
+        self._stopping = False
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._lost: set[str] = set()
+        self._leases = LeaseKeeper(store, lease_seconds=timing.lease_seconds, on_lost=self._abandon)
+        self._intake = Intake(
+            store=store,
+            scheduler=WeightedPicker(role, policy),
+            ledger=self._ledger,
+            policy=policy,
+            work=WorkFilter(
+                lanes={lane: role.obtainable(lane) for lane in role.guarantees},
+                kinds=registry.kinds_for((Profile.IO,)),
+            ),
+            owner=name,
+            lease_seconds=timing.lease_seconds,
+        )
+
+    @property
+    def running(self) -> Sequence[str]:
+        """Ids of the jobs this worker is running."""
+        return tuple(self._tasks)
+
+    def stop(self) -> None:
+        """Take on no more jobs and let ``run`` finish what is running."""
+        self._stopping = True
+        self._signal.wake()
+
+    async def run(self) -> None:
+        """Work until stopped, then drain."""
+        renewals = asyncio.create_task(self._leases.run())
+        try:
+            while not self._stopping:
+                await self._signal.wait(await self._round())
+            await self._drain()
+        finally:
+            for task in (*self._tasks.values(), renewals):
+                task.cancel()
+            await asyncio.gather(*self._tasks.values(), renewals, return_exceptions=True)
+
+    async def _round(self) -> float:
+        """Look at the queue once and return how long to wait before looking again."""
+        wait = self._timing.poll_seconds * _jitter.between(0.8, 1.2)
+        try:
+            await self._store.reclaim(limit=RECLAIMED_PER_ROUND)
+            due_in = await self._intake.fill(self._start)
+        except StoreError:
+            logger.exception("Worker %s could not read the queue. Trying again.", self.name)
+            return wait
+        return wait if due_in is None else min(wait, due_in)
+
+    def _start(self, job: Job, claimed_at: float) -> None:
+        self._leases.hold(job, claimed_at=claimed_at)
+        self._tasks[job.id] = asyncio.create_task(self._run(job), name=f"fairlane-job-{job.id}")
+
+    async def _run(self, job: Job) -> None:
+        submission = job.submission
+        definition = self._registry.resolve(submission.kind, submission.payload_version)
+        try:
+            settlement = await run_attempt(
+                job,
+                definition,
+                JobContext(job, self),
+                max_result_bytes=self._max_result_bytes,
+            )
+            await self._settle(job, settlement)
+        except asyncio.CancelledError:
+            if job.id not in self._lost:
+                await self._settle(job, Settlement(state=JobState.WAITING))
+        finally:
+            self._lost.discard(job.id)
+            self._leases.drop(job.id)
+            self._ledger.release(job.id)
+            del self._tasks[job.id]
+            await self._announce_capacity()
+
+    async def _settle(self, job: Job, settlement: Settlement) -> None:
+        """Record the outcome, repeating through short outages while the lease lasts."""
+        while True:
+            try:
+                await self._store.settle(job, settlement)
+            except LeaseLostError:
+                logger.warning("Job %s changed hands before its outcome was recorded.", job.id)
+            except StoreError:
+                if self._leases.seconds_left(job.id) <= 0:
+                    logger.exception("The outcome of job %s could not be recorded.", job.id)
+                    return
+                await asyncio.sleep(min(self._timing.poll_seconds, 0.5))
+                continue
+            return
+
+    def _abandon(self, job_id: str) -> None:
+        """Stop a job whose lease is gone. Another worker may be running it by now."""
+        logger.warning("Worker %s lost the lease of job %s and stops it.", self.name, job_id)
+        self._lost.add(job_id)
+        self._tasks[job_id].cancel()
+
+    async def _drain(self) -> None:
+        if self._tasks:
+            await asyncio.wait(self._tasks.values(), timeout=self._timing.drain_seconds)
+
+    # What handlers may ask for, through their context.
+
+    async def operate[ResultT](
+        self,
+        operation: Operation[..., ResultT],
+        arguments: Sequence[object],
+        keywords: Mapping[str, object],
+    ) -> ResultT:
+        return await self._store.operate(operation, arguments, keywords)
+
+    @asynccontextmanager
+    async def without_cpu(self, job_id: str) -> AsyncIterator[None]:
+        self._ledger.pause_cpu(job_id)
+        await self._announce_capacity()
+        try:
+            yield
+        except asyncio.CancelledError:
+            raise  # The job is ending, so it needs no CPU back.
+        except BaseException:
+            await self._regain_cpu(job_id)
+            raise
+        await self._regain_cpu(job_id)
+
+    async def _regain_cpu(self, job_id: str) -> None:
+        async with self._capacity_freed:
+            await self._capacity_freed.wait_for(lambda: self._ledger.resume_cpu(job_id))
+
+    async def _announce_capacity(self) -> None:
+        async with self._capacity_freed:
+            self._capacity_freed.notify_all()
+        self._signal.wake()

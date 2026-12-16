@@ -1,0 +1,231 @@
+"""Workers run jobs without keeping database connections."""
+
+import asyncio
+import logging
+import sqlite3
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import cast
+
+import pytest
+import pytest_asyncio
+
+from fairlane import Client, JobContext, JobRegistry, JobState, Resources, Settings, Worker
+from fairlane.domain.jobs.entities import Lane
+from fairlane.domain.scheduling.budget import WorkerBudget
+from fairlane.domain.scheduling.roles import WorkerRole
+from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
+from support.databases import SqliteDatabase
+from support.jobs import Message
+from support.workers import eventually, finished, role, running
+
+BLOCKED = 20
+
+
+@dataclass
+class Order:
+    number: int
+
+
+@pytest_asyncio.fixture
+async def pool(database: SqliteDatabase) -> AsyncIterator[SqlitePool]:
+    """A pool the application owns and lends to Fairlane."""
+    owned = SqlitePool(database.path, size=2, busy_timeout_seconds=5)
+    yield owned
+    await owned.close()
+
+
+@pytest_asyncio.fixture
+async def shared(database: SqliteDatabase, pool: SqlitePool) -> AsyncIterator[Client]:
+    # Nothing here depends on polling, so a lost wake-up shows as a timeout.
+    async with Client.connect(
+        database.url, pool=pool, settings=Settings(poll_seconds=60)
+    ) as client:
+        await client.migrate()
+        yield client
+
+
+async def test_blocked_handlers_hold_no_connection(shared: Client, pool: SqlitePool) -> None:
+    jobs = JobRegistry()
+    arrived = 0
+    release = asyncio.Event()
+
+    @jobs.writes("record")
+    def record(connection: sqlite3.Connection, number: int) -> None:
+        connection.execute("CREATE TABLE IF NOT EXISTS orders (number INTEGER)")
+        connection.execute("INSERT INTO orders VALUES (?)", (number,))
+
+    @jobs.reads("count")
+    def count(connection: sqlite3.Connection) -> int:
+        total: int = connection.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+        return total
+
+    @jobs.job("call-out", Order)
+    async def call_out(context: JobContext, order: Order) -> int:
+        nonlocal arrived
+        await context.write(record, number=order.number)
+        arrived += 1
+        await release.wait()
+        return await context.read(count)
+
+    async with running(shared, jobs, role=role(tasks=BLOCKED)):
+        submitted = [
+            await shared.enqueue(call_out, Order(number), tenant="acme")
+            for number in range(BLOCKED)
+        ]
+        await eventually(lambda: arrived == BLOCKED)
+        await eventually(lambda: pool.in_use == 0)
+        # Two connections serve twenty waiting jobs, and others can still read and write.
+        extra = await shared.enqueue(call_out, Order(99), tenant="globex")
+        waiting = await shared.get(extra.job_id, tenant="globex")
+        assert waiting is not None
+        assert waiting.state is JobState.WAITING
+        release.set()
+        for job in submitted:
+            assert (await finished(shared, job.job_id)).state is JobState.SUCCEEDED
+        await finished(shared, extra.job_id, tenant="globex")
+
+
+async def test_failed_operation_rolls_back_and_is_named(
+    shared: Client, pool: SqlitePool, caplog: pytest.LogCaptureFixture
+) -> None:
+    jobs = JobRegistry()
+
+    @jobs.writes("charge-card")
+    def charge(connection: sqlite3.Connection) -> None:
+        connection.execute("CREATE TABLE charges (amount INTEGER)")
+        raise ValueError("card 4111")
+
+    @jobs.reads("lazy")
+    def lazy(connection: sqlite3.Connection) -> sqlite3.Cursor:
+        return connection.execute("SELECT 1")
+
+    @jobs.reads("sneaky")
+    def sneaky(connection: sqlite3.Connection) -> None:
+        connection.execute("CREATE TABLE sneaky (amount INTEGER)")
+
+    @jobs.job("pay", Order, max_attempts=1)
+    async def pay(context: JobContext, order: Order) -> None:
+        await context.write(charge)
+
+    @jobs.job("leak", Order, max_attempts=1)
+    async def leak(context: JobContext, order: Order) -> None:
+        await context.read(lazy)
+
+    @jobs.job("write-in-read", Order, max_attempts=1)
+    async def write_in_read(context: JobContext, order: Order) -> None:
+        await context.read(sneaky)
+
+    async with running(shared, jobs):
+        for job, error in (
+            (pay, "OperationError"),
+            (leak, "OperationResultError"),
+            (write_in_read, "OperationError"),
+        ):
+            submitted = await shared.enqueue(job, Order(1), tenant="acme")
+            ended = await finished(shared, submitted.job_id)
+            assert ended.state is JobState.FAILED
+            assert ended.outcome.error is not None
+            assert ended.outcome.error.startswith(error)
+            assert "4111" not in ended.outcome.error
+    assert "charge-card" in caplog.text
+    async with pool.lend() as connection:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
+    assert tables.isdisjoint({"charges", "sneaky"})
+
+
+async def test_application_pool_outlives_the_client(
+    database: SqliteDatabase, pool: SqlitePool
+) -> None:
+    async with Client.connect(database.url, pool=pool) as client:
+        await client.migrate()
+    async with pool.lend() as connection:
+        assert connection.execute("SELECT 1").fetchone() == (1,)
+
+
+async def test_delayed_job_wakes_the_worker_when_due(shared: Client) -> None:
+    jobs = JobRegistry()
+    started_at = None
+
+    @jobs.job("remind", Order)
+    async def remind(context: JobContext, order: Order) -> None:
+        nonlocal started_at
+        started_at = datetime.now(UTC)
+
+    async with running(shared, jobs):
+        due = datetime.now(UTC) + timedelta(seconds=0.2)
+        submitted = await shared.enqueue(remind, Order(1), tenant="acme", due_at=due)
+        await finished(shared, submitted.job_id)
+    assert started_at is not None
+    assert started_at >= due
+
+
+async def test_waiting_block_lends_its_cpu_and_takes_it_back(shared: Client) -> None:
+    jobs = JobRegistry()
+    order: list[str] = []
+    second_ran = asyncio.Event()
+    whole_cpu = Resources(cpu_millicores=1000, memory_mib=10, tasks=1)
+
+    @jobs.job("first", Message, demand=whole_cpu)
+    async def first(context: JobContext, payload: Message) -> None:
+        async with context.waiting():
+            await second_ran.wait()
+        order.append("first resumed")
+
+    @jobs.job("second", Message, demand=whole_cpu)
+    async def second(context: JobContext, payload: Message) -> None:
+        second_ran.set()
+        await asyncio.sleep(0)
+        order.append("second done")
+
+    budget = WorkerBudget(
+        limit=Resources(cpu_millicores=1000, memory_mib=100, tasks=5),
+        overhead=Resources(),
+        headroom_percent=0,
+    )
+    async with running(shared, jobs, role=WorkerRole.dedicated(Lane.STANDARD, budget)):
+        one = await shared.enqueue(first, Message("a"), tenant="acme")
+        two = await shared.enqueue(second, Message("b"), tenant="acme")
+        await finished(shared, one.job_id)
+        await finished(shared, two.job_id)
+    assert order == ["second done", "first resumed"]
+
+
+async def test_cancelled_worker_returns_jobs_and_connections(
+    shared: Client, pool: SqlitePool
+) -> None:
+    jobs = JobRegistry()
+    started = asyncio.Event()
+
+    @jobs.job("hang", Message)
+    async def hang(context: JobContext, payload: Message) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    submitted = await shared.enqueue(hang, Message("a"), tenant="acme")
+    task = asyncio.create_task(Worker(shared, jobs, role=role()).run())
+    await started.wait()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    job = await shared.get(submitted.job_id, tenant="acme")
+    assert job is not None
+    assert (job.state, job.lease) == (JobState.WAITING, None)
+    assert pool.in_use == 0
+
+
+async def test_payload_stays_out_of_failure_logs(
+    shared: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    jobs = JobRegistry()
+
+    @jobs.job("strict", Message, max_attempts=1)
+    async def strict(context: JobContext, payload: Message) -> int:
+        return cast("int", "not a number")
+
+    with caplog.at_level(logging.DEBUG, "fairlane"):
+        async with running(shared, jobs):
+            submitted = await shared.enqueue(strict, Message("private-text"), tenant="acme")
+            assert (await finished(shared, submitted.job_id)).state is JobState.FAILED
+    assert submitted.job_id in caplog.text
+    assert "private-text" not in caplog.text

@@ -87,6 +87,14 @@ class InvalidTransitionError(FairlaneError):
         self.target = target
 
 
+class JobNotFoundError(FairlaneError):
+    """The tenant has no job with this id."""
+
+    def __init__(self, job_id: str) -> None:
+        super().__init__(f"No job {job_id} exists for this tenant.")
+        self.job_id = job_id
+
+
 class IdempotencyConflictError(FairlaneError):
     """An idempotency key was reused for different work."""
 
@@ -97,6 +105,33 @@ class IdempotencyConflictError(FairlaneError):
         )
         self.key = key
         self.job_id = job_id
+
+
+class OperationError(FairlaneError):
+    """A registered database operation failed and its transaction was rolled back."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"Database operation {name!r} failed. Its changes were rolled back.")
+        self.name = name
+
+
+class OperationResultError(FairlaneError):
+    """A database operation returned something tied to its connection."""
+
+    def __init__(self, name: str, type_name: str) -> None:
+        super().__init__(
+            f"Database operation {name!r} returned a {type_name}. Return plain values, "
+            "dataclasses, lists, tuples, sets or dictionaries, because the connection is gone "
+            "once the operation ends."
+        )
+        self.name = name
+
+
+class JobFailedError(FairlaneError):
+    """Raise this in a handler to fail an attempt with a message that is safe to store.
+
+    Any other exception is stored by its type name only, because its text may hold private data.
+    """
 
 
 class StoreError(FairlaneError):

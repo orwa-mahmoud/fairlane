@@ -1,34 +1,53 @@
 """Submits jobs and reads them back."""
 
+import asyncio
 from datetime import datetime
 from types import TracebackType
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
 from fairlane.bootstrap.stores import open_store
 from fairlane.configuration.settings import Settings
 from fairlane.domain.jobs.entities import Job, JobSubmission
+from fairlane.domain.jobs.policies import SETTLED
 from fairlane.domain.jobs.ports import Clock, JobStore, Submitted
 from fairlane.domain.jobs.registration import JobDefinition
+from fairlane.errors import JobNotFoundError
+
+if TYPE_CHECKING:
+    from fairlane.application.wakeup import WakeSignal
+
+
+FIRST_PAUSE_SECONDS = 0.01
 
 
 class Client:
     """A producer's connection to the queue. Use it as an async context manager."""
 
     def __init__(self, store: JobStore, settings: Settings) -> None:
-        self._store = store
-        self._settings = settings
+        self.store = store
+        self.settings = settings
+        self.signals: set[WakeSignal] = set()
 
     @classmethod
     def connect(
-        cls, url: str, *, settings: Settings | None = None, clock: Clock | None = None
+        cls,
+        url: str,
+        *,
+        settings: Settings | None = None,
+        pool: object | None = None,
+        clock: Clock | None = None,
     ) -> Self:
-        """Open the database at ``url``. Connections are made on first use."""
+        """Open the database at ``url``. Connections are made on first use.
+
+        Pass ``pool`` to share one your application already has. It stays open when the client
+        closes.
+        """
         chosen = settings or Settings.load()
-        return cls(open_store(url, chosen, clock=clock), chosen)
+        return cls(open_store(url, chosen, pool=pool, clock=clock), chosen)
 
     async def migrate(self) -> None:
         """Create or upgrade Fairlane's tables."""
-        await self._store.migrate()
+        await self.store.migrate()
 
     async def enqueue[PayloadT](
         self,
@@ -52,7 +71,7 @@ class Client:
         submission = JobSubmission(
             tenant=tenant,
             kind=options.kind,
-            payload=job.payloads.encode(payload, max_bytes=self._settings.max_payload_bytes),
+            payload=job.payloads.encode(payload, max_bytes=self.settings.max_payload_bytes),
             payload_version=options.version,
             lane=options.lane,
             priority=options.priority if priority is None else priority,
@@ -62,14 +81,43 @@ class Client:
             ordering_key=ordering_key,
             idempotency_key=idempotency_key,
         )
-        return await self._store.enqueue(submission, connection=connection)
+        submitted = await self.store.enqueue(submission, connection=connection)
+        if connection is None:
+            self.wake()
+        return submitted
+
+    def wake(self) -> None:
+        """Tell workers to look at the queue now.
+
+        Call it after committing a transaction you passed to ``enqueue``. Without it the job
+        starts at the next poll.
+        """
+        for signal in self.signals:
+            signal.wake()
 
     async def get(self, job_id: str, *, tenant: str) -> Job | None:
         """Read one job, or None when the tenant has no such job."""
-        return await self._store.get(job_id, tenant=tenant)
+        return await self.store.get(job_id, tenant=tenant)
+
+    async def wait(self, job_id: str, *, tenant: str, timeout_seconds: float | None = None) -> Job:
+        """Return the job once it has finished or needs an operator.
+
+        Raises ``TimeoutError`` when that takes longer than ``timeout_seconds``. The job itself
+        is not affected.
+        """
+        pause = FIRST_PAUSE_SECONDS
+        async with asyncio.timeout(timeout_seconds):
+            while True:
+                job = await self.get(job_id, tenant=tenant)
+                if job is None:
+                    raise JobNotFoundError(job_id)
+                if job.state in SETTLED:
+                    return job
+                await asyncio.sleep(pause)
+                pause = min(2 * pause, self.settings.poll_seconds)
 
     async def close(self) -> None:
-        await self._store.close()
+        await self.store.close()
 
     async def __aenter__(self) -> Self:
         return self

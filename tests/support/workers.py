@@ -1,0 +1,49 @@
+"""Running a worker inside a test."""
+
+import asyncio
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+
+from fairlane import Client, Job, JobRegistry, Resources, Worker
+from fairlane.domain.jobs.entities import Lane
+from fairlane.domain.scheduling.budget import WorkerBudget
+from fairlane.domain.scheduling.roles import WorkerRole
+
+DEADLINE_SECONDS = 10
+
+
+def role(*, tasks: int = 20, processes: int = 0) -> WorkerRole:
+    """Serve standard jobs with room for ``tasks`` of them."""
+    limit = Resources(cpu_millicores=10_000, memory_mib=100_000, tasks=tasks, processes=processes)
+    return WorkerRole.dedicated(Lane.STANDARD, WorkerBudget(limit=limit))
+
+
+STANDARD_ROLE = role()
+
+
+@asynccontextmanager
+async def running(
+    client: Client, registry: JobRegistry, *, role: WorkerRole | None = None
+) -> AsyncIterator[Worker]:
+    """Run a worker for the length of a block, then drain it."""
+    worker = Worker(client, registry, role=role or STANDARD_ROLE)
+    task = asyncio.create_task(worker.run())
+    try:
+        yield worker
+    finally:
+        worker.stop()
+        async with asyncio.timeout(DEADLINE_SECONDS):
+            await task
+
+
+async def eventually(condition: Callable[[], bool]) -> None:
+    """Wait for something another task is about to make true."""
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        while True:
+            if condition():
+                return
+            await asyncio.sleep(0.005)
+
+
+async def finished(client: Client, job_id: str, *, tenant: str = "acme") -> Job:
+    return await client.wait(job_id, tenant=tenant, timeout_seconds=DEADLINE_SECONDS)

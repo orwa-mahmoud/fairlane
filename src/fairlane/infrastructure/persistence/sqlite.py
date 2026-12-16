@@ -4,15 +4,14 @@ SQLite allows one writer at a time. Writers wait for each other up to the busy t
 readers are never blocked because the file uses write-ahead logging.
 """
 
-import asyncio
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
-from pathlib import Path
-from typing import Final, override
+from inspect import iscoroutinefunction
+from typing import Final, cast, override
 
+from fairlane.domain.jobs.operations import Access, Operation
 from fairlane.domain.jobs.ports import Clock
 from fairlane.errors import (
     ConfigurationError,
@@ -23,7 +22,11 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.schema import SCHEMA_VERSION
 from fairlane.infrastructure.persistence.sql_store import Row, Session, SqlStore, expand
+from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 
+# Taking the write lock first means a write transaction never fails half way through.
+_WRITE: Final = "BEGIN IMMEDIATE"
+_READ: Final = "BEGIN"
 _DUPLICATE_ROW: Final = (sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
 _MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
     1: (
@@ -93,53 +96,60 @@ _MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
 
 
 class SqliteStore(SqlStore):
-    """Keeps jobs in one SQLite file, using a bounded set of connections and threads."""
+    """Keeps jobs in one SQLite file."""
 
-    def __init__(
-        self,
-        path: Path,
-        *,
-        pool_size: int,
-        busy_timeout_seconds: float,
-        clock: Clock | None = None,
-    ) -> None:
+    def __init__(self, pool: SqlitePool, *, owns_pool: bool, clock: Clock | None = None) -> None:
         super().__init__(clock)
-        self._path = path
-        self._busy_timeout = busy_timeout_seconds
-        self._threads = ThreadPoolExecutor(pool_size, thread_name_prefix="fairlane-sqlite")
-        self._slots = asyncio.Semaphore(pool_size)
-        self._idle: list[sqlite3.Connection] = []
+        self._pool = pool
+        self._owns_pool = owns_pool
 
     @override
     async def migrate(self) -> None:
-        async with self._lend() as connection:
-            await self._call(lambda: _use_write_ahead_log(connection, self._busy_timeout))
-            await self._call(lambda: _migrate(connection))
+        async with self._pool.lend() as connection:
+            await self._pool.call(lambda: _upgrade(connection, self._pool.busy_timeout_seconds))
 
     @override
     async def close(self) -> None:
-        while self._idle:
-            self._idle.pop().close()
-        self._threads.shutdown()
+        if self._owns_pool:
+            await self._pool.close()
+
+    @override
+    async def operate[ResultT](
+        self,
+        operation: Operation[..., ResultT],
+        arguments: Sequence[object],
+        keywords: Mapping[str, object],
+    ) -> ResultT:
+        function = operation.function
+        if iscoroutinefunction(function):
+            raise ConfigurationError(
+                f"Operation {operation.name!r} must be a plain function on SQLite."
+            )
+        writes = operation.access is Access.WRITE
+
+        def work(connection: sqlite3.Connection) -> ResultT:
+            connection.execute(f"PRAGMA query_only = {int(not writes)}")
+            try:
+                return cast("ResultT", function(connection, *arguments, **keywords))
+            finally:
+                connection.execute("PRAGMA query_only = 0")
+
+        async with self._pool.transaction(_WRITE if writes else _READ) as connection:
+            return await self._pool.call(lambda: work(connection))
 
     @override
     @asynccontextmanager
     async def _read(self) -> AsyncIterator[Session]:
-        async with self._lend() as connection:
-            yield _PooledSession(self, connection)
+        with _store_errors():
+            async with self._pool.lend() as connection:
+                yield _PooledSession(self._pool, connection)
 
     @override
     @asynccontextmanager
-    async def _write(self) -> AsyncIterator[Session]:
-        async with self._lend() as connection:
-            # Taking the write lock first means a transaction never fails half way through.
-            await self._call(lambda: connection.execute("BEGIN IMMEDIATE"))
-            try:
-                yield _PooledSession(self, connection)
-                await self._call(connection.commit)
-            finally:
-                if connection.in_transaction:
-                    await self._call(connection.rollback)
+    async def _write(self, *, urgent: bool = False) -> AsyncIterator[Session]:
+        with _store_errors():
+            async with self._pool.transaction(_WRITE, urgent=urgent) as connection:
+                yield _PooledSession(self._pool, connection)
 
     @override
     def _join(self, connection: object) -> Session:
@@ -190,47 +200,19 @@ class SqliteStore(SqlStore):
     async def _lock_ordering_key(self, session: Session, tenant: str, key: str) -> None:
         """Do nothing: the single writer already commits jobs in sequence order."""
 
-    @asynccontextmanager
-    async def _lend(self) -> AsyncIterator[sqlite3.Connection]:
-        async with self._slots:
-            connection = self._idle.pop() if self._idle else await self._call(self._connect)
-            try:
-                yield connection
-            finally:
-                self._idle.append(connection)
-
-    async def _call[T](self, work: Callable[[], T]) -> T:
-        """Run blocking work on a thread and wait for it to end even when cancelled.
-
-        A cancelled caller must not hand its connection back while a thread still uses it.
-        """
-        future = asyncio.get_running_loop().run_in_executor(self._threads, _translated, work)
-        try:
-            return await asyncio.shield(future)
-        except asyncio.CancelledError:
-            await asyncio.wait([future])
-            raise
-
-    def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(
-            self._path, timeout=self._busy_timeout, isolation_level=None, check_same_thread=False
-        )
-        connection.execute("PRAGMA synchronous = FULL")
-        return connection
-
 
 class _PooledSession:
-    """A store connection, used from the store's threads."""
+    """A pooled connection, used from the pool's threads."""
 
-    def __init__(self, store: SqliteStore, connection: sqlite3.Connection) -> None:
-        self._store = store
+    def __init__(self, pool: SqlitePool, connection: sqlite3.Connection) -> None:
+        self._pool = pool
         self._connection = connection
 
     async def run(self, sql: str, *values: object) -> int:
-        return await self._store._call(lambda: _run(self._connection, sql, values))
+        return await self._pool.call(lambda: _run(self._connection, sql, values))
 
     async def rows(self, sql: str, *values: object) -> list[Row]:
-        return await self._store._call(lambda: _rows(self._connection, sql, values))
+        return await self._pool.call(lambda: _rows(self._connection, sql, values))
 
 
 class _CallerSession:
@@ -240,10 +222,12 @@ class _CallerSession:
         self._connection = connection
 
     async def run(self, sql: str, *values: object) -> int:
-        return _translated(lambda: _run(self._connection, sql, values))
+        with _store_errors():
+            return _run(self._connection, sql, values)
 
     async def rows(self, sql: str, *values: object) -> list[Row]:
-        return _translated(lambda: _rows(self._connection, sql, values))
+        with _store_errors():
+            return _rows(self._connection, sql, values)
 
 
 def _run(connection: sqlite3.Connection, sql: str, values: tuple[object, ...]) -> int:
@@ -258,11 +242,6 @@ def _rows(connection: sqlite3.Connection, sql: str, values: tuple[object, ...]) 
     return [dict(zip(names, row, strict=True)) for row in cursor]
 
 
-def _translated[T](work: Callable[[], T]) -> T:
-    with _store_errors():
-        return work()
-
-
 @contextmanager
 def _store_errors() -> Iterator[None]:
     try:
@@ -275,6 +254,12 @@ def _store_errors() -> Iterator[None]:
         if exc.sqlite_errorcode in _DUPLICATE_ROW:
             raise DuplicateRowError(f"SQLite refused a duplicate: {exc}") from exc
         raise StoreError(f"SQLite refused the operation: {exc}") from exc
+
+
+def _upgrade(connection: sqlite3.Connection, wait_seconds: float) -> None:
+    with _store_errors():
+        _use_write_ahead_log(connection, wait_seconds)
+        _migrate(connection)
 
 
 def _use_write_ahead_log(connection: sqlite3.Connection, wait_seconds: float) -> None:

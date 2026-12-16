@@ -1,13 +1,14 @@
 """The explicit list of jobs a process knows how to submit and run."""
 
 import inspect
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field, is_dataclass
 from typing import Any, get_type_hints, overload
 
 from fairlane.domain.jobs.codec import Codec
 from fairlane.domain.jobs.context import JobContext
 from fairlane.domain.jobs.entities import DEFAULT_DEMAND, JobSubmission, Lane, Profile
+from fairlane.domain.jobs.operations import Access, Operation, OperationFunction
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import ConfigurationError, UnknownJobError
 
@@ -47,6 +48,7 @@ class JobRegistry:
 
     def __init__(self) -> None:
         self._definitions: dict[tuple[str, int], JobDefinition[Any, Any]] = {}
+        self._operations: dict[str, Operation[..., Any]] = {}
 
     def job[PayloadT](
         self,
@@ -84,10 +86,39 @@ class JobRegistry:
             raise UnknownJobError(kind, version, tuple(versions))
         return definition
 
-    @property
-    def kinds(self) -> tuple[tuple[str, int], ...]:
-        """Every registered kind with its payload version."""
-        return tuple(sorted(self._definitions))
+    def kinds_for(self, profiles: Collection[Profile]) -> tuple[tuple[str, int], ...]:
+        """Return the kinds and payload versions whose handlers use one of ``profiles``."""
+        return tuple(
+            sorted(
+                key
+                for key, definition in self._definitions.items()
+                if definition.options.profile in profiles
+            )
+        )
+
+    def reads[**P, ResultT](
+        self, name: str
+    ) -> Callable[[OperationFunction[P, ResultT]], Operation[P, ResultT]]:
+        """Register a function that reads through a connection it is lent."""
+        return self._operation(name, Access.READ)
+
+    def writes[**P, ResultT](
+        self, name: str
+    ) -> Callable[[OperationFunction[P, ResultT]], Operation[P, ResultT]]:
+        """Register a function that writes in one short transaction of its own."""
+        return self._operation(name, Access.WRITE)
+
+    def _operation[**P, ResultT](
+        self, name: str, access: Access
+    ) -> Callable[[OperationFunction[P, ResultT]], Operation[P, ResultT]]:
+        def register(function: OperationFunction[P, ResultT]) -> Operation[P, ResultT]:
+            if name in self._operations:
+                raise ConfigurationError(f"Operation {name!r} is already registered.")
+            operation = Operation(name=name, access=access, function=function)
+            self._operations[name] = operation
+            return operation
+
+        return register
 
     def add(self, definition: JobDefinition[Any, Any]) -> None:
         """Accept a definition once its options make a valid submission."""

@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Protocol
 
 from fairlane.domain.jobs.entities import Job, JobState, JobSubmission, Lane
+from fairlane.domain.jobs.operations import Operation
 from fairlane.domain.scheduling.ports import Candidate
 from fairlane.domain.scheduling.resources import Resources
 
@@ -103,4 +104,15 @@ class JobStore(Protocol):
         """Take back jobs whose lease expired and return their ids."""
         ...
 
-    async def close(self) -> None: ...
+    async def operate[ResultT](
+        self,
+        operation: Operation[..., ResultT],
+        arguments: Sequence[object],
+        keywords: Mapping[str, object],
+    ) -> ResultT:
+        """Run an application's operation in one short transaction of its own."""
+        ...
+
+    async def close(self) -> None:
+        """Close connections the store opened. A pool it was given stays open."""
+        ...

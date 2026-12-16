@@ -53,6 +53,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+"examples/*" = ["T20"] # Examples print what they show.
 "src/fairlane/cli/*" = ["T20"] # The command line interface writes to the terminal.
 "src/fairlane/bootstrap/stores.py" = ["PLC0415"] # Loads only the selected backend's adapter.
 "tests/**" = [

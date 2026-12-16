@@ -8,6 +8,7 @@ from fairlane.domain.jobs.ports import Submitted
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.sdk.client import Client
+from fairlane.sdk.worker import Worker
 
 __all__ = [
     "Client",
@@ -20,4 +21,5 @@ __all__ = [
     "Resources",
     "Settings",
     "Submitted",
+    "Worker",
 ]

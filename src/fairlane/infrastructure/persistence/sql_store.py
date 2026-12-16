@@ -9,10 +9,10 @@ from asyncio import sleep
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta
-from random import SystemRandom
 from typing import Any, Final, Protocol
 from uuid import uuid4
 
+from fairlane import _jitter
 from fairlane.domain.idempotency.entities import fingerprint
 from fairlane.domain.jobs.entities import (
     Job,
@@ -22,6 +22,7 @@ from fairlane.domain.jobs.entities import (
     Lease,
     Outcome,
 )
+from fairlane.domain.jobs.operations import Operation
 from fairlane.domain.jobs.policies import FINISHED, require_transition, state_after_lost_lease
 from fairlane.domain.jobs.ports import (
     Clock,
@@ -53,7 +54,6 @@ MAX_PARAMETERS: Final = 2000
 TRANSACTION_TRIES: Final = 4
 """How often a transaction that the database undid is run."""
 
-_JITTER: Final = SystemRandom()
 _ITS_TURN: Final = (
     " AND (j.ordering_key IS NULL OR j.active_key IS NOT NULL OR ("
     "NOT EXISTS (SELECT 1 FROM fairlane_jobs a"
@@ -169,7 +169,7 @@ class SqlStore(ABC):
                     kept[job.id] = await self._load(session, job.id)
             return kept
 
-        return await self._transact(work)
+        return await self._transact(work, urgent=True)
 
     async def settle(self, job: Job, settlement: Settlement) -> None:
         require_transition(job.state, settlement.state)
@@ -211,6 +211,14 @@ class SqlStore(ABC):
     async def migrate(self) -> None: ...
 
     @abstractmethod
+    async def operate[ResultT](
+        self,
+        operation: Operation[..., ResultT],
+        arguments: Sequence[object],
+        keywords: Mapping[str, object],
+    ) -> ResultT: ...
+
+    @abstractmethod
     async def close(self) -> None: ...
 
     @abstractmethod
@@ -218,8 +226,11 @@ class SqlStore(ABC):
         """Lend a connection for reading."""
 
     @abstractmethod
-    def _write(self) -> AbstractAsyncContextManager[Session]:
-        """Lend a connection inside a transaction that commits on success."""
+    def _write(self, *, urgent: bool = False) -> AbstractAsyncContextManager[Session]:
+        """Lend a connection inside a transaction that commits on success.
+
+        Urgent transactions use a connection that ordinary work cannot take.
+        """
 
     @abstractmethod
     def _join(self, connection: object) -> Session:
@@ -254,7 +265,9 @@ class SqlStore(ABC):
             return to_micros(self._clock())
         return await self._database_now(session)
 
-    async def _transact[T](self, work: Callable[[Session], Awaitable[T]]) -> T:
+    async def _transact[T](
+        self, work: Callable[[Session], Awaitable[T]], *, urgent: bool = False
+    ) -> T:
         """Run work in its own transaction, repeating it when the database undid it whole.
 
         Only transactions the store owns are repeated. A lost connection is never retried here,
@@ -262,11 +275,11 @@ class SqlStore(ABC):
         """
         for _ in range(TRANSACTION_TRIES - 1):
             try:
-                async with self._write() as session:
+                async with self._write(urgent=urgent) as session:
                     return await work(session)
             except StoreConflictError:
-                await sleep(_JITTER.uniform(0.005, 0.05))
-        async with self._write() as session:
+                await sleep(_jitter.between(0.005, 0.05))
+        async with self._write(urgent=urgent) as session:
             return await work(session)
 
     async def _make_ready(self, sequences: Sequence[int], now: int) -> None:

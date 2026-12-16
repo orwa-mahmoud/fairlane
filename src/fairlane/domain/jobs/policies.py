@@ -29,6 +29,10 @@ FINISHED: Final = frozenset({JobState.SUCCEEDED, JobState.FAILED, JobState.CANCE
 """States in which nothing more happens unless an operator acts."""
 
 
+SETTLED: Final = FINISHED | {JobState.UNCERTAIN}
+"""States a job stays in until an operator acts, whether or not its outcome is known."""
+
+
 def state_after_lost_lease(job: Job) -> JobState:
     """Decide what follows when a worker vanished during an attempt."""
     if job.attempts >= job.submission.max_attempts:

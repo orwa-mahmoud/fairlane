@@ -12,8 +12,13 @@ if TYPE_CHECKING:
     from fairlane.domain.jobs.ports import Clock, JobStore
 
 
-def open_store(url: str, settings: "Settings", *, clock: "Clock | None" = None) -> "JobStore":
-    """Build the adapter for ``url`` without connecting to it."""
+def open_store(
+    url: str, settings: "Settings", *, pool: object | None = None, clock: "Clock | None" = None
+) -> "JobStore":
+    """Build the adapter for ``url`` without connecting to it.
+
+    A ``pool`` that is passed in belongs to the caller, who closes it.
+    """
     scheme = urlsplit(url).scheme
     if not scheme:
         raise ConfigurationError("A database URL starts with its backend, as in sqlite:///jobs.db.")
@@ -22,13 +27,17 @@ def open_store(url: str, settings: "Settings", *, clock: "Clock | None" = None) 
     match backend:
         case Backend.SQLITE:
             from fairlane.infrastructure.persistence.sqlite import SqliteStore
+            from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 
-            return SqliteStore(
-                _sqlite_path(url),
-                pool_size=settings.pool_size,
+            path = _sqlite_path(url)
+            if pool is not None and not isinstance(pool, SqlitePool):
+                raise ConfigurationError("The SQLite backend accepts a fairlane SqlitePool.")
+            chosen = pool or SqlitePool(
+                path,
+                size=settings.pool_size,
                 busy_timeout_seconds=settings.database_wait_seconds,
-                clock=clock,
             )
+            return SqliteStore(chosen, owns_pool=pool is None, clock=clock)
         case _:
             raise ConfigurationError(f"The {backend} backend is not available in this release.")
 

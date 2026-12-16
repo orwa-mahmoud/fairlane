@@ -22,9 +22,18 @@ class Settings:
 
     max_payload_bytes: int = 64 * 1024
     pool_size: int = 5
-    """Connections one process opens for short reads and writes."""
+    """The most connections one client opens. One of them only ever renews leases.
+
+    Workers share their client's pool, so the number of running jobs never adds connections.
+    """
     database_wait_seconds: float = 10.0
     """How long to wait for a lock held by another writer."""
+    lease_seconds: float = 30.0
+    """How long a job stays with a worker that stopped responding. Renewed three times as often."""
+    poll_seconds: float = 1.0
+    """How often an idle worker looks at the queue when nothing wakes it."""
+    drain_seconds: float = 30.0
+    """How long a stopping worker lets running jobs finish."""
 
     def __post_init__(self) -> None:
         for field in fields(self):
