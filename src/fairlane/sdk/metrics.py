@@ -125,6 +125,12 @@ class Metrics:
         yield "fairlane_pool_size", "gauge", [(w, s.pool.size) for w, s in samples]
         yield "fairlane_pool_in_use", "gauge", [(w, s.pool.in_use) for w, s in samples]
         yield "fairlane_pool_waiting", "gauge", [(w, s.pool.waiting) for w, s in samples]
+        yield "fairlane_pool_lent_total", "counter", [(w, s.pool.lent) for w, s in samples]
+        yield (
+            "fairlane_pool_lent_seconds_total",
+            "counter",
+            [(w, s.pool.lent_seconds) for w, s in samples],
+        )
         yield "fairlane_wakeups_degraded", "gauge", [(w, s.wakeups_degraded) for w, s in samples]
         yield (
             "fairlane_events_dropped_total",

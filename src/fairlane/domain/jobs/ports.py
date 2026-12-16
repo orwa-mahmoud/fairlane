@@ -116,6 +116,12 @@ class PoolUsage:
     size: int
     in_use: int
     waiting: int
+    """Callers that wait for a connection now."""
+    most_in_use: int = 0
+    lent: int = 0
+    """How often a connection was borrowed so far."""
+    lent_seconds: float = 0.0
+    """How long connections were borrowed in total."""
 
 
 class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):

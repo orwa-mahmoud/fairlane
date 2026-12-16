@@ -412,7 +412,14 @@ class SqlStore(ScheduleQueries, RetentionQueries, WorkerQueries):
 
     def pool_usage(self) -> PoolUsage:
         gate = self.gate
-        return PoolUsage(size=gate.size, in_use=gate.in_use, waiting=gate.waiting)
+        return PoolUsage(
+            size=gate.size,
+            in_use=gate.in_use,
+            waiting=gate.waiting,
+            most_in_use=gate.most_in_use,
+            lent=gate.lent,
+            lent_seconds=gate.lent_seconds,
+        )
 
     async def blocker(self, job: Job) -> Job | None:
         """Read the job of the same ordering key that has to finish first."""

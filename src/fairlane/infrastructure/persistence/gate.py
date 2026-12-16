@@ -1,6 +1,7 @@
 """Shares a pool between ordinary work and lease renewal."""
 
 import asyncio
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Final
@@ -25,6 +26,9 @@ class ConnectionGate:
         self._urgent = asyncio.Semaphore(1)
         self.in_use = 0
         self.waiting = 0
+        self.most_in_use = 0
+        self.lent = 0
+        self.lent_seconds = 0.0
 
     @asynccontextmanager
     async def enter(self, *, urgent: bool) -> AsyncIterator[None]:
@@ -34,8 +38,12 @@ class ConnectionGate:
         finally:
             self.waiting -= 1
         self.in_use += 1
+        self.lent += 1
+        self.most_in_use = max(self.most_in_use, self.in_use)
+        started = time.monotonic()
         try:
             yield
         finally:
+            self.lent_seconds += time.monotonic() - started
             self.in_use -= 1
             slots.release()
