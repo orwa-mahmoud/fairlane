@@ -1,0 +1,61 @@
+"""Amounts of CPU, memory and concurrency."""
+
+from dataclasses import dataclass, fields
+from enum import StrEnum
+
+from fairlane.errors import InvalidResourcesError
+
+
+class Dimension(StrEnum):
+    """One limited resource. Values match the field names of ``Resources``."""
+
+    CPU = "cpu_millicores"
+    MEMORY = "memory_mib"
+    TASKS = "tasks"
+    PROCESSES = "processes"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Resources:
+    """What a job needs or a worker offers.
+
+    CPU is in thousandths of a core, memory in MiB, and the rest are counts. A job always takes
+    one task slot, and a job that runs in a child process also takes one process slot.
+    """
+
+    cpu_millicores: int = 0
+    memory_mib: int = 0
+    tasks: int = 0
+    processes: int = 0
+
+    def __post_init__(self) -> None:
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if type(value) is not int or value < 0:
+                raise InvalidResourcesError(
+                    f"{field.name} must be a whole number of zero or more, got {value!r}."
+                )
+
+    def amount(self, dimension: Dimension) -> int:
+        value: int = getattr(self, dimension.value)
+        return value
+
+    def __add__(self, other: "Resources") -> "Resources":
+        return _combine(self, other, sign=1)
+
+    def __sub__(self, other: "Resources") -> "Resources":
+        """Subtract, stopping at zero in each dimension."""
+        return _combine(self, other, sign=-1)
+
+    def shortage(self, available: "Resources") -> tuple[Dimension, ...]:
+        """Name every dimension in which ``available`` cannot cover this amount."""
+        return tuple(d for d in Dimension if self.amount(d) > available.amount(d))
+
+    def fits(self, available: "Resources") -> bool:
+        return not self.shortage(available)
+
+
+def _combine(left: Resources, right: Resources, *, sign: int) -> Resources:
+    return Resources(
+        **{d.value: max(0, left.amount(d) + sign * right.amount(d)) for d in Dimension}
+    )

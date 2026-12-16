@@ -48,6 +48,7 @@ select = [
     "PERF", "PIE", "PL", "PT", "PTH", "RET", "RUF", "S", "SIM", "T20", "TC", "TRY", "UP", "W",
 ]
 ignore = [
+    "PLR0913", # Keyword-only options stay readable at the call site whatever their number.
     "TRY003", # Errors carry their full message where they are raised.
 ]
 

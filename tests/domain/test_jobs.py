@@ -1,0 +1,210 @@
+"""Job submissions, payloads and lifecycle rules."""
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from enum import Enum
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from fairlane.configuration.settings import Settings
+from fairlane.domain.jobs.codec import Codec
+from fairlane.domain.jobs.context import JobContext
+from fairlane.domain.jobs.entities import JobState, JobSubmission, Profile
+from fairlane.domain.jobs.policies import require_transition
+from fairlane.domain.jobs.registration import JobRegistry
+from fairlane.domain.scheduling.resources import Resources
+from fairlane.errors import (
+    ConfigurationError,
+    InvalidJobError,
+    InvalidPayloadError,
+    InvalidResourcesError,
+    InvalidTransitionError,
+    PayloadTooLargeError,
+    UnknownJobError,
+)
+
+LIMIT = Settings().max_payload_bytes
+
+
+class Channel(Enum):
+    EMAIL = "email"
+    CHAT = "chat"
+
+
+@dataclass(frozen=True)
+class Attachment:
+    id: UUID
+    size_mib: float
+
+
+@dataclass(frozen=True)
+class Reply:
+    text: str
+    channel: Channel
+    sent_at: datetime
+    cost: Decimal
+    attachments: list[Attachment] = field(default_factory=list)
+    labels: dict[str, int] = field(default_factory=dict)
+    note: str | None = None
+
+
+REPLY = Reply(
+    text="مرحبا 👋",
+    channel=Channel.CHAT,
+    sent_at=datetime(2026, 5, 1, 9, 30, 0, 123456, tzinfo=ZoneInfo("Asia/Dubai")),
+    cost=Decimal("0.10"),
+    attachments=[Attachment(UUID(int=7), 1.5)],
+    labels={"b": 2, "a": 1},
+)
+
+
+def test_submission_round_trip_keeps_every_value() -> None:
+    codec = Codec(Reply)
+    due = datetime(2026, 10, 25, 1, 30, fold=1, tzinfo=ZoneInfo("Europe/London"))
+    demand = Resources(cpu_millicores=250, memory_mib=128, tasks=1)
+    submission = JobSubmission(
+        tenant="acme",
+        kind="reply",
+        payload=codec.encode(REPLY, max_bytes=LIMIT),
+        due_at=due,
+        demand=demand,
+    )
+    assert codec.decode(submission.payload) == REPLY
+    assert submission.due_at == datetime(2026, 10, 25, 1, 30, tzinfo=UTC)
+    assert submission.demand == demand
+
+
+def test_equal_payloads_encode_identically() -> None:
+    """Replay detection compares encoded payloads."""
+
+    @dataclass
+    class Labels:
+        values: dict[str, int]
+
+    codec = Codec(Labels)
+    first = codec.encode(Labels({"a": 1, "b": 2}), max_bytes=LIMIT)
+    assert first == codec.encode(Labels({"b": 2, "a": 1}), max_bytes=LIMIT)
+
+
+@pytest.mark.parametrize(
+    ("text", "path"),
+    [
+        ("{", "JSON"),
+        ("[]", "Reply"),
+        ('{"text": "secret-value"}', "channel"),
+        (
+            '{"text": "secret-value", "channel": "fax", "sent_at": "2026-01-01T00:00:00+00:00",'
+            ' "cost": "1"}',
+            "value.channel",
+        ),
+        (
+            '{"text": 5, "channel": "chat", "sent_at": "2026-01-01T00:00:00+00:00", "cost": "1",'
+            ' "extra": "secret-value"}',
+            "Reply",
+        ),
+    ],
+)
+def test_malformed_payload_names_the_field_without_its_value(text: str, path: str) -> None:
+    with pytest.raises(InvalidPayloadError, match=path) as caught:
+        Codec(Reply).decode(text)
+    assert "secret-value" not in str(caught.value)
+
+
+def test_oversized_payload_is_refused_by_encoded_bytes() -> None:
+    @dataclass
+    class Note:
+        text: str
+
+    size = len(Codec(Note).encode(Note("ي" * 10), max_bytes=LIMIT).encode())
+    Codec(Note).encode(Note("ي" * 10), max_bytes=size)
+    with pytest.raises(PayloadTooLargeError):
+        Codec(Note).encode(Note("ي" * 10), max_bytes=size - 1)
+
+
+def test_unsupported_payload_type_fails_at_registration() -> None:
+    @dataclass
+    class Unsafe:
+        callback: object
+
+    async def handle(context: JobContext, payload: Unsafe) -> None: ...
+
+    with pytest.raises(ConfigurationError, match="object"):
+        JobRegistry().job("unsafe", Unsafe)(handle)
+
+
+def test_unknown_kind_and_version_say_what_is_handled() -> None:
+    jobs = JobRegistry()
+
+    @jobs.job("reply", Reply, version=2)
+    async def handle(context: JobContext, payload: Reply) -> None: ...
+
+    with pytest.raises(UnknownJobError, match="version 2"):
+        jobs.resolve("reply", 1)
+    with pytest.raises(UnknownJobError, match="No version"):
+        jobs.resolve("other", 1)
+
+    async def handle_again(context: JobContext, payload: Reply) -> None: ...
+
+    with pytest.raises(ConfigurationError, match="already registered"):
+        jobs.job("reply", Reply, version=2)(handle_again)
+
+
+def test_profile_must_match_the_handler() -> None:
+    async def handle(context: JobContext, payload: Reply) -> None: ...
+
+    with pytest.raises(ConfigurationError, match="plain function"):
+        JobRegistry().job("reply", Reply, profile=Profile.COMPUTE)(handle)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"tenant": ""},
+        {"tenant": "acme "},
+        {"tenant": "a\x00b"},
+        {"kind": "k" * 101},
+        {"ordering_key": "k" * 201},
+        {"priority": 101},
+        {"max_attempts": 0},
+        {"payload_version": True},
+        {"demand": Resources(tasks=2)},
+        {"due_at": datetime(2026, 1, 1)},  # noqa: DTZ001 - a time without a zone is the case.
+        {"due_at": datetime(2026, 3, 29, 1, 30, tzinfo=ZoneInfo("Europe/London"))},
+    ],
+)
+def test_impossible_submission_is_rejected(change: dict[str, object]) -> None:
+    with pytest.raises(InvalidJobError):
+        JobSubmission(**{"tenant": "acme", "kind": "reply", "payload": "{}"} | change)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("amount", [-1, 1.5, True])
+def test_impossible_resource_amount_is_rejected(amount: float) -> None:
+    with pytest.raises(InvalidResourcesError, match="memory_mib"):
+        Resources(memory_mib=amount)  # type: ignore[arg-type]
+
+
+def test_finished_work_cannot_run_again_without_an_operator() -> None:
+    for state in (JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED, JobState.UNCERTAIN):
+        with pytest.raises(InvalidTransitionError):
+            require_transition(state, JobState.RUNNING)
+    require_transition(JobState.FAILED, JobState.WAITING)
+    require_transition(JobState.UNCERTAIN, JobState.SUCCEEDED)
+
+
+def test_settings_precedence_and_units() -> None:
+    environment = {"FAIRLANE_MAX_PAYLOAD_BYTES": "100"}
+    assert Settings.load({}).max_payload_bytes == 64 * 1024
+    assert Settings.load(environment).max_payload_bytes == 100
+    assert Settings.load(environment, max_payload_bytes=7).max_payload_bytes == 7
+    with pytest.raises(ConfigurationError, match="FAIRLANE_MAX_PAYLOAD_BYTES"):
+        Settings.load({"FAIRLANE_MAX_PAYLOAD_BYTES": "64kb"})
+    with pytest.raises(ConfigurationError, match="greater than zero"):
+        Settings.load({}, max_payload_bytes=0)
+
+
+def test_due_time_accepts_a_delay_from_now() -> None:
+    due = datetime.now(UTC) + timedelta(hours=1)
+    assert JobSubmission(tenant="a", kind="b", payload="{}", due_at=due).due_at == due

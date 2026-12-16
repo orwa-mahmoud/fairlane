@@ -1,0 +1,257 @@
+"""JSON encoding for dataclass payloads and results.
+
+A codec is compiled from type hints when a job is registered, so an unsupported type fails at
+start-up. Decoding builds only the registered types. It never imports or calls anything named in
+the data. Error messages give the path of a bad field and leave its value out.
+"""
+
+import json
+import math
+from collections.abc import Callable
+from dataclasses import MISSING, dataclass, fields, is_dataclass
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from enum import Enum
+from types import NoneType, UnionType
+from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
+from uuid import UUID
+
+from fairlane.errors import ConfigurationError, InvalidPayloadError, PayloadTooLargeError
+
+type JsonValue = bool | int | float | str | list[JsonValue] | dict[str, JsonValue] | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Shape:
+    """How one type turns into JSON values and back."""
+
+    encode: Callable[[Any, str], JsonValue]
+    decode: Callable[[Any, str], Any]
+
+
+class Codec[T]:
+    """Converts values of one type to canonical JSON text and back."""
+
+    def __init__(self, value_type: type[T] | None) -> None:
+        self._shape = _compile(value_type, ())
+
+    def encode(self, value: T, *, max_bytes: int) -> str:
+        """Return canonical JSON: equal values always give identical text."""
+        text = json.dumps(
+            self._shape.encode(value, "value"),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+        try:
+            size = len(text.encode())
+        except UnicodeEncodeError as exc:
+            raise InvalidPayloadError("value contains text that is not valid Unicode.") from exc
+        if size > max_bytes:
+            raise PayloadTooLargeError(size, max_bytes)
+        return text
+
+    def decode(self, text: str) -> T:
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            raise InvalidPayloadError("value is not valid JSON.") from exc
+        decoded: T = self._shape.decode(data, "value")
+        return decoded
+
+
+def _compile(hint: Any, parents: tuple[type, ...]) -> _Shape:
+    """Build the shape of a type hint, or reject a type that JSON cannot carry exactly."""
+    if hint in _SCALARS:
+        return _SCALARS[hint]
+    shape = _generic(get_origin(hint), get_args(hint), parents)
+    if shape is None and isinstance(hint, type) and issubclass(hint, Enum):
+        shape = _enumeration(hint)
+    elif shape is None and isinstance(hint, type) and is_dataclass(hint):
+        shape = _record(hint, parents)
+    if shape is not None:
+        return shape
+    raise ConfigurationError(
+        f"Payloads cannot carry {hint!r}. Use a dataclass whose fields are text, numbers, "
+        "booleans, dates, UUIDs, decimals, enums, lists, tuples of one type, dictionaries with "
+        "text keys, optional values or other dataclasses."
+    )
+
+
+def _generic(origin: Any, arguments: tuple[Any, ...], parents: tuple[type, ...]) -> _Shape | None:
+    match origin, arguments:
+        case (_, _) if origin in (Union, UnionType):
+            return _optional(arguments, parents)
+        case (_, _) if origin is Literal:
+            return _literal(arguments)
+        case (_, (item,)) if origin is list:
+            return _sequence(list, _compile(item, parents))
+        case (_, (item, end)) if origin is tuple and end is Ellipsis:
+            return _sequence(tuple, _compile(item, parents))
+        case (_, (key, item)) if origin is dict and key is str:
+            return _mapping(_compile(item, parents))
+    return None
+
+
+def _wrong(path: str, expected: str) -> InvalidPayloadError:
+    return InvalidPayloadError(f"{path} must be {expected}.")
+
+
+def _exact(kind: type, expected: str) -> _Shape:
+    def check(value: Any, path: str) -> Any:
+        if type(value) is not kind:
+            raise _wrong(path, expected)
+        return value
+
+    return _Shape(check, check)
+
+
+def _finite(value: Any, path: str) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise _wrong(path, "a finite number")
+    return float(value)
+
+
+def _parsed(
+    kind: type, write: Callable[[Any], str], read: Callable[[str], Any], name: str
+) -> _Shape:
+    def encode(value: Any, path: str) -> str:
+        if type(value) is not kind:
+            raise _wrong(path, name)
+        return write(value)
+
+    def decode(value: Any, path: str) -> Any:
+        if type(value) is not str:
+            raise _wrong(path, name)
+        try:
+            return read(value)
+        except (ValueError, InvalidOperation) as exc:
+            raise _wrong(path, name) from exc
+
+    return _Shape(encode, decode)
+
+
+def _write_instant(value: datetime) -> str:
+    if value.utcoffset() is None:
+        raise InvalidPayloadError("Times in a payload must carry a time zone.")
+    return value.isoformat()
+
+
+_SCALARS: dict[Any, _Shape] = {
+    None: _exact(NoneType, "null"),
+    NoneType: _exact(NoneType, "null"),
+    str: _exact(str, "text"),
+    int: _exact(int, "a whole number"),
+    bool: _exact(bool, "true or false"),
+    float: _Shape(_finite, _finite),
+    datetime: _parsed(datetime, _write_instant, datetime.fromisoformat, "a time"),
+    date: _parsed(date, date.isoformat, date.fromisoformat, "a date"),
+    UUID: _parsed(UUID, str, UUID, "a UUID"),
+    Decimal: _parsed(Decimal, str, Decimal, "a decimal number"),
+}
+
+
+def _optional(arguments: tuple[Any, ...], parents: tuple[type, ...]) -> _Shape:
+    present = [argument for argument in arguments if argument is not NoneType]
+    if len(present) != 1 or NoneType not in arguments:
+        raise ConfigurationError(
+            "Payload fields may be one type or that type and None. Other unions are ambiguous."
+        )
+    inner = _compile(present[0], parents)
+    return _Shape(
+        lambda value, path: None if value is None else inner.encode(value, path),
+        lambda value, path: None if value is None else inner.decode(value, path),
+    )
+
+
+def _literal(choices: tuple[Any, ...]) -> _Shape:
+    def check(value: Any, path: str) -> Any:
+        if not any(type(value) is type(choice) and value == choice for choice in choices):
+            raise _wrong(path, "one of the allowed values")
+        return value
+
+    return _Shape(check, check)
+
+
+def _sequence(kind: type[list[Any]] | type[tuple[Any, ...]], item: _Shape) -> _Shape:
+    def encode(value: Any, path: str) -> JsonValue:
+        if type(value) is not kind:
+            raise _wrong(path, f"a {kind.__name__}")
+        return [item.encode(entry, f"{path}[{index}]") for index, entry in enumerate(value)]
+
+    def decode(value: Any, path: str) -> Any:
+        if type(value) is not list:
+            raise _wrong(path, "a list")
+        return kind(item.decode(entry, f"{path}[{index}]") for index, entry in enumerate(value))
+
+    return _Shape(encode, decode)
+
+
+def _mapping(item: _Shape) -> _Shape:
+    def convert(step: Callable[[Any, str], Any]) -> Callable[[Any, str], Any]:
+        def run(value: Any, path: str) -> Any:
+            if type(value) is not dict or any(type(key) is not str for key in value):
+                raise _wrong(path, "a dictionary with text keys")
+            return {key: step(entry, f"{path}[...]") for key, entry in value.items()}
+
+        return run
+
+    return _Shape(convert(item.encode), convert(item.decode))
+
+
+def _enumeration(kind: type[Enum]) -> _Shape:
+    if any(type(member.value) not in (str, int) for member in kind):
+        raise ConfigurationError(f"{kind.__name__} needs text or whole number values.")
+
+    def encode(value: Any, path: str) -> JsonValue:
+        if type(value) is not kind:
+            raise _wrong(path, f"a {kind.__name__}")
+        raw: JsonValue = value.value
+        return raw
+
+    def decode(value: Any, path: str) -> Enum:
+        for member in kind:
+            if type(member.value) is type(value) and member.value == value:
+                return member
+        raise _wrong(path, f"a {kind.__name__}")
+
+    return _Shape(encode, decode)
+
+
+def _record(kind: type, parents: tuple[type, ...]) -> _Shape:
+    if kind in parents:
+        raise ConfigurationError(f"{kind.__name__} contains itself, so its size has no bound.")
+    hints = get_type_hints(kind)
+    members = [field for field in fields(kind) if field.init]
+    shapes = {field.name: _compile(hints[field.name], (*parents, kind)) for field in members}
+    required = {
+        field.name
+        for field in members
+        if field.default is MISSING and field.default_factory is MISSING
+    }
+
+    def encode(value: Any, path: str) -> JsonValue:
+        if type(value) is not kind:
+            raise _wrong(path, f"a {kind.__name__}")
+        return {
+            name: shape.encode(getattr(value, name), f"{path}.{name}")
+            for name, shape in shapes.items()
+        }
+
+    def decode(value: Any, path: str) -> Any:
+        if type(value) is not dict:
+            raise _wrong(path, f"a {kind.__name__}")
+        if missing := sorted(required - value.keys()):
+            raise InvalidPayloadError(f"{path} is missing {', '.join(missing)}.")
+        if value.keys() - shapes.keys():
+            raise InvalidPayloadError(f"{path} has fields that {kind.__name__} does not define.")
+        arguments = {
+            name: shapes[name].decode(entry, f"{path}.{name}") for name, entry in value.items()
+        }
+        try:
+            return kind(**arguments)
+        except (TypeError, ValueError) as exc:
+            raise InvalidPayloadError(f"{path} was rejected by {kind.__name__}.") from exc
+
+    return _Shape(encode, decode)
