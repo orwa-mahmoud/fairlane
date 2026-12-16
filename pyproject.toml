@@ -91,5 +91,6 @@ filterwarnings = ["error"]
 strict_xfail = true
 markers = [
     "engine(*names): the test is written for these databases only",
+    "faults: the test kills worker processes and runs with --faults",
     "redis: the test needs a Redis server and runs with --redis",
 ]

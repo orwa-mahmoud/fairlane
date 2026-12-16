@@ -1,0 +1,203 @@
+"""Real worker processes are killed and frozen while producers submit.
+
+Run with ``--faults``. The seed in a test's name fixes what is submitted and when workers are
+interrupted. The operating system still decides how the processes interleave, so a rare failure
+may need several runs of its seed to appear again.
+"""
+
+import asyncio
+import logging
+import os
+import random
+import signal
+import sys
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from fairlane import Client, Job, JobState, Resolution, Retention
+from support.databases import Database
+from support.fault_jobs import Work, read_trace, repeatable, send_once
+from support.reconcile import reconcile
+from support.workers import until
+
+pytestmark = pytest.mark.faults
+logger = logging.getLogger(__name__)
+
+TESTS = Path(__file__).parents[1]
+COMMAND = Path(sys.executable).with_name("fairlane")
+LEASE_SECONDS = 1.0
+POLL_SECONDS = 0.1
+WORKERS = 3
+JOBS = 90
+INTERRUPTIONS = 14
+SETTLE_SECONDS = 90
+TENANTS = [f"tenant-{number}" for number in range(3)]
+UNSETTLED = [JobState.WAITING, JobState.RUNNING, JobState.RETRYING, JobState.UNCERTAIN]
+
+
+class Fleet:
+    """Worker processes that are replaced under the same name after each loss."""
+
+    def __init__(self, url: str) -> None:
+        self._environment = {
+            **os.environ,
+            "FAIRLANE_DATABASE_URL": url,
+            "FAIRLANE_LEASE_SECONDS": str(LEASE_SECONDS),
+            "FAIRLANE_POLL_SECONDS": str(POLL_SECONDS),
+            "FAIRLANE_POOL_SIZE": "3",
+        }
+        self._processes: dict[str, asyncio.subprocess.Process] = {}
+        self.interruptions: dict[int, float] = {}
+
+    async def start(self, name: str) -> None:
+        self._processes[name] = await asyncio.create_subprocess_exec(
+            COMMAND,
+            "worker",
+            "support.fault_jobs:jobs",
+            "--name",
+            name,
+            "--tasks",
+            "12",
+            cwd=TESTS,
+            env=self._environment,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+
+    async def kill_and_replace(self, name: str) -> None:
+        process = self._processes[name]
+        process.kill()
+        await process.wait()
+        self.interruptions.setdefault(process.pid, time.monotonic())
+        await self.start(name)
+
+    async def freeze(self, name: str, seconds: float) -> None:
+        """Pause a worker past its lease. It wakes up believing that it still owns its jobs."""
+        process = self._processes[name]
+        self.interruptions.setdefault(process.pid, time.monotonic())
+        process.send_signal(signal.SIGSTOP)
+        await asyncio.sleep(seconds)
+        process.send_signal(signal.SIGCONT)
+        await asyncio.sleep(0.3)  # Let it try to finish what it no longer owns.
+        await self.kill_and_replace(name)
+
+    async def stop(self) -> None:
+        for process in self._processes.values():
+            process.terminate()
+        for process in self._processes.values():
+            await process.wait()
+
+
+@asynccontextmanager
+async def fleet(url: str) -> AsyncIterator[Fleet]:
+    chosen = Fleet(url)
+    for number in range(WORKERS):
+        await chosen.start(f"worker-{number}")
+    try:
+        yield chosen
+    finally:
+        await chosen.stop()
+
+
+async def submit(clients: list[Client], trace: Path, choose: random.Random) -> list[str]:
+    """Submit every job twice, through two connections at the same moment."""
+    accepted = []
+    for number in range(JOBS):
+        kind = send_once if number % 3 == 0 else repeatable
+        payload = Work(str(trace), choose.uniform(0.1, 1.2))
+        options: dict[str, Any] = {
+            "tenant": choose.choice(TENANTS),
+            "ordering_key": choose.choice([None, "a", "b", "c"]),
+            "idempotency_key": f"job-{number}",
+        }
+        results = await asyncio.gather(
+            *(client.enqueue(kind, payload, **options) for client in clients)
+        )
+        assert results[0].job_id == results[1].job_id
+        assert sum(result.replayed for result in results) == 1
+        accepted.append(results[0].job_id)
+        await asyncio.sleep(choose.uniform(0, 0.15))
+    return accepted
+
+
+async def disturb(workers: Fleet, choose: random.Random) -> None:
+    for _ in range(INTERRUPTIONS):
+        await asyncio.sleep(choose.uniform(0.1, 0.5))
+        name = f"worker-{choose.randrange(WORKERS)}"
+        if choose.random() < 0.3:
+            await workers.freeze(name, LEASE_SECONDS * 1.5)
+        else:
+            await workers.kill_and_replace(name)
+
+
+async def resolve_by_checking(client: Client, trace: Path, job: Job) -> None:
+    """Do what an operator does: look whether the message went out, and say so."""
+    sent = any(line.job_id == job.id and line.what == "effect" for line in read_trace(trace))
+    await client.resolve(job, Resolution.CONTINUE if sent else Resolution.REPEAT, actor="orla")
+
+
+async def settle_everything(client: Client, trace: Path) -> None:
+    """Resolve uncertain jobs until no job is left to run."""
+
+    async def all_settled() -> bool:
+        remaining = 0
+        for tenant in TENANTS:
+            jobs = await client.jobs(tenant=tenant, states=UNSETTLED, limit=500)
+            remaining += len(jobs)
+            for job in jobs:
+                if job.state is JobState.UNCERTAIN:
+                    await resolve_by_checking(client, trace, job)
+        return remaining == 0
+
+    await until(all_settled, timeout_seconds=SETTLE_SECONDS)
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+async def test_every_job_is_accounted_for_after_worker_losses(
+    database: Database, tmp_path: Path, seed: int
+) -> None:
+    trace = tmp_path / "trace"
+    trace.touch()
+    async with Client.connect(database.url) as first, Client.connect(database.url) as second:
+        await first.migrate()
+        async with fleet(database.url) as workers:
+            submitted, _ = await asyncio.gather(
+                submit([first, second], trace, random.Random(seed)),
+                disturb(workers, random.Random(-seed)),
+            )
+            # Every frozen worker is gone by now, so nothing can still act for an old attempt.
+            await settle_everything(first, trace)
+
+        jobs = {
+            job.id: job for tenant in TENANTS for job in await first.jobs(tenant=tenant, limit=500)
+        }
+        histories = {
+            job.id: await first.history(job.id, tenant=job.submission.tenant)
+            for job in jobs.values()
+        }
+        findings = reconcile(submitted, jobs, histories, read_trace(trace), workers.interruptions)
+        logger.info("seed %d: %s", seed, findings)
+        assert findings.violations == {}
+        assert findings.lost_attempts > 0, "No worker was lost during a job, so nothing was tested."
+        assert findings.slowest_recovery_seconds < 2 * LEASE_SECONDS + 20 * POLL_SECONDS
+
+
+async def test_expired_key_accepts_the_request_as_new_work(
+    client: Client, database: Database, tmp_path: Path
+) -> None:
+    trace = tmp_path / "trace"
+    trace.touch()
+    payload = Work(str(trace), 0.0)
+    first = await client.enqueue(repeatable, payload, tenant="acme", idempotency_key="k")
+    async with fleet(database.url):
+        await client.wait(first.job_id, tenant="acme", timeout_seconds=30)
+        everything = Retention(succeeded_days=0, failed_days=0, history_days=0, key_days=0)
+        await client.clean_up(everything)
+        second = await client.enqueue(repeatable, payload, tenant="acme", idempotency_key="k")
+        assert (second.replayed, second.job_id != first.job_id) == (False, True)
+        await client.wait(second.job_id, tenant="acme", timeout_seconds=30)

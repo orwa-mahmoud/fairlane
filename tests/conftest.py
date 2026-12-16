@@ -19,6 +19,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--engine", choices=list(ENGINES), default="sqlite", help="the database to test"
     )
+    parser.addoption("--faults", action="store_true", help="run only the fault injection tests")
     parser.addoption("--redis", action="store_true", help="also run the tests that need Redis")
 
 
@@ -48,6 +49,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         marker = item.get_closest_marker("engine")
         wanted = marker is None or chosen in marker.args
         if item.get_closest_marker("redis") and not with_redis:
+            wanted = False
+        if bool(item.get_closest_marker("faults")) != config.getoption("--faults"):
             wanted = False
         (kept if wanted else dropped).append(item)
     items[:] = kept

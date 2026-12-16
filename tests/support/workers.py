@@ -45,9 +45,11 @@ async def eventually(condition: Callable[[], bool]) -> None:
             await asyncio.sleep(0.005)
 
 
-async def until(condition: Callable[[], Awaitable[bool]]) -> None:
+async def until(
+    condition: Callable[[], Awaitable[bool]], *, timeout_seconds: float = DEADLINE_SECONDS
+) -> None:
     """Wait for something that has to be read from the database."""
-    async with asyncio.timeout(DEADLINE_SECONDS):
+    async with asyncio.timeout(timeout_seconds):
         while True:
             if await condition():
                 return
