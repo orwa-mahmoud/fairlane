@@ -47,6 +47,8 @@ def test_leap_day_is_found_across_a_century_without_one() -> None:
 
 @pytest.fixture
 def no_time_zone_data(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    for name in [name for name in sys.modules if name.partition(".")[0] == "tzdata"]:
+        monkeypatch.delitem(sys.modules, name)
     monkeypatch.setitem(sys.modules, "tzdata", None)
     zoneinfo.reset_tzpath(to=())
     ZoneInfo.clear_cache()

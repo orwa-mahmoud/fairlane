@@ -9,7 +9,6 @@ import asyncio
 import logging
 import os
 import random
-import sys
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -21,15 +20,13 @@ import pytest
 from fairlane import Client, Job, JobState, Resolution, Retention
 from support.databases import Database
 from support.fault_jobs import Work, read_trace, repeatable, send_once
-from support.processes import pause, resume
+from support.processes import PYTHON, PYTHON_ENVIRONMENT, TESTS, pause, resume
 from support.reconcile import reconcile
 from support.workers import until
 
 pytestmark = pytest.mark.faults
 logger = logging.getLogger(__name__)
 
-TESTS = Path(__file__).parents[1]
-COMMAND = Path(sys.executable).with_name("fairlane")
 LEASE_SECONDS = 1.0
 POLL_SECONDS = 0.1
 WORKERS = 3
@@ -46,6 +43,7 @@ class Fleet:
     def __init__(self, url: str) -> None:
         self._environment = {
             **os.environ,
+            **PYTHON_ENVIRONMENT,
             "FAIRLANE_DATABASE_URL": url,
             "FAIRLANE_LEASE_SECONDS": str(LEASE_SECONDS),
             "FAIRLANE_POLL_SECONDS": str(POLL_SECONDS),
@@ -56,7 +54,9 @@ class Fleet:
 
     async def start(self, name: str) -> None:
         self._processes[name] = await asyncio.create_subprocess_exec(
-            COMMAND,
+            PYTHON,
+            "-m",
+            "fairlane",
             "worker",
             "support.fault_jobs:jobs",
             "--name",

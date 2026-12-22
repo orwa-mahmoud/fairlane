@@ -14,9 +14,15 @@ if sys.platform == "win32":
 
     STOP_SIGNAL = signal.CTRL_BREAK_EVENT
     OWN_GROUP = subprocess.CREATE_NEW_PROCESS_GROUP
+    # The python.exe of a virtual environment only starts this one, which would be the process to
+    # kill or pause. The variable makes it use the environment.
+    PYTHON = getattr(sys, "_base_executable", sys.executable)
+    PYTHON_ENVIRONMENT = {"__PYVENV_LAUNCHER__": sys.executable}
 else:
     STOP_SIGNAL = signal.SIGTERM
     OWN_GROUP = 0
+    PYTHON = sys.executable
+    PYTHON_ENVIRONMENT: dict[str, str] = {}
 
 TESTS = Path(__file__).parents[1]
 
