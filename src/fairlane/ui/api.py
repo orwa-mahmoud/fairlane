@@ -2,7 +2,7 @@
 
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, fields, replace
-from http import HTTPMethod
+from http import HTTPMethod, HTTPStatus
 from typing import Final
 
 from fairlane.domain.jobs.entities import ALL, Job, JobState, Resolution
@@ -22,6 +22,8 @@ from fairlane.sdk.documents import (
 )
 from fairlane.ui.access import EVERYONE, Access, Action, Whose
 from fairlane.ui.fields import Body, Query
+from fairlane.ui.live import Live, Stream
+from fairlane.ui.web import RequestError
 
 JOB_ACTIONS: Final = (Action.VIEW_DATA, Action.RETRY, Action.CANCEL, Action.RESOLVE)
 SCHEDULE_ACTIONS: Final = (Action.PAUSE_SCHEDULE, Action.DELETE_SCHEDULE)
@@ -37,22 +39,33 @@ class Call:
     access: Access
     query: Query
     body: Body
+    live: Live
 
 
 @dataclass(frozen=True, slots=True)
 class Route:
     """What answers an address, and the fields it takes."""
 
-    answer: Callable[[Call], Awaitable[Document]]
+    answer: Callable[[Call], Awaitable[Document | Stream]]
     query: tuple[str, ...] = ()
     body: tuple[str, ...] = ()
 
 
 async def show_actions(call: Call) -> Document:
-    """Say who the user is and what they may do with the work of a tenant and an owner."""
+    """Say who the user is, what they may do with some work, and how the page stays up to date."""
     whose = call.query.whose()
     user = await call.access.require(Action.VIEW, whose)
-    return {"user": user, "actions": await call.access.allowed(Action, whose)}
+    allowed = await call.access.allowed(Action, whose)
+    return {"user": user, "actions": allowed, "live": call.live}
+
+
+async def follow_changes(call: Call) -> Stream:
+    """Keep telling a page that shows the work of a tenant and an owner when to load it again."""
+    whose = call.query.whose()
+    await call.access.require(Action.VIEW, whose)
+    if call.live is not Live.SSE:
+        raise RequestError(HTTPStatus.NOT_FOUND, 'This needs live="sse" where the API is mounted.')
+    return Stream(call.client.watch, whose)
 
 
 async def list_jobs(call: Call) -> Document:
@@ -256,6 +269,7 @@ _AGES: Final = tuple(field.name for field in fields(Retention))
 
 ROUTES: Final[Mapping[str, Mapping[str, Route]]] = {
     "/api/actions": {HTTPMethod.GET: Route(show_actions, _WHOSE)},
+    "/api/changes": {HTTPMethod.GET: Route(follow_changes, _WHOSE)},
     "/api/jobs": {
         HTTPMethod.GET: Route(list_jobs, (*_WHOSE, "state", "kind", "id", "before", "limit"))
     },

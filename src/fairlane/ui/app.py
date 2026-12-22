@@ -22,6 +22,7 @@ from fairlane.sdk.documents import Document
 from fairlane.ui.access import Access, Guard
 from fairlane.ui.api import ROUTES, Call, Route
 from fairlane.ui.fields import Body, Query
+from fairlane.ui.live import Live, Stream
 from fairlane.ui.web import (
     Application,
     Message,
@@ -46,7 +47,9 @@ STATUS_OF: Final[dict[type[FairlaneError], HTTPStatus]] = {
 """Errors whose own message tells the user what to do."""
 
 
-def fairlane_ui(client: Client, *, guard: Guard, origins: Collection[str] = ()) -> Application:
+def fairlane_ui(
+    client: Client, *, guard: Guard, origins: Collection[str] = (), live: Live = Live.POLL
+) -> Application:
     """Return the admin API as an ASGI application, to mount at an address of your choice.
 
     ``guard`` is asked before every action whether the user behind the request may take it. An
@@ -54,6 +57,10 @@ def fairlane_ui(client: Client, *, guard: Guard, origins: Collection[str] = ()) 
 
     Requests that a page of another website sends are refused. When your own pages have another
     address than the API, name theirs in ``origins``, such as ``https://app.example.com``.
+
+    ``live`` says how an open page learns about changes. ``Live.SSE`` keeps one connection open for
+    each visible page. A server that stops waits for open connections, so give it a limit, for
+    example ``uvicorn --timeout-graceful-shutdown 5``. The pages connect again by themselves.
     """
     for origin in origins:
         parts = urlsplit(origin)
@@ -61,7 +68,9 @@ def fairlane_ui(client: Client, *, guard: Guard, origins: Collection[str] = ()) 
             raise ConfigurationError(
                 f"{origin!r} is not an origin. Write it like https://app.example.com."
             )
-    return _AdminApi(client, guard, frozenset(origins))
+    if live not in tuple(Live):
+        raise ConfigurationError(f"live must be one of: {', '.join(Live)}.")
+    return _AdminApi(client, guard, frozenset(origins), Live(live))
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +78,7 @@ class _AdminApi:
     client: Client
     guard: Guard
     origins: frozenset[str]
+    live: Live
 
     async def __call__(self, scope: Message, receive: Receive, send: Send) -> None:
         if scope["type"] == "websocket":
@@ -79,7 +89,7 @@ class _AdminApi:
             raise ValueError(f"The admin API does not serve {scope['type']!r}.")
         request = Request(scope)
         try:
-            document = await self._answer(request, receive)
+            answer = await self._answer(request, receive)
         except RequestError as exc:
             await respond(send, exc.status, {"error": str(exc)}, headers=exc.headers)
         except tuple(STATUS_OF) as exc:
@@ -90,15 +100,20 @@ class _AdminApi:
             message = "The jobs cannot be read or changed at the moment. Try again in a minute."
             await respond(send, HTTPStatus.SERVICE_UNAVAILABLE, {"error": message})
         else:
-            await respond(send, HTTPStatus.OK, document)
+            if isinstance(answer, Stream):
+                await answer.run(receive, send)
+            else:
+                await respond(send, HTTPStatus.OK, answer)
 
-    async def _answer(self, request: Request, receive: Receive) -> Document:
+    async def _answer(self, request: Request, receive: Receive) -> Document | Stream:
         refuse_other_websites(request, self.origins)
         route = _route(request)
         query = Query(request.scope.get("query_string") or b"", route.query)
         body = Body(await read_body(request, receive), route.body)
         access = Access(self.guard, request)
-        return await route.answer(Call(client=self.client, access=access, query=query, body=body))
+        return await route.answer(
+            Call(client=self.client, access=access, query=query, body=body, live=self.live)
+        )
 
 
 def _route(request: Request) -> Route:
