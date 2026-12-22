@@ -12,11 +12,15 @@ class JobChange:
     """A job that is new or has changed, without its data."""
 
     job_id: str
+    """The job's id, for ``Client.get``."""
     kind: str
+    """The name its handler is registered under."""
     state: JobState
     """The state when the change was found. A job that changed twice is found once."""
     tenant: str | None
+    """The tenant it belongs to, if any."""
     owner: str | None
+    """The user it was started for, if any."""
 
 
 class ChangeFinder(Protocol):

@@ -96,7 +96,7 @@ label > span { font-size: 0.8125rem; color: var(--_quiet); }
 
 .filters { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; padding: 0.875rem 1.25rem 1rem; }
 .show-filters { display: none; }
-.filters label { flex: 1 1 9rem; max-width: 17rem; display: grid; gap: 0.2rem; }
+.filters label { flex: 1 1 7rem; max-width: 17rem; display: grid; gap: 0.2rem; }
 
 /* Why jobs failed. */
 .reasons { padding: 0 1.25rem 1rem; }
@@ -220,15 +220,17 @@ kbd { font: 600 0.8125rem var(--_mono); }
 .periods { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
 
 @container fairlane (max-width: 62rem) {
-  .counts { flex-wrap: wrap; row-gap: 0.75rem; }
+  .counts { flex-wrap: wrap; gap: 0.75rem 1rem; }
+  .count { min-width: 5rem; padding-inline: 0.5rem; }
+  .activity { flex: 1 1 100%; grid-template-columns: auto 1fr; align-items: end; gap: 1rem; }
+  .activity svg { height: 1.75rem; }
   .split.opened { display: block; }
   .split.opened .list, :is(.overview, .filters, .reasons):has(~ .opened) { display: none; }
   .detail { border: 0; border-top: 1px solid var(--_line); max-height: none; position: static; }
 }
 @container fairlane (max-width: 42rem) {
   .top, .filters, .overview, .reasons { padding-inline: 1rem; }
-  .activity { flex: 1 1 100%; }
-  .activity svg { height: 1.5rem; }
+  .activity { grid-template-columns: 1fr; gap: 0.375rem; }
   .fresh .keys-help { display: none; }
   .top { gap: 0.5rem; flex-wrap: nowrap; }
   .tabs { gap: 1rem; }

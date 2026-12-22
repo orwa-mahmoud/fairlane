@@ -11,8 +11,11 @@ PERIODS: Final = 30
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Activity:
-    """The jobs that ended in one period of ``PERIOD``."""
+    """How many jobs ended in two minutes of the last hour."""
 
     starts_at: datetime
+    """When the two minutes began."""
     succeeded: int
+    """Jobs that succeeded in them."""
     failed: int
+    """Jobs that failed for good in them."""
