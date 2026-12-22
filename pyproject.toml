@@ -58,7 +58,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "{checks,tools/*}.py" = ["PLW1510", "S603", "T20"] # Runs fixed commands and reads their status itself.
-"benchmarks/*" = ["S311", "S603", "T20"] # A developer's tool that prints and runs fixed commands.
+"benchmarks/*" = ["S311", "S603", "T20"] # Developer's tools that print and run fixed commands.
 "examples/*" = ["T20"] # Examples print what they show.
 "src/fairlane/cli/*" = ["T20"] # The command line interface writes to the terminal.
 "src/fairlane/bootstrap/{stores,wakeups}.py" = ["PLC0415"] # Loads only what was selected.

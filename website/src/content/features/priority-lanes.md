@@ -51,4 +51,4 @@ the front by asking for the highest number.
 ## Why nothing starves
 
 Waiting raises a job's rank step by step, by default one step for every five seconds. An old job with a low priority passes a new one with a
-high priority in the end. Large jobs are protected too: after 30 seconds the job whose turn it is may collect capacity until it fits.
+high priority in the end. [How the next job is chosen](/features/choosing-the-next-job/) shows all rules together. Large jobs are protected too: after 30 seconds the job whose turn it is may collect capacity until it fits.

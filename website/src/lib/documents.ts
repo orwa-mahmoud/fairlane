@@ -1,5 +1,6 @@
 /** The repository's own documents and the pages they become. */
 
+
 export interface DocumentPage {
   id: string;
   /** The path of the source below the repository's root. */
