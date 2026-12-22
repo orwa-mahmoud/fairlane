@@ -14,10 +14,10 @@ misses a sample is named and left out. p95 needs 20 samples and p99 needs 100.
 
 ## What was measured
 
-On an Apple M1 Max with Python 3.12, two or three trials each, with no CPU or memory limit and other
-programs running. The servers ran in containers on the same machine: PostgreSQL 17, MySQL 8.4 and SQL
-Server 2022. These figures show orders of magnitude, not limits. SQL Server ran under processor
-emulation, so expect it to be faster on a real server.
+On 16 December 2026, with Fairlane 0.1.0 and Python 3.12 on an Apple M1 Max, in two or three trials
+each, with no CPU or memory limit and other programs running. The servers ran in containers on the
+same machine: PostgreSQL 17, MySQL 8.4 and SQL Server 2022. These figures show orders of magnitude,
+not limits. SQL Server ran under processor emulation, so expect it to be faster on a real server.
 
 Median and 95th percentile:
 

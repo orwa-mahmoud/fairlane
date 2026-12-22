@@ -1,6 +1,6 @@
 # Fairlane
 
-Background jobs for asyncio, kept in the database your application already uses.
+Background jobs for asyncio that are fair to every customer, kept in your own SQL database.
 
 - **Submit a job inside your own transaction.** It exists when you commit and never if you roll
   back. Repeating a request returns the same job.
