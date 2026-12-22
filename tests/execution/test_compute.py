@@ -138,10 +138,17 @@ async def test_cancelling_compute_work_kills_its_process(client: Client) -> None
         assert child not in multiprocessing.active_children()
 
 
+@pytest.fixture
+def large_worker() -> bytes:
+    """Memory that the worker, which is this process, holds while its children start."""
+    return b"x" * (150 * 1024 * 1024)
+
+
+@pytest.mark.usefixtures("large_worker")
 async def test_child_that_grew_is_replaced(client: Client) -> None:
     async with running(client, jobs, role=ONE_CHILD):
         pids = []
-        for megabytes in (200, 1):
+        for megabytes in (100, 1):
             submitted = await client.enqueue(hoard, Order(megabytes), tenant="acme")
             pids.append((await finished(client, submitted.job_id)).outcome.result)
     assert pids[0] != pids[1]

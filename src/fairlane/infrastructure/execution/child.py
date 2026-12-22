@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from importlib import import_module
 from multiprocessing import parent_process
 from multiprocessing.connection import Connection, wait
+from pathlib import Path
 from typing import Any
 
 if sys.platform != "win32":
@@ -108,7 +109,12 @@ def _exit_with_parent() -> None:
 
 
 def _peak_mib() -> int:
+    """Measure this process alone. On Linux, getrusage includes the peak of the worker."""
     if sys.platform == "win32":
         return 0
+    if sys.platform == "linux":
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) // KIBIBYTE
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return peak // MEBIBYTE if sys.platform == "darwin" else peak // KIBIBYTE
