@@ -41,7 +41,7 @@ async def test_welcome(tmp_path):
     assert welcome.results.decode(done.outcome.result) == "Hello, Ada!"
 ```
 
-It needs an async plugin such as `pytest-asyncio` or `anyio`. `client.wait` returns when the job has settled, so there is
+It needs an async plugin such as [`pytest-asyncio`](https://pytest-asyncio.readthedocs.io/en/stable/) or `anyio`. `client.wait` returns when the job has settled, so there is
 nothing to sleep for.
 
 ## Test the failure too

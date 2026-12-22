@@ -36,6 +36,12 @@ def test_internal_links_lead_somewhere(document: Path) -> None:
     assert broken == []
 
 
+def test_readme_links_work_outside_the_repository() -> None:
+    """The package index shows the README too, and has none of the files beside it."""
+    links = LINK.findall((ROOT / "README.md").read_text(encoding="utf-8"))
+    assert [link for link in links if not link.startswith(("https://", "#"))] == []
+
+
 def code_block(document: str, language: str, containing: str) -> str:
     blocks = re.findall(
         rf"```{language}\n(.*?)```", (ROOT / document).read_text(encoding="utf-8"), re.DOTALL
@@ -113,6 +119,7 @@ def test_readme_quickstart_works_as_written(tmp_path: Path) -> None:
                 "after resolving: succeeded, letters sent: 1",
             ],
         ),
+        ("tenants.py", ["globex: 1 job finished after 0.", "of 100 jobs still wait"]),
         ("reports.py", ["reply after 0.", "report: succeeded", 'kind="reply"']),
     ],
 )

@@ -12,7 +12,7 @@ answer: "Write a job in the same transaction as your change, and let its handler
 You save an order and publish `order.placed`. Two systems cannot commit together. If you publish first, the order may roll back. If you
 commit first, the program may die before it publishes.
 
-The outbox pattern stores the event as a row in the same transaction, and a separate process publishes it later. Written by hand,
+The [outbox pattern](https://microservices.io/patterns/data/transactional-outbox.html) stores the event as a row in the same transaction, and a separate process publishes it later. Written by hand,
 that needs a table, a relay that polls it, locking between relays, retries and cleaning up.
 
 ## A job is an outbox entry

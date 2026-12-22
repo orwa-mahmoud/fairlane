@@ -87,6 +87,7 @@ export interface ExampleProgram {
 }
 
 export const EXAMPLES: ExampleProgram[] = [
+  { file: "examples/tenants.py", title: "Let a second tenant pass a backlog" },
   { file: "examples/transaction.py", title: "Store an order and its job together" },
   { file: "examples/reports.py", title: "Keep replies fast while reports run" },
   { file: "examples/recovery.py", title: "Repair failed and uncertain jobs" },
@@ -98,6 +99,7 @@ export function siteAddress(target: string): string | undefined {
   const name = path.replace(/^(\.\.\/|\.\/)+/, "");
   const below = (id: string) => `/docs/${id}/${anchor ? `#${anchor}` : ""}`;
   if (name === "README.md") return "/";
+  if (name.startsWith("images/")) return `/${name}`;
   if (name === "examples" || name.startsWith("examples/")) {
     const program = name.split("/")[1]?.replace(".py", "");
     return `/docs/examples/${program ? `#${program}` : ""}`;

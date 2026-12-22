@@ -52,7 +52,8 @@ A client opens at most `FAIRLANE_POOL_SIZE` connections, five by default, howeve
 | 4 PostgreSQL workers | 24 |
 | Together, before your application's own pools | 39 |
 
-Compare the sum with what the database allows. PostgreSQL allows 100 unless you change `max_connections`.
+Compare the sum with what the database allows. PostgreSQL usually allows 100 unless you change
+[`max_connections`](https://www.postgresql.org/docs/current/runtime-config-connection.html).
 
 ## Watch it
 

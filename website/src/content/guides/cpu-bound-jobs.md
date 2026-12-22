@@ -10,7 +10,8 @@ answer: Register the job with profile=Profile.COMPUTE and write a plain function
 ## The problem
 
 Async handlers share one event loop. While one of them renders a report for four seconds, no other handler
-moves, no lease is renewed and no reply is sent.
+moves, no lease is renewed and no reply is sent. Python's own documentation
+[warns about it](https://docs.python.org/3/library/asyncio-dev.html#running-blocking-code).
 
 ## Move the work to a child process
 

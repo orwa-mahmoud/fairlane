@@ -359,6 +359,18 @@ pre[data-language="console"] {
   font-size: 0.9375rem;
 }
 
+/* All pictures have this shape, so nothing moves when one arrives. */
+.prose img {
+  display: block;
+  width: 100%;
+  max-width: 40rem;
+  aspect-ratio: 3 / 2;
+}
+
+.prose p:has(> img) {
+  margin-block: 1.75rem;
+}
+
 .prose blockquote {
   margin-inline: 0;
   padding: 0.9rem 1.2rem;

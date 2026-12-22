@@ -1,5 +1,5 @@
 ---
-import { article, trail } from "../lib/schema";
+import { article, plainPage, trail } from "../lib/schema";
 import { allPages, modified, topicsOf, type Page } from "../lib/pages";
 import { TOPICS, type Section } from "../lib/topics";
 import { REPOSITORY } from "../site.mjs";
@@ -22,10 +22,11 @@ const place = siblings.findIndex(({ route }) => route === page.route);
 const [before, after] = [siblings[place - 1], siblings[place + 1]];
 const contents = headings.filter(({ depth }) => depth === 2);
 const day = new Date(modified(page)).toLocaleDateString("en-GB", { dateStyle: "long", timeZone: "UTC" });
+const about = page.group === "Project" ? plainPage(page) : article(page);
 const source = `${REPOSITORY}/blob/main/${page.sources[0]}`;
 ---
 
-<Base page={page} schema={[article(page), trail(...(parent ? [parent] : []), page)]}>
+<Base page={page} schema={[about, trail(...(parent ? [parent] : []), page)]}>
   <div class="wrap frame">
     <aside class="pages" data-pagefind-ignore>
       <nav aria-label={page.group}>

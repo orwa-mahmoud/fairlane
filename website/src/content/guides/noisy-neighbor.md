@@ -18,6 +18,9 @@ A [tenant](/features/multi-tenant-jobs/) is one company or workspace of an app t
 | Runs several large jobs at once | The worker gets slow or is killed | A CPU and memory budget |
 | Uses up the quota of an outside service | Their calls are refused | A limit for each tenant |
 
+The name is used for every shared system, not only for queues. Microsoft lists it among the
+[antipatterns of cloud design](https://learn.microsoft.com/en-us/azure/architecture/antipatterns/noisy-neighbor/noisy-neighbor).
+
 ## A backlog: take turns
 
 Name the tenant when you submit a job:
@@ -27,6 +30,10 @@ await client.enqueue(export, Export(year=2026), tenant="acme")
 ```
 
 The tenant with the fewest running jobs goes first, however many jobs another one has waiting.
+
+![Two plans for three slots. By arrival, the job of globex runs after all twelve jobs of acme. In turns, it runs in the next free slot after the first three.](/images/turns.svg)
+
+The [example with two tenants](/docs/examples/#tenants) shows it on your own computer.
 
 ## Long jobs: set a limit
 
@@ -80,6 +87,18 @@ fairlane list --state running --tenant acme
 ```
 
 The [metrics](/features/metrics/) show how long the oldest job of each lane has waited. They contain no tenant names.
+
+## Which other systems give tenants turns?
+
+Three other systems have turns or shares as well:
+
+| System | How | What it leaves to you |
+| --- | --- | --- |
+| [Amazon SQS fair queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fair-queues.html) | A message group names the tenant. When one has far more messages in work than the others, theirs are delivered first | It does not limit how much one tenant may consume |
+| [Temporal](https://docs.temporal.io/design-patterns/fairness) | A fairness key and a weight with each task | Fairness does not count how long a task runs, or CPU and memory |
+| [pgsq](https://github.com/kafkaigiken/pgsq) for Django's Tasks | A number of slots for each tenant, three unless you change it | It works with Django only |
+
+Taken from their documentation on 22 December 2026.
 
 ## What tenants still share
 

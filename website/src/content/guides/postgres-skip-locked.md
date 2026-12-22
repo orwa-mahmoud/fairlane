@@ -22,7 +22,8 @@ RETURNING *;
 ```
 
 Two workers that run it at the same moment get two different jobs. PostgreSQL has had `SKIP LOCKED` since version 9.5 and MySQL since version 8.0. SQL Server has the
-`READPAST` hint.
+`READPAST` hint. The manuals of [PostgreSQL](https://www.postgresql.org/docs/current/sql-select.html), [MySQL](https://dev.mysql.com/doc/refman/8.4/en/innodb-locking-reads.html)
+and [SQL Server](https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-table) all name queues as the use for it.
 
 ## What it does not do
 

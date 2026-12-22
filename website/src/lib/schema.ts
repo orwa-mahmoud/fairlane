@@ -19,6 +19,17 @@ export function trail(...pages: Pick<Page, "label" | "route">[]) {
   };
 }
 
+/** A page about the site itself. */
+export function plainPage({ title, description, route }: Page) {
+  return {
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    name: title,
+    description,
+    url: address(route),
+  };
+}
+
 export function article(page: Page) {
   return {
     "@context": "https://schema.org",

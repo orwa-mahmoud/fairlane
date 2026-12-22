@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400" width="600" height="400" role="img" font-family="system-ui, sans-serif">
+<title>One job of globex behind twelve of acme</title>
+<rect width="600" height="400" rx="10" fill="#0d1c16"/>
+<text x="24" y="38" font-size="19" fill="#e6f0ea" font-weight="600">One job of globex behind twelve of acme</text>
+<text x="24" y="62" font-size="15" fill="#93aca0">An illustration, not a measurement</text>
+<text x="24" y="106" font-size="16" fill="#e6f0ea" font-weight="600">By arrival: globex waits for the whole backlog</text>
+<rect x="24" y="120" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="75" y="137" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="24" y="150" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="75" y="167" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="24" y="180" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="75" y="197" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="132" y="120" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="183" y="137" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="132" y="150" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="183" y="167" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="132" y="180" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="183" y="197" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="240" y="120" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="291" y="137" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="240" y="150" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="291" y="167" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="240" y="180" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="291" y="197" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="348" y="120" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="399" y="137" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="348" y="150" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="399" y="167" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="348" y="180" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="399" y="197" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="456" y="120" width="102" height="24" rx="4" fill="#b98f35"/>
+<text x="507" y="137" font-size="14" fill="#0d1c16" text-anchor="middle" font-weight="600">globex</text>
+<text x="24" y="250" font-size="16" fill="#e6f0ea" font-weight="600">In turns: globex gets the next free slot</text>
+<rect x="24" y="264" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="75" y="281" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="24" y="294" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="75" y="311" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="24" y="324" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="75" y="341" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="132" y="264" width="102" height="24" rx="4" fill="#b98f35"/>
+<text x="183" y="281" font-size="14" fill="#0d1c16" text-anchor="middle" font-weight="600">globex</text>
+<rect x="132" y="294" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="183" y="311" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="132" y="324" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="183" y="341" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="240" y="264" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="291" y="281" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="240" y="294" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="291" y="311" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="240" y="324" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="291" y="341" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="348" y="264" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="399" y="281" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="348" y="294" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="399" y="311" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="348" y="324" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="399" y="341" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<rect x="456" y="264" width="102" height="24" rx="4" fill="#21392e"/>
+<text x="507" y="281" font-size="14" fill="#93aca0" text-anchor="middle" font-weight="600">acme</text>
+<text x="24" y="380" font-size="14" fill="#93aca0">Three slots, one row each. Time runs to the right.</text>
+</svg>
