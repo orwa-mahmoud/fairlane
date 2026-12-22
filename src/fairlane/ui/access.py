@@ -77,13 +77,13 @@ class Access:
             ) from exc
         return name
 
-    async def require(
-        self, action: Action, whose: Whose, *, refusal: str = "You are not allowed to do this."
-    ) -> str:
+    async def require(self, action: Action, whose: Whose, *, refusal: str | None = None) -> str:
         """Return the user's name, or refuse the request."""
         name = await self.user(action, whose)
         if name is None:
-            raise RequestError(HTTPStatus.FORBIDDEN, refusal)
+            what = "see" if action in (Action.VIEW, Action.VIEW_DATA) else "do"
+            message = refusal or f"You are not allowed to {what} this."
+            raise RequestError(HTTPStatus.FORBIDDEN, message)
         return name
 
     async def allowed(self, actions: Iterable[Action], whose: Whose) -> list[Action]:

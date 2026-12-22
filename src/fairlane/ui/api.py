@@ -58,6 +58,7 @@ async def show_actions(call: Call) -> Document:
 async def list_jobs(call: Call) -> Document:
     whose, limit = call.query.whose(), call.query.number("limit") or JOBS_ON_A_PAGE
     states, kind = call.query.members("state", JobState), call.query.text("kind")
+    job_id = call.query.text("id")
     before = call.query.number("before")
     await call.access.require(Action.VIEW, whose)
     jobs = await call.client.jobs(
@@ -65,6 +66,7 @@ async def list_jobs(call: Call) -> Document:
         owner=call.query.owner(),
         states=states,
         kind=kind,
+        job_id=job_id,
         before=before,
         limit=limit,
     )
@@ -254,7 +256,7 @@ _AGES: Final = tuple(field.name for field in fields(Retention))
 
 ROUTES: Final[Mapping[str, Mapping[str, Route]]] = {
     "/api/actions": {HTTPMethod.GET: Route(show_actions, _WHOSE)},
-    "/api/jobs": {HTTPMethod.GET: Route(list_jobs, (*_WHOSE, "state", "kind", "before", "limit"))},
+    "/api/jobs": {HTTPMethod.GET: Route(list_jobs, (*_WHOSE, "state", "kind", "id", "before", "limit"))},
     "/api/counts": {HTTPMethod.GET: Route(count_jobs, (*_WHOSE, "stop_at"))},
     "/api/job": {HTTPMethod.GET: Route(show_job, _JOB)},
     "/api/job/data": {HTTPMethod.GET: Route(show_data, _JOB)},

@@ -329,7 +329,7 @@ export class FairlaneUi extends Element {
       case "ask":
         return this._ask(about);
       case "closeQuestion":
-        return this._dialog.close();
+        return this._closeQuestion();
       case "pause":
       case "resume":
         return this._changeSchedule(name);
@@ -415,6 +415,11 @@ export class FairlaneUi extends Element {
     this._dialog.showModal();
   }
 
+  _closeQuestion() {
+    this._question = undefined;
+    this._dialog.close();
+  }
+
   /** @param {Event} event */
   async _submitted(event) {
     event.preventDefault();
@@ -429,7 +434,7 @@ export class FairlaneUi extends Element {
       const message = await this._carryOut(question, said);
       if (message) {
         this._message = message;
-        this._dialog.close();
+        this._closeQuestion();
       }
     } catch (error) {
       if (!(error instanceof RequestError)) throw error;
@@ -525,10 +530,8 @@ export class FairlaneUi extends Element {
       return;
     }
     clearTimeout(this._typing);
-    this._typing = setTimeout(
-      () => this._filter({ [input.name]: input.value.trim() }),
-      TYPING_PAUSE,
-    );
+    this._filters = { ...this._filters, [input.name]: input.value.trim() };
+    this._typing = setTimeout(() => this._filter({}), TYPING_PAUSE);
   }
 
   /** @param {Event} event */
