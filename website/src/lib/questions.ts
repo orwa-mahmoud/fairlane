@@ -44,7 +44,7 @@ export const QUESTIONS: { question: string; answer: string }[] = [
   {
     question: "Does it run on Windows?",
     answer:
-      "The library and the worker support Linux, macOS and Windows. Recurring jobs in zones other than UTC need the `tzdata` package on Windows. [Stopping a worker](/docs/workers/#shutdown) uses Ctrl-Break there.",
+      "The library and the worker support Linux, macOS and Windows. On Windows the time zone data for recurring jobs is installed with Fairlane. [Stopping a worker](/docs/workers/#shutdown) uses Ctrl-Break there.",
   },
   {
     question: "Where are payloads stored, and are they encrypted?",

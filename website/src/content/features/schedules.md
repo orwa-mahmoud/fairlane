@@ -48,5 +48,5 @@ By default a schedule runs once for everything it missed.
 
 ## Time zone data
 
-Zones other than `UTC` need time zone data. Windows has none, and small container images often leave it out.
-Install the `tzdata` package from PyPI or your system's.
+Zones other than `UTC` need time zone data. On Windows it is installed with Fairlane. Other systems have their own,
+but small container images often leave it out. Install the `tzdata` package there, from PyPI or your system's.

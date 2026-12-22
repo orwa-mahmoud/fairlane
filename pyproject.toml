@@ -17,7 +17,9 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Typing :: Typed",
 ]
-dependencies = []
+dependencies = [
+    "tzdata>=2026.1; sys_platform == 'win32'", # Windows has no time zone data of its own.
+]
 
 [project.optional-dependencies]
 postgres = ["asyncpg>=0.32"]

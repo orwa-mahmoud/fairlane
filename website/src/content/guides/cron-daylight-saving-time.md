@@ -43,8 +43,8 @@ runs = preview(
 
 ## Time zone data
 
-The rules for zones come from the operating system, and governments change them. Keep the system's data or the `tzdata` package up to date. Windows and many
-small container images have none, so install `tzdata` there.
+Governments change the rules for zones, so the data has to be kept up to date. On Linux and macOS it comes with the system. On Windows it is the `tzdata`
+package, which is installed with Fairlane. Small container images often have none, so install `tzdata` there.
 
 ## A simple precaution
 

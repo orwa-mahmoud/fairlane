@@ -3,7 +3,7 @@ order: 4
 label: SQLite
 title: SQLite job queue for Python asyncio
 description: Run background jobs from one SQLite file with nothing to install but the library. Good for one host, with transactions and recovery included.
-answer: Fairlane keeps jobs in one SQLite file and needs nothing beyond Python's standard library. Every process on the same host can submit and run jobs.
+answer: Fairlane keeps jobs in one SQLite file and uses the driver in Python's standard library. Every process on the same host can submit and run jobs.
 install: fairlane
 url: sqlite:///jobs.sqlite3
 wake: Polling, at once in the same process
