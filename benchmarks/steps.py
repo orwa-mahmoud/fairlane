@@ -1,5 +1,6 @@
 """Where the time of one job goes: each call of the store, its statements and its commits."""
 
+import asyncio
 import re
 import time
 from collections import defaultdict
@@ -11,15 +12,34 @@ from typing import Any, Final
 from unittest.mock import patch
 
 from benchmarks.measure import Trial, measured
-from benchmarks.workloads import Request, Site, fill, registry, until, working
+from benchmarks.workloads import (
+    Request,
+    Site,
+    fill,
+    registry,
+    submit,
+    until,
+    warm_up,
+    working,
+)
 from fairlane import Client, JobState
 from fairlane.domain.scheduling.weighted_picker import WeightedPicker
 from fairlane.infrastructure.persistence.sql_base import SqlBase
 
-CALLS: Final = ("ready", "claim", "settle", "reclaim", "cancel_requests", "run_schedules")
-"""What a worker asks of its store on behalf of ordinary jobs."""
+CALLS: Final = (
+    "enqueue",
+    "ready",
+    "claim",
+    "settle",
+    "reclaim",
+    "cancel_requests",
+    "run_schedules",
+)
+"""What a client and a worker ask of their store on behalf of ordinary jobs."""
 SESSIONS: Final = ("_read", "_read_queue", "_write")
 """Where a store lends a connection, for one transaction."""
+PAUSE_SECONDS: Final = 0.1
+"""Between two single jobs, so that the first has ended and the worker waits again."""
 _STATEMENT: Final = re.compile(r"\W*(\w+)(?:.*?\bfairlane_(\w+))?", re.DOTALL)
 
 _call: ContextVar[str] = ContextVar("call", default="other")
@@ -56,14 +76,39 @@ async def steps(site: Site, trial: Trial) -> None:
             ):
                 await until(lambda: len(site.started) >= options.jobs)
         counts = await client.counts(tenant="a")
-    trial.completed_jobs = done = counts[JobState.SUCCEEDED]
+    trial.completed_jobs = counts[JobState.SUCCEEDED]
+    _note(trial, watch)
+    trial.expected_samples = options.jobs
+    for started in sorted(site.started.values())[: options.jobs]:
+        trial.add("start after the worker began", started - began)
+
+
+async def idle_steps(site: Site, trial: Trial) -> None:
+    """Split the time from a submission to the start into steps, with a worker that has no work."""
+    jobs = registry(site)
+    watch = Stopwatch()
+    trial.expected_samples = min(site.options.jobs, 100)
+    async with site.client() as client:
+        await client.migrate()
+        async with working(client, jobs, tasks=site.options.concurrency):
+            await warm_up(site, client, jobs)
+            with watched(client, watch), measured(trial, [client]):
+                for _ in range(trial.expected_samples):
+                    before = time.monotonic()
+                    ((_, job_id),) = await submit(client, jobs, [Request("a", None)])
+                    await until(partial(site.started.__contains__, job_id))
+                    trial.add("start delay", site.started[job_id] - before)
+                    trial.completed_jobs += 1
+                    await asyncio.sleep(PAUSE_SECONDS)
+    _note(trial, watch)
+
+
+def _note(trial: Trial, watch: Stopwatch) -> None:
+    done = trial.completed_jobs
     trial.figures["processor, ms a job"] = 1000 * trial.cost["cpu_seconds"] / done
     for step, seconds in sorted(watch.seconds.items()):
         trial.figures[f"{step}, ms a job"] = 1000 * seconds / done
         trial.figures[f"{step}, times a job"] = watch.times[step] / done
-    trial.expected_samples = options.jobs
-    for started in sorted(site.started.values())[: options.jobs]:
-        trial.add("start after the worker began", started - began)
 
 
 @contextmanager

@@ -34,6 +34,7 @@ type Workload = Callable[[Site, Trial], Awaitable[None]]
 
 WORKLOADS: dict[str, Workload] = {
     "steps": steps.steps,
+    "idle-steps": steps.idle_steps,
     "idle-start": workloads.idle_start,
     "waits": workloads.waits,
     "second-tenant": workloads.second_tenant,

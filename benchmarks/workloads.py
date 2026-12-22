@@ -15,6 +15,7 @@ from typing import Any, Final
 
 from benchmarks.measure import Trial, measured
 from fairlane import (
+    ALL,
     Client,
     JobContext,
     JobRegistry,
@@ -25,6 +26,7 @@ from fairlane import (
     Settings,
     Worker,
 )
+from fairlane.domain.jobs.policies import FINISHED
 from fairlane.domain.scheduling.budget import WorkerBudget
 from fairlane.domain.scheduling.ports import SchedulingPolicy
 from fairlane.domain.scheduling.roles import WorkerRole
@@ -34,6 +36,7 @@ from support.fault_jobs import Work, read_trace, repeatable
 
 TESTS: Final = Path(__file__).parents[1] / "tests"
 ATTEMPTS_AFTER_LOSS: Final = 2
+SECONDS_BETWEEN_COUNTS: Final = 0.1
 WAIT_SECONDS: Final = 0.02
 """Stands in for a call to another service."""
 
@@ -150,6 +153,15 @@ async def drain(client: Client, job_ids: Sequence[tuple[str, str]], state: JobSt
     return reached
 
 
+async def _finished(client: Client, jobs: int) -> int:
+    """Wait until so many jobs have ended, asking seldom, and count those that succeeded."""
+    while True:
+        counts = await client.counts(tenant=ALL)
+        if sum(counts[state] for state in FINISHED) >= jobs:
+            return counts[JobState.SUCCEEDED]
+        await asyncio.sleep(SECONDS_BETWEEN_COUNTS)
+
+
 async def submit(
     client: Client,
     jobs: JobRegistry,
@@ -189,7 +201,7 @@ async def fill(
     return submitted
 
 
-async def _warm_up(site: Site, client: Client, jobs: JobRegistry) -> None:
+async def warm_up(site: Site, client: Client, jobs: JobRegistry) -> None:
     """Open connections and fill caches with jobs that are not measured."""
     submitted = await submit(client, jobs, [Request("warmup", None)] * site.warmup)
     await drain(client, submitted, JobState.SUCCEEDED)
@@ -205,7 +217,7 @@ async def idle_start(site: Site, trial: Trial) -> None:
     async with site.client() as local, site.client() as remote:
         await local.migrate()
         async with working(local, jobs, tasks=site.options.concurrency):
-            await _warm_up(site, local, jobs)
+            await warm_up(site, local, jobs)
             with measured(trial, [local, remote]):
                 for _ in range(trial.expected_samples):
                     for name, client in (("same process", local), ("other client", remote)):
@@ -227,7 +239,7 @@ async def waits(site: Site, trial: Trial) -> None:
     async with site.client() as client:
         await client.migrate()
         async with working(client, jobs, tasks=site.options.concurrency):
-            await _warm_up(site, client, jobs)
+            await warm_up(site, client, jobs)
         submitted = await fill(site, client, jobs, requests)
         with measured(trial, [client]):
             began = time.monotonic()
@@ -237,7 +249,8 @@ async def waits(site: Site, trial: Trial) -> None:
                 tasks=site.options.concurrency,
                 tenant_limit=site.options.tenant_limit,
             ):
-                trial.completed_jobs = await drain(client, submitted, JobState.SUCCEEDED)
+                trial.completed_jobs = await _finished(client, len(submitted) + site.warmup)
+                trial.completed_jobs -= site.warmup
         for _, job_id in submitted:
             if job_id in site.started:
                 trial.add("start after the worker began", site.started[job_id] - began)
@@ -305,7 +318,7 @@ async def delayed(site: Site, trial: Trial) -> None:
     async with site.client() as client:
         await client.migrate()
         async with working(client, jobs, tasks=trial.expected_samples):
-            await _warm_up(site, client, jobs)
+            await warm_up(site, client, jobs)
             with measured(trial, [client]):
                 soon = datetime.now(UTC) + timedelta(seconds=1)
                 submitted = [
@@ -336,7 +349,7 @@ async def renewals(site: Site, trial: Trial) -> None:
     async with site.client() as client:
         await client.migrate()
         async with working(client, jobs, tasks=site.options.concurrency):
-            await _warm_up(site, client, jobs)
+            await warm_up(site, client, jobs)
             with measured(trial, [client]):
                 submitted = [
                     await client.enqueue(jobs.resolve("wait", 1), Task(seconds), tenant="a")
@@ -382,7 +395,7 @@ async def failure(site: Site, trial: Trial) -> None:
     async with site.client() as client:
         await client.migrate()
         async with working(client, jobs, tasks=site.options.concurrency):
-            await _warm_up(site, client, jobs)
+            await warm_up(site, client, jobs)
             with measured(trial, [client]):
                 for _ in range(trial.expected_samples):
                     submitted = await client.enqueue(jobs.resolve("fail", 1), Task(), tenant="a")
