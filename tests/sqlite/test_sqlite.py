@@ -3,7 +3,7 @@
 import asyncio
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -50,6 +50,14 @@ async def test_long_writer_gives_a_retryable_error(database: SqliteDatabase) -> 
         writer.rollback()
         writer.close()
         await client.enqueue(reply, Message("hi"), tenant="acme")
+
+
+async def test_value_that_sqlite_cannot_take_is_reported(database: SqliteDatabase) -> None:
+    async with Client.connect(database.url) as client:
+        await client.migrate()
+        submitted = await client.enqueue(reply, Message("hi"), tenant="acme")
+        with pytest.raises(StoreError, match="type 'Submitted' is not supported"):
+            await client.get(cast("str", submitted), tenant="acme")
 
 
 async def test_missing_tables_and_newer_schemas_are_reported(database: SqliteDatabase) -> None:

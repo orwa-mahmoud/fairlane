@@ -223,16 +223,22 @@ def _rows(connection: sqlite3.Connection, sql: str, values: tuple[object, ...]) 
     return [dict(zip(names, row, strict=True)) for row in cursor]
 
 
+def _code(exc: sqlite3.Error) -> int:
+    """Return SQLite's code. An error that Python's own module raises has none."""
+    code: int = getattr(exc, "sqlite_errorcode", sqlite3.SQLITE_ERROR)
+    return code
+
+
 @contextmanager
 def _store_errors() -> Iterator[None]:
     try:
         yield
     except sqlite3.OperationalError as exc:
-        if exc.sqlite_errorcode & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        if _code(exc) & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise StoreBusyError("SQLite stayed locked by another writer.") from exc
         raise StoreError(f"SQLite could not complete the operation: {exc}") from exc
     except sqlite3.DatabaseError as exc:
-        if exc.sqlite_errorcode in _DUPLICATE_ROW:
+        if _code(exc) in _DUPLICATE_ROW:
             raise DuplicateRowError(f"SQLite refused a duplicate: {exc}") from exc
         raise StoreError(f"SQLite refused the operation: {exc}") from exc
 
@@ -247,7 +253,7 @@ def _use_write_ahead_log(connection: sqlite3.Connection, wait_seconds: float) ->
         try:
             connection.execute("PRAGMA journal_mode = WAL")
         except sqlite3.OperationalError as exc:
-            if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+            if _code(exc) != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
                 raise
             time.sleep(0.01)
         else:
