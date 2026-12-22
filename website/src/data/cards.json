@@ -26,7 +26,7 @@
   "/docs/workers/": "Running workers: lanes, budgets and shutdown",
   "/faq/": "Questions about Fairlane",
   "/features/": "Fairlane features",
-  "/features/choosing-the-next-job/": "How the next job is chosen: weights, CPU and RAM",
+  "/features/choosing-the-next-job/": "How the next job is chosen: from FIFO to weights",
   "/features/crash-recovery/": "What happens to a job when its worker crashes",
   "/features/delayed-jobs/": "Run a background job later in Python",
   "/features/explain/": "Find out why a background job is not running",

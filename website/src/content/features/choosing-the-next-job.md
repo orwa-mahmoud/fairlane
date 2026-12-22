@@ -2,11 +2,52 @@
 order: 1
 topic: capacity
 label: How the next job is chosen
-title: "How the next job is chosen: weights, CPU and RAM"
-description: "Every time a worker has room, Fairlane weighs customers, waiting time and priority, and checks the CPU and memory each job needs. The rules, with an example."
-answer: "Among the jobs that may run, the customer with the fewest running jobs for its weight goes first. Priority and waiting time order that customer's jobs, and the first one whose CPU and memory are free starts."
+title: "How the next job is chosen: from FIFO to weights"
+description: "First in, first out by default. Add customers, weights, priorities, CPU or memory when you need them. The rules in order, with an example."
+answer: "First in, first out, unless you ask for more. Name your customers and they take turns. Add priorities, weights, CPU or memory, and Fairlane weighs them together."
 elsewhere: "Priorities are common, and Hatchet can weigh tasks against a rate limit. One decision that takes customer weights, waiting time, priority, CPU and memory together was not found in the documentation of the ten queues in the comparison."
 ---
+
+## Start simple
+
+Submit every job with the same tenant and set nothing else. Jobs then start in the order in which they were submitted.
+
+```python
+await client.enqueue(send_email, Email("ada@example.com"), tenant="app")
+```
+
+Add only what you need:
+
+| You want | You set |
+| --- | --- |
+| First in, first out | Nothing |
+| Customers that take turns | `tenant=` with the customer's name |
+| Urgent jobs of a customer first | `priority=` |
+| Replies that do not wait behind reports | `lane=` on the kind of job |
+| A larger share for some customers | `tenant_weights` in the policy |
+| A server that is not overloaded | `demand=` on the kind of job |
+| Each job finished before the next one starts | `ordering_key=` |
+
+With several slots, jobs start in order and may finish in another one. A job that does not fit yet lets smaller ones pass, and may
+[collect room](/features/large-jobs/) after 30 seconds.
+
+## Your own rule for the priority
+
+A priority is a number from -100 to 100, so any function of yours can choose it when you submit the job:
+
+```python
+def urgency(order: Order) -> int:
+    return 50 if order.express else 0
+
+await client.enqueue(
+    pack,
+    order,
+    tenant=order.customer,
+    priority=urgency(order),
+)
+```
+
+The rules below are part of Fairlane. You can tune them, but not replace them with a function.
 
 ## The rules, in order
 
