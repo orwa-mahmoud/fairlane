@@ -108,6 +108,8 @@ class JobQuery:
     states: Sequence[JobState] = ()
     """The wanted states. None given means all of them."""
     kind: str | None = None
+    job_id: str | None = None
+    """Only this job, for somebody who has its id and not its tenant."""
     before: int | None = None
     """Only jobs with a smaller sequence number, to read the page after this one."""
     limit: int = 50

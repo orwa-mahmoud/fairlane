@@ -143,18 +143,25 @@ class Client:
         owner: str | None = None,
         states: Sequence[JobState] = (),
         kind: str | None = None,
+        job_id: str | None = None,
         before: int | None = None,
         limit: int = 50,
     ) -> Sequence[Job]:
         """List the jobs of a tenant, or those without one, newest first.
 
         Give ``tenant=ALL`` for every tenant and the jobs without one.
-        ``owner`` keeps only the jobs that were started for that user.
-        Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out
+        ``owner`` keeps only the jobs that were started for that user, and ``job_id`` only that
+        job. Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out
         of attempts are in state ``failed``, and those that need a decision are ``uncertain``.
         """
         query = JobQuery(
-            tenant=tenant, owner=owner, states=states, kind=kind, before=before, limit=limit
+            tenant=tenant,
+            owner=owner,
+            states=states,
+            kind=kind,
+            job_id=job_id,
+            before=before,
+            limit=limit,
         )
         return await self.store.jobs(query)
 

@@ -88,6 +88,8 @@ async def test_all_tenants_are_listed_and_counted_together_only_when_asked(
         return {state: jobs for state, jobs in (await client.counts(**query)).items() if jobs}
 
     assert await listed(tenant=ALL) == [nobody.job_id, globex.job_id, acme.job_id]
+    assert await listed(tenant=ALL, job_id=acme.job_id) == [acme.job_id]
+    assert await listed(tenant="globex", job_id=acme.job_id) == []
     first = await client.jobs(tenant=ALL, limit=1)
     assert await listed(tenant=ALL, before=first[-1].sequence) == [globex.job_id, acme.job_id]
     assert await listed(tenant=ALL, states=[JobState.CANCELLED]) == [globex.job_id]

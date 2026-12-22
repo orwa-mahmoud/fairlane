@@ -488,12 +488,15 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
 
     async def jobs(self, query: JobQuery) -> Sequence[Job]:
         """Read each wanted state through its index, then keep the newest of all of them."""
-        condition, chosen = only(tenant=query.tenant, owner=query.owner, kind=query.kind)
+        condition, chosen = only(
+            tenant=query.tenant, owner=query.owner, kind=query.kind, id=query.job_id
+        )
         hint = ""
-        if query.tenant is ALL and query.owner is not None:
-            hint = self.owned_jobs_hint
-        elif query.tenant is ALL and query.kind is None:
-            hint = self.newest_jobs_hint
+        if query.tenant is ALL and query.job_id is None:
+            if query.owner is not None:
+                hint = self.owned_jobs_hint
+            elif query.kind is None:
+                hint = self.newest_jobs_hint
         one_state = "".join(
             (
                 "SELECT * FROM (SELECT * FROM fairlane_jobs",
