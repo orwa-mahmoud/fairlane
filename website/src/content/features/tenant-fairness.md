@@ -17,7 +17,7 @@ This is known as the [noisy neighbor](/guides/noisy-neighbor/) problem.
 
 ## Tenants take turns
 
-Every submission names its tenant, which also keeps its [jobs, keys and schedules](/features/multi-tenant-jobs/) apart:
+Name the tenant when you submit a job. The name also keeps its [jobs, keys and schedules](/features/multi-tenant-jobs/) apart:
 
 ```python
 await client.enqueue(export, Export(year=2026), tenant="acme")
@@ -29,14 +29,17 @@ started after a median of 11 ms on SQLite and 30 ms on PostgreSQL.
 
 ## What should I use as the tenant?
 
-Use the company or workspace. In an app without them, use the user, or one fixed name for everything. The tenant is a text that you choose, and
+Use the company or workspace. In an app without them, use the user, or leave the tenant out. The tenant is a text that you choose, and
 it decides who takes turns with whom:
 
 | Your app has | Use as the tenant |
 | --- | --- |
 | Companies or workspaces, with one user or many | The company or workspace |
 | Users on their own | The user |
-| Neither | One fixed name, such as `app` |
+| Neither | No tenant |
+| Work of the system itself, beside any of these | No tenant for those jobs |
+
+Jobs without a tenant take their turn together, like one tenant.
 
 Users of one tenant do not take turns with each other. Their jobs run by priority and waiting time. If each user should have a turn,
 make the user the tenant, for example `acme/user-7`. Limits and weights then apply to each user and no longer to the company.

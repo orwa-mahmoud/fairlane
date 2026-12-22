@@ -4,7 +4,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Protocol
+from typing import Any, Protocol
 
 from fairlane._numbers import is_positive
 from fairlane.domain.jobs.entities import Lane
@@ -45,7 +45,7 @@ class Candidate:
 
     job_id: str
     sequence: int
-    tenant: str
+    tenant: str | None
     lane: Lane
     demand: Resources
     ready_at: datetime
@@ -63,8 +63,8 @@ class SchedulingPolicy:
     """A job next in turn that has waited this long may collect capacity as it drains."""
     tenant_limits: Mapping[Lane, int] = field(default_factory=dict)
     """The most jobs one tenant may run at once in a lane, across all workers."""
-    tenant_weights: Mapping[str, int] = field(default_factory=dict)
-    """Relative shares. A tenant that is not listed weighs 1."""
+    tenant_weights: Mapping[str, int] | Mapping[str | None, int] = field(default_factory=dict)
+    """Relative shares. A tenant that is not listed weighs 1. None is for jobs without a tenant."""
 
     def __post_init__(self) -> None:
         if not (is_positive(self.aging_seconds) and is_positive(self.hold_after_seconds)):
@@ -74,9 +74,10 @@ class SchedulingPolicy:
         ):
             raise ConfigurationError("Tenant limits and weights must be at least 1.")
 
-    def weight(self, tenant: str) -> int:
+    def weight(self, tenant: str | None) -> int:
         """Return a tenant's weight, which is 1 unless it was set."""
-        return self.tenant_weights.get(tenant, 1)
+        weights: Mapping[Any, int] = self.tenant_weights
+        return weights.get(tenant, 1)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -87,11 +88,11 @@ class WorkerLoad:
     free: Resources
     used: Mapping[Lane, Resources] = field(default_factory=dict)
     """What this worker's jobs hold in each lane."""
-    running: Mapping[tuple[str, Lane], int] = field(default_factory=dict)
+    running: Mapping[tuple[str | None, Lane], int] = field(default_factory=dict)
     """Running jobs per tenant and lane, across all workers."""
-    last_started: Mapping[tuple[str, Lane], datetime] = field(default_factory=dict)
+    last_started: Mapping[tuple[str | None, Lane], datetime] = field(default_factory=dict)
     """When this worker last started a job for each tenant and lane."""
-    active_keys: frozenset[tuple[str, str]] = frozenset()
+    active_keys: frozenset[tuple[str | None, str]] = frozenset()
     """Tenant and ordering key of work known to be unfinished."""
 
 

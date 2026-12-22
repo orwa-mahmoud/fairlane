@@ -57,7 +57,7 @@ class Intake:
         candidates = {candidate.job_id: candidate for candidate in view.candidates}
         running = Counter(view.running)
         last_started = dict(view.last_started)
-        taken_keys: set[tuple[str, str]] = set()
+        taken_keys: set[tuple[str | None, str]] = set()
         started = False
         while True:
             load = self._load(view.now, running, last_started, taken_keys)
@@ -85,9 +85,9 @@ class Intake:
     def _load(
         self,
         now: datetime,
-        running: Counter[tuple[str, Lane]],
-        last_started: dict[tuple[str, Lane], datetime],
-        taken_keys: set[tuple[str, str]],
+        running: Counter[tuple[str | None, Lane]],
+        last_started: dict[tuple[str | None, Lane], datetime],
+        taken_keys: set[tuple[str | None, str]],
     ) -> WorkerLoad:
         return WorkerLoad(
             now=now,

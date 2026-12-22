@@ -14,6 +14,7 @@ from fairlane.domain.jobs.entities import (
     Lane,
     Resolution,
     validate_name,
+    validate_tenant,
 )
 from fairlane.domain.jobs.operations import Operation
 from fairlane.domain.jobs.retention import RetentionStore
@@ -54,8 +55,8 @@ class ReadyWork:
 
     now: datetime
     candidates: Sequence[Candidate]
-    running: Mapping[tuple[str, Lane], int]
-    last_started: Mapping[tuple[str, Lane], datetime]
+    running: Mapping[tuple[str | None, Lane], int]
+    last_started: Mapping[tuple[str | None, Lane], datetime]
     next_due_at: datetime | None
     """When the next delayed job becomes ready, if any is stored."""
 
@@ -96,7 +97,7 @@ class Step:
 class JobQuery:
     """One page of a tenant's jobs, newest first."""
 
-    tenant: str
+    tenant: str | None = None
     states: Sequence[JobState] = ()
     """The wanted states. None given means all of them."""
     kind: str | None = None
@@ -105,7 +106,7 @@ class JobQuery:
     limit: int = 50
 
     def __post_init__(self) -> None:
-        validate_name("tenant", self.tenant)
+        validate_tenant(self.tenant)
         if not 1 <= self.limit <= LARGEST_PAGE:
             raise InvalidJobError(f"A page holds from 1 to {LARGEST_PAGE} jobs.")
 
@@ -146,7 +147,7 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         """
         ...
 
-    async def get(self, job_id: str, *, tenant: str) -> Job | None: ...
+    async def get(self, job_id: str, *, tenant: str | None) -> Job | None: ...
 
     async def jobs(self, query: JobQuery) -> Sequence[Job]: ...
 
@@ -154,7 +155,7 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         """Return the job that must finish before ``job`` because they share an ordering key."""
         ...
 
-    async def running_jobs(self, *, tenant: str, lane: Lane) -> int:
+    async def running_jobs(self, *, tenant: str | None, lane: Lane) -> int:
         """Count the jobs a tenant is running in one lane, on all workers."""
         ...
 
@@ -190,7 +191,7 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         """Take back jobs whose lease expired and return their ids."""
         ...
 
-    async def cancel(self, job_id: str, *, tenant: str, action: OperatorAction) -> Job:
+    async def cancel(self, job_id: str, *, tenant: str | None, action: OperatorAction) -> Job:
         """Cancel a job that is not running, or ask the worker that runs it to stop."""
         ...
 
@@ -199,7 +200,7 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         ...
 
     async def retry(
-        self, job_id: str, *, tenant: str, generation: int, action: OperatorAction
+        self, job_id: str, *, tenant: str | None, generation: int, action: OperatorAction
     ) -> Job:
         """Give a failed job new attempts, unless it changed since ``generation`` was read."""
         ...
@@ -208,7 +209,7 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         self,
         job_id: str,
         *,
-        tenant: str,
+        tenant: str | None,
         generation: int,
         resolution: Resolution,
         action: OperatorAction,
@@ -216,7 +217,7 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         """Settle an uncertain job, unless it changed since ``generation`` was read."""
         ...
 
-    async def history(self, job_id: str, *, tenant: str) -> Sequence[HistoryEntry]:
+    async def history(self, job_id: str, *, tenant: str | None) -> Sequence[HistoryEntry]:
         """Ended attempts and operator actions, oldest first."""
         ...
 

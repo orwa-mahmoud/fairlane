@@ -4,8 +4,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Final
 
+from fairlane.domain.jobs.entities import ALL, All
 from fairlane.domain.jobs.retention import Cleanup, Retention
-from fairlane.infrastructure.persistence.sql_base import Session, SqlBase, micros
+from fairlane.infrastructure.persistence.sql_base import Session, SqlBase, micros, tenant_value
 
 ROWS_PER_TRANSACTION: Final = 200
 SECONDS_PER_DAY: Final = 86_400
@@ -45,7 +46,7 @@ _KEYS: Final = _Expiry(
 class RetentionQueries(SqlBase):
     """Counts and deletes expired rows."""
 
-    async def preview_cleanup(self, retention: Retention, *, tenant: str | None) -> Cleanup:
+    async def preview_cleanup(self, retention: Retention, *, tenant: str | All | None) -> Cleanup:
         async def count(expiry: _Expiry, cutoff: int) -> int:
             condition, values = _condition(expiry, cutoff, tenant)
             async with self._read() as session:
@@ -58,7 +59,7 @@ class RetentionQueries(SqlBase):
 
         return await self._each(retention, count)
 
-    async def clean_up(self, retention: Retention, *, tenant: str | None) -> Cleanup:
+    async def clean_up(self, retention: Retention, *, tenant: str | All | None) -> Cleanup:
         async def delete(expiry: _Expiry, cutoff: int) -> int:
             total = 0
             while True:
@@ -87,7 +88,7 @@ class RetentionQueries(SqlBase):
         )
 
     async def _delete_some(
-        self, expiry: _Expiry, cutoff: int, tenant: str | None
+        self, expiry: _Expiry, cutoff: int, tenant: str | All | None
     ) -> tuple[int, int]:
         """Delete one batch in its own transaction. Return how many rows were found and deleted."""
         condition, values = _condition(expiry, cutoff, tenant)
@@ -117,7 +118,9 @@ class RetentionQueries(SqlBase):
         return " ".join(("DELETE FROM", table, "AS x"))
 
 
-def _condition(expiry: _Expiry, cutoff: int, tenant: str | None) -> tuple[str, tuple[object, ...]]:
-    if tenant is None:
+def _condition(
+    expiry: _Expiry, cutoff: int, tenant: str | All | None
+) -> tuple[str, tuple[object, ...]]:
+    if tenant is ALL:
         return f"WHERE {expiry.expired}", (cutoff,)
-    return f"WHERE {expiry.expired} AND x.tenant = ?", (cutoff, tenant)
+    return f"WHERE {expiry.expired} AND x.tenant = ?", (cutoff, tenant_value(tenant))

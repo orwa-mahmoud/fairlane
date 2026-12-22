@@ -150,7 +150,7 @@ class ComputeContext:
         self,
         *,
         job_id: str,
-        tenant: str,
+        tenant: str | None,
         attempt: int,
         operate: Callable[[Operation[..., Any], Sequence[object], Mapping[str, object]], Any],
     ) -> None:

@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from fairlane import Client, JobState
-from fairlane.errors import IdempotencyConflictError
+from fairlane.errors import IdempotencyConflictError, InvalidJobError, JobNotFoundError
 from support.databases import Database
 from support.jobs import Message, export, reply
 
@@ -35,6 +35,21 @@ async def test_stored_job_reads_back_exactly(client: Client) -> None:
 async def test_job_is_invisible_to_other_tenants(client: Client) -> None:
     submitted = await client.enqueue(reply, Message("hi"), tenant="acme")
     assert await client.get(submitted.job_id, tenant="globex") is None
+
+
+async def test_forgotten_tenant_never_reaches_the_job_of_a_tenant(client: Client) -> None:
+    theirs = await client.enqueue(reply, Message("hi"), tenant="acme")
+    system = await client.enqueue(reply, Message("hi"))
+    assert await client.get(theirs.job_id) is None
+    assert [job.id for job in await client.jobs()] == [system.job_id]
+    assert [job.id for job in await client.jobs(tenant="acme")] == [theirs.job_id]
+    with pytest.raises(JobNotFoundError, match="give the tenant"):
+        await client.cancel(theirs.job_id, actor="orla")
+    with pytest.raises(InvalidJobError):
+        await client.get(system.job_id, tenant="")
+    cancelled = await client.cancel(system.job_id, actor="orla")
+    assert (cancelled.state, cancelled.submission.tenant) == (JobState.CANCELLED, None)
+    assert len(await client.history(system.job_id)) == 1
 
 
 @pytest.mark.parametrize("commit", [True, False])
@@ -98,6 +113,7 @@ async def test_keys_are_scoped_exactly(client: Client) -> None:
         await client.enqueue(reply, Message("d"), tenant="acme", idempotency_key="KEY"),
         await client.enqueue(reply, Message("e"), tenant="acme", idempotency_key="kéy"),
         await client.enqueue(reply, Message("f"), tenant="Acme", idempotency_key="key"),
+        await client.enqueue(reply, Message("g"), idempotency_key="key"),
     ]
     assert not any(result.replayed for result in results)
 

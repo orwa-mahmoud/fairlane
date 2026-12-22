@@ -14,7 +14,7 @@ class JobReference:
     """Identifies a job for logs and traces. Only ``kind`` and ``lane`` are fit for metrics."""
 
     job_id: str
-    tenant: str
+    tenant: str | None
     correlation_id: str | None
     kind: str
     lane: Lane

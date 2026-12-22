@@ -36,7 +36,8 @@
   {
    "name": "Client",
    "text": [
-    "A producer's connection to the queue. Use it as an async context manager."
+    "A producer's connection to the queue. Use it as an async context manager.",
+    "A ``tenant`` keeps the jobs, schedules and keys of one company or workspace apart. Leave it out for work that belongs to none, such as a job of the system itself. When reading or changing something, leaving it out means the work without a tenant, never that of any tenant."
    ],
    "attributes": [],
    "methods": [
@@ -63,11 +64,11 @@
       "Store one job and return its identity.",
       "Repeating a call with the same tenant, job kind and ``idempotency_key`` returns the original job. Pass ``connection`` to commit the job together with your own writes: the job exists once you commit and never if you roll back."
      ],
-     "signature": "await enqueue(\n    job: JobDefinition[PayloadT, Any],\n    payload: PayloadT,\n    *,\n    tenant: str,\n    due_at: datetime | None = None,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n    idempotency_key: str | None = None,\n    correlation_id: str | None = None,\n    connection: object | None = None,\n) -> Submitted",
+     "signature": "await enqueue(\n    job: JobDefinition[PayloadT, Any],\n    payload: PayloadT,\n    *,\n    tenant: str | None = None,\n    due_at: datetime | None = None,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n    idempotency_key: str | None = None,\n    correlation_id: str | None = None,\n    connection: object | None = None,\n) -> Submitted",
      "arguments": [
       {
        "name": "tenant",
-       "text": "Who the job belongs to, such as a company or workspace. It has its own turns and keys."
+       "text": "Who the job belongs to, such as a company or workspace. It has its own turns and keys. Jobs without a tenant share one turn and one set of keys."
       },
       {
        "name": "due_at",
@@ -102,17 +103,17 @@
     {
      "name": "get",
      "text": [
-      "Read one job, or None when the tenant has no such job."
+      "Read one job, or None when there is no such job for this tenant."
      ],
-     "signature": "await get(job_id: str, *, tenant: str) -> Job | None"
+     "signature": "await get(job_id: str, *, tenant: str | None = None) -> Job | None"
     },
     {
      "name": "jobs",
      "text": [
-      "List a tenant's jobs, newest first.",
+      "List the jobs of a tenant, or those without one, newest first.",
       "Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``, and those that need a decision are ``uncertain``."
      ],
-     "signature": "await jobs(\n    *,\n    tenant: str,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    before: int | None = None,\n    limit: int = 50,\n) -> Sequence[Job]"
+     "signature": "await jobs(\n    *,\n    tenant: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    before: int | None = None,\n    limit: int = 50,\n) -> Sequence[Job]"
     },
     {
      "name": "explain",
@@ -120,7 +121,7 @@
       "Say why a job has not started, from its state and the reports of live workers.",
       "Reports can be a few seconds old. The answer names nothing of other tenants."
      ],
-     "signature": "await explain(job_id: str, *, tenant: str) -> Explanation"
+     "signature": "await explain(job_id: str, *, tenant: str | None = None) -> Explanation"
     },
     {
      "name": "workers",
@@ -141,7 +142,7 @@
      "text": [
       "Read every ended attempt and operator action of a job, oldest first."
      ],
-     "signature": "await history(job_id: str, *, tenant: str) -> Sequence[HistoryEntry]"
+     "signature": "await history(\n    job_id: str,\n    *,\n    tenant: str | None = None,\n) -> Sequence[HistoryEntry]"
     },
     {
      "name": "cancel",
@@ -149,7 +150,7 @@
       "Cancel a job, or ask its worker to stop it.",
       "The returned job is ``cancelled`` when it had not started. While it is still ``running``, its ``cancel_requested`` is true and it becomes ``cancelled`` only once the handler has really stopped. A handler that finishes first keeps its result."
      ],
-     "signature": "await cancel(\n    job_id: str,\n    *,\n    tenant: str,\n    actor: str,\n    reason: str | None = None,\n) -> Job"
+     "signature": "await cancel(\n    job_id: str,\n    *,\n    tenant: str | None = None,\n    actor: str,\n    reason: str | None = None,\n) -> Job"
     },
     {
      "name": "retry",
@@ -172,7 +173,7 @@
       "Create or replace a recurring job, named within its tenant.",
       "``rule`` is a cron rule with five fields, in the named time ``zone``. An application can call this on every start: storing the same rule again keeps the next run and catches up on missed ones, while a changed rule counts from now."
      ],
-     "signature": "await schedule(\n    job: JobDefinition[PayloadT, Any],\n    payload: PayloadT,\n    *,\n    name: str,\n    tenant: str,\n    rule: str,\n    zone: str,\n    missed: Missed = Missed.LATEST,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n) -> StoredSchedule",
+     "signature": "await schedule(\n    job: JobDefinition[PayloadT, Any],\n    payload: PayloadT,\n    *,\n    name: str,\n    tenant: str | None = None,\n    rule: str,\n    zone: str,\n    missed: Missed = Missed.LATEST,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n) -> StoredSchedule",
      "arguments": [
       {
        "name": "name",
@@ -180,7 +181,7 @@
       },
       {
        "name": "tenant",
-       "text": "Who the job belongs to, such as a company or workspace. It has its own turns and keys."
+       "text": "Who the job belongs to, such as a company or workspace. It has its own turns and keys. Jobs without a tenant share one turn and one set of keys."
       },
       {
        "name": "rule",
@@ -207,45 +208,46 @@
     {
      "name": "schedules",
      "text": [
-      "List a tenant's schedules by name, with their next runs."
+      "List the schedules of a tenant, or those without one, by name."
      ],
-     "signature": "await schedules(*, tenant: str) -> Sequence[StoredSchedule]"
+     "signature": "await schedules(\n    *,\n    tenant: str | None = None,\n) -> Sequence[StoredSchedule]"
     },
     {
      "name": "pause_schedule",
      "text": [
       "Stop a schedule until it is resumed."
      ],
-     "signature": "await pause_schedule(name: str, *, tenant: str) -> StoredSchedule"
+     "signature": "await pause_schedule(\n    name: str,\n    *,\n    tenant: str | None = None,\n) -> StoredSchedule"
     },
     {
      "name": "resume_schedule",
      "text": [
       "Restart a schedule from now. Times that passed during the pause do not run."
      ],
-     "signature": "await resume_schedule(name: str, *, tenant: str) -> StoredSchedule"
+     "signature": "await resume_schedule(\n    name: str,\n    *,\n    tenant: str | None = None,\n) -> StoredSchedule"
     },
     {
      "name": "delete_schedule",
      "text": [
       "End a schedule. Cancel jobs it already submitted with ``cancel``."
      ],
-     "signature": "await delete_schedule(name: str, *, tenant: str) -> None"
+     "signature": "await delete_schedule(name: str, *, tenant: str | None = None) -> None"
     },
     {
      "name": "preview_cleanup",
      "text": [
-      "Count the rows ``clean_up`` would delete, for one tenant or for all."
+      "Count the rows ``clean_up`` would delete."
      ],
-     "signature": "await preview_cleanup(\n    retention: Retention,\n    *,\n    tenant: str | None = None,\n) -> Cleanup"
+     "signature": "await preview_cleanup(\n    retention: Retention,\n    *,\n    tenant: str | All | None = None,\n) -> Cleanup"
     },
     {
      "name": "clean_up",
      "text": [
       "Delete finished work that is older than ``retention`` allows.",
+      "It covers one tenant, or the work without a tenant when none is given. Pass ``tenant=ALL`` for every tenant and the work without one.",
       "Run it regularly, for example from a recurring job. It works in small transactions and can be stopped and repeated at any time."
      ],
-     "signature": "await clean_up(\n    retention: Retention,\n    *,\n    tenant: str | None = None,\n) -> Cleanup"
+     "signature": "await clean_up(\n    retention: Retention,\n    *,\n    tenant: str | All | None = None,\n) -> Cleanup"
     },
     {
      "name": "wait",
@@ -253,7 +255,7 @@
       "Return the job once it has finished or needs an operator.",
       "Raises ``TimeoutError`` when that takes longer than ``timeout_seconds``. The job itself is not affected."
      ],
-     "signature": "await wait(\n    job_id: str,\n    *,\n    tenant: str,\n    timeout_seconds: float | None = None,\n) -> Job"
+     "signature": "await wait(\n    job_id: str,\n    *,\n    tenant: str | None = None,\n    timeout_seconds: float | None = None,\n) -> Job"
     },
     {
      "name": "close",
@@ -372,7 +374,7 @@
     {
      "name": "blocked_by",
      "type": "str | None",
-     "text": "The tenant's own job that has to finish first.",
+     "text": "The earlier job with the same ordering key that has to finish first.",
      "default": "None"
     }
    ],
@@ -1157,8 +1159,8 @@
     },
     {
      "name": "tenant_weights",
-     "type": "Mapping[str, int]",
-     "text": "Relative shares. A tenant that is not listed weighs 1.",
+     "type": "Mapping[str, int] | Mapping[str | None, int]",
+     "text": "Relative shares. A tenant that is not listed weighs 1. None is for jobs without a tenant.",
      "default": "{}"
     }
    ],
@@ -1168,7 +1170,7 @@
      "text": [
       "Return a tenant's weight, which is 1 unless it was set."
      ],
-     "signature": "weight(tenant: str) -> int"
+     "signature": "weight(tenant: str | None) -> int"
     }
    ]
   },
@@ -1522,8 +1524,9 @@
    "fields": [
     {
      "name": "tenant",
-     "type": "str",
-     "text": "Who the job belongs to, such as a company or workspace. It has its own turns and keys."
+     "type": "str | None",
+     "text": "Who the job belongs to, such as a company or workspace. It has its own turns and keys. Jobs without a tenant share one turn and one set of keys.",
+     "default": "None"
     },
     {
      "name": "kind",
@@ -1792,14 +1795,14 @@
    "name": "JobNotFoundError",
    "base": "FairlaneError",
    "text": [
-    "The tenant has no job with this id."
+    "The tenant has no job with this id, or no job without a tenant has it."
    ]
   },
   {
    "name": "ScheduleNotFoundError",
    "base": "FairlaneError",
    "text": [
-    "The tenant has no schedule of this name."
+    "The tenant has no schedule of this name, or no schedule without a tenant has it."
    ]
   },
   {
@@ -2090,8 +2093,8 @@
     },
     {
      "name": "--tenant",
-     "text": "who it belongs to, such as a company or workspace",
-     "required": true,
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
      "value": "TENANT"
     }
    ]
@@ -2109,8 +2112,8 @@
     },
     {
      "name": "--tenant",
-     "text": "who it belongs to, such as a company or workspace",
-     "required": true,
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
      "value": "TENANT"
     },
     {
@@ -2133,8 +2136,8 @@
     },
     {
      "name": "--tenant",
-     "text": "who it belongs to, such as a company or workspace",
-     "required": true,
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
      "value": "TENANT"
     }
    ]
@@ -2182,8 +2185,8 @@
     },
     {
      "name": "--tenant",
-     "text": "who it belongs to, such as a company or workspace",
-     "required": true,
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
      "value": "TENANT"
     }
    ]
@@ -2201,8 +2204,8 @@
     },
     {
      "name": "--tenant",
-     "text": "who it belongs to, such as a company or workspace",
-     "required": true,
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
      "value": "TENANT"
     },
     {
@@ -2226,8 +2229,8 @@
     },
     {
      "name": "--tenant",
-     "text": "who it belongs to, such as a company or workspace",
-     "required": true,
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
      "value": "TENANT"
     },
     {
@@ -2257,8 +2260,8 @@
     },
     {
      "name": "--tenant",
-     "text": "who it belongs to, such as a company or workspace",
-     "required": true,
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
      "value": "TENANT"
     },
     {
@@ -2294,8 +2297,8 @@
     },
     {
      "name": "--tenant",
-     "text": "who it belongs to, such as a company or workspace",
-     "required": true,
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
      "value": "TENANT"
     },
     {
@@ -2344,8 +2347,8 @@
    "options": [
     {
      "name": "--tenant",
-     "text": "who it belongs to, such as a company or workspace",
-     "required": true,
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
      "value": "TENANT"
     }
    ]
@@ -2363,8 +2366,8 @@
     },
     {
      "name": "--tenant",
-     "text": "who it belongs to, such as a company or workspace",
-     "required": true,
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
      "value": "TENANT"
     }
    ]
@@ -2382,8 +2385,8 @@
     },
     {
      "name": "--tenant",
-     "text": "who it belongs to, such as a company or workspace",
-     "required": true,
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
      "value": "TENANT"
     }
    ]
@@ -2401,8 +2404,8 @@
     },
     {
      "name": "--tenant",
-     "text": "who it belongs to, such as a company or workspace",
-     "required": true,
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
      "value": "TENANT"
     }
    ]
@@ -2480,7 +2483,7 @@
     },
     {
      "name": "--tenant",
-     "text": "only the rows of this tenant",
+     "text": "the rows of this tenant, or those without one if left out",
      "required": false,
      "value": "TENANT"
     },

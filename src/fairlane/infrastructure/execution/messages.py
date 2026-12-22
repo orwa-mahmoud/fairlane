@@ -20,7 +20,7 @@ class Run:
     """Worker to child: run this job."""
 
     job_id: str
-    tenant: str
+    tenant: str | None
     attempt: int
     kind: str
     version: int

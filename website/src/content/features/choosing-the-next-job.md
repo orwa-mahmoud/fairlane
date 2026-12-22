@@ -10,10 +10,10 @@ elsewhere: "Priorities are common, and Hatchet can weigh tasks against a rate li
 
 ## Start simple
 
-Submit every job with the same tenant and set nothing else. Jobs then start in the order in which they were submitted.
+Submit your jobs and set nothing else. Jobs then start in the order in which they were submitted.
 
 ```python
-await client.enqueue(send_email, Email("ada@example.com"), tenant="app")
+await client.enqueue(send_email, Email("ada@example.com"))
 ```
 
 Add only what you need:

@@ -18,7 +18,7 @@ from fairlane.domain.scheduling.roles import WorkerRole
 from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 from support.databases import SqliteDatabase
 from support.jobs import Message
-from support.workers import eventually, finished, role, running
+from support.workers import DEADLINE_SECONDS, eventually, finished, role, running
 
 BLOCKED = 20
 
@@ -148,6 +148,19 @@ async def test_application_pool_outlives_the_client(
     async with pool.lend() as lent:
         row = await lent.call(lambda connection: connection.execute("SELECT 1").fetchone())
     assert row == (1,)
+
+
+async def test_handler_of_a_job_without_a_tenant_sees_none(shared: Client) -> None:
+    jobs = JobRegistry()
+
+    @jobs.job("whose", Order)
+    async def whose(context: JobContext, order: Order) -> str | None:
+        return context.tenant
+
+    async with running(shared, jobs):
+        submitted = await shared.enqueue(whose, Order(1))
+        job = await shared.wait(submitted.job_id, timeout_seconds=DEADLINE_SECONDS)
+    assert (job.state, job.outcome.result) == (JobState.SUCCEEDED, "null")
 
 
 async def test_delayed_job_wakes_the_worker_when_due(shared: Client) -> None:

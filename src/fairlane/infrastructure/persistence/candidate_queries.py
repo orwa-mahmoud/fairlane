@@ -14,7 +14,7 @@ from fairlane.domain.jobs.entities import Lane
 from fairlane.domain.jobs.ports import WorkFilter
 from fairlane.domain.scheduling.ports import Candidate
 from fairlane.infrastructure.persistence.schema import from_micros
-from fairlane.infrastructure.persistence.sql_base import Row, Session, SqlBase, demand
+from fairlane.infrastructure.persistence.sql_base import Row, Session, SqlBase, demand, tenant_name
 
 JOBS_PER_TENANT: Final = 8
 """Candidates looked for per tenant and lane. The oldest job is always considered as well."""
@@ -198,7 +198,7 @@ def _candidate(row: Row) -> Candidate:
     return Candidate(
         job_id=row["id"],
         sequence=row["sequence"],
-        tenant=row["tenant"],
+        tenant=tenant_name(row["tenant"]),
         lane=Lane(row["lane"]),
         demand=demand(row),
         ready_at=from_micros(row["due_at"]),

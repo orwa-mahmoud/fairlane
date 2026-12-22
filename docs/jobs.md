@@ -26,13 +26,15 @@ await client.enqueue(
 )
 ```
 
-- **`tenant`** is required. It names who the job belongs to: a company or workspace with one user
-  or many, or a single user. An app without either uses one fixed name. Reads and changes of a job
-  need its tenant. Tenants separate data by name only: code that can reach the database can reach
-  every tenant.
+- **`tenant`** names who the job belongs to: a company or workspace with one user or many, or a
+  single user. Leave it out for a job of the system itself, or in an app without tenants. The
+  handler then sees `None`. Jobs without a tenant are one group, which takes its turn like a
+  tenant. Reads and changes of a job need its tenant, and without one they only reach jobs that
+  have none. Tenants separate data by name only: code that can reach the database can reach every
+  tenant.
 - **`idempotency_key`** makes the request repeatable. The same tenant, kind and key return the
-  original job. A different payload raises `IdempotencyConflictError`, which names that job. Use a
-  new key for new work.
+  original job, and so do the same kind and key without a tenant. A different payload raises
+  `IdempotencyConflictError`, which names that job. Use a new key for new work.
 - **`ordering_key`** runs the tenant's jobs with that key one at a time, in order. A retry keeps its
   place. A failed or cancelled job lets the next one go, and an uncertain one blocks until it is
   resolved. A job for later joins the order when it becomes due.

@@ -16,7 +16,14 @@ from fairlane.errors import (
     StoreConflictError,
 )
 from fairlane.infrastructure.persistence.schema import from_micros, to_micros
-from fairlane.infrastructure.persistence.sql_base import Row, Session, SqlBase, demand
+from fairlane.infrastructure.persistence.sql_base import (
+    Row,
+    Session,
+    SqlBase,
+    demand,
+    tenant_name,
+    tenant_value,
+)
 
 logger = logging.getLogger("fairlane.store")
 
@@ -31,8 +38,9 @@ class ScheduleQueries(SqlBase):
     async def put_schedule(self, schedule: Schedule) -> StoredSchedule:
         async def work(session: Session) -> StoredSchedule:
             job, rule = schedule.submission, schedule.recurrence
+            tenant = tenant_value(job.tenant)
             now = from_micros(await self._now(session))
-            found = await self._lock_schedule(session, schedule.name, job.tenant)
+            found = await self._lock_schedule(session, schedule.name, tenant)
             if found is None or found.schedule.recurrence != rule:
                 next_run_at = schedule.next_run(now)
             else:
@@ -40,7 +48,7 @@ class ScheduleQueries(SqlBase):
             if found is not None:
                 await session.run(
                     "DELETE FROM fairlane_schedules WHERE tenant = ? AND name = ?",
-                    job.tenant,
+                    tenant,
                     schedule.name,
                 )
             paused = schedule.paused if found is None else found.schedule.paused
@@ -50,7 +58,7 @@ class ScheduleQueries(SqlBase):
                     " payload_version, payload, lane, priority, cpu_millicores, memory_mib,"
                     " processes, max_attempts, ordering_key, paused, next_run_at)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    job.tenant,
+                    tenant,
                     schedule.name,
                     rule.rule,
                     rule.zone,
@@ -70,22 +78,27 @@ class ScheduleQueries(SqlBase):
                 )
             except DuplicateRowError as exc:
                 raise StoreConflictError("The schedule was created at the same moment.") from exc
-            return await self._load_schedule(session, schedule.name, job.tenant)
+            return await self._load_schedule(session, schedule.name, tenant)
 
         return await self._transact(work)
 
-    async def schedules(self, *, tenant: str) -> Sequence[StoredSchedule]:
+    async def schedules(self, *, tenant: str | None) -> Sequence[StoredSchedule]:
         async with self._read() as session:
             rows = await session.rows(
-                "SELECT * FROM fairlane_schedules WHERE tenant = ? ORDER BY name", tenant
+                "SELECT * FROM fairlane_schedules WHERE tenant = ? ORDER BY name",
+                tenant_value(tenant),
             )
         return [_schedule(row) for row in rows]
 
-    async def pause_schedule(self, name: str, *, tenant: str, paused: bool) -> StoredSchedule:
+    async def pause_schedule(
+        self, name: str, *, tenant: str | None, paused: bool
+    ) -> StoredSchedule:
+        stored = tenant_value(tenant)
+
         async def work(session: Session) -> StoredSchedule:
-            found = await self._lock_schedule(session, name, tenant)
+            found = await self._lock_schedule(session, name, stored)
             if found is None:
-                raise ScheduleNotFoundError(name)
+                raise ScheduleNotFoundError(name, tenant=tenant)
             next_run_at = found.next_run_at
             if found.schedule.paused and not paused:
                 next_run_at = found.schedule.next_run(from_micros(await self._now(session)))
@@ -94,21 +107,23 @@ class ScheduleQueries(SqlBase):
                 " WHERE tenant = ? AND name = ?",
                 int(paused),
                 to_micros(next_run_at),
-                tenant,
+                stored,
                 name,
             )
-            return await self._load_schedule(session, name, tenant)
+            return await self._load_schedule(session, name, stored)
 
         return await self._transact(work)
 
-    async def delete_schedule(self, name: str, *, tenant: str) -> None:
+    async def delete_schedule(self, name: str, *, tenant: str | None) -> None:
         async def work(session: Session) -> int:
             return await session.run(
-                "DELETE FROM fairlane_schedules WHERE tenant = ? AND name = ?", tenant, name
+                "DELETE FROM fairlane_schedules WHERE tenant = ? AND name = ?",
+                tenant_value(tenant),
+                name,
             )
 
         if not await self._transact(work):
-            raise ScheduleNotFoundError(name)
+            raise ScheduleNotFoundError(name, tenant=tenant)
 
     async def run_schedules(self, *, limit: int) -> float | None:
         async with self._read() as session:
@@ -175,7 +190,7 @@ class ScheduleQueries(SqlBase):
 
 def _schedule(row: Row) -> StoredSchedule:
     submission = JobSubmission(
-        tenant=row["tenant"],
+        tenant=tenant_name(row["tenant"]),
         kind=row["kind"],
         payload=row["payload"],
         payload_version=row["payload_version"],

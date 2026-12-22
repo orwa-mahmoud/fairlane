@@ -68,6 +68,8 @@ from fairlane.infrastructure.persistence.sql_base import (
     demand,
     instant,
     micros,
+    tenant_name,
+    tenant_value,
 )
 from fairlane.infrastructure.persistence.worker_queries import WorkerQueries
 
@@ -131,10 +133,12 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
             return await self._enqueue(self._join(connection), submission)
         return await self._transact(lambda session: self._enqueue(session, submission))
 
-    async def get(self, job_id: str, *, tenant: str) -> Job | None:
+    async def get(self, job_id: str, *, tenant: str | None) -> Job | None:
         async with self._read() as session:
             rows = await session.rows(
-                "SELECT * FROM fairlane_jobs WHERE id = ? AND tenant = ?", job_id, tenant
+                "SELECT * FROM fairlane_jobs WHERE id = ? AND tenant = ?",
+                job_id,
+                tenant_value(tenant),
             )
         return _job(rows[0]) if rows else None
 
@@ -164,9 +168,11 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         return ReadyWork(
             now=from_micros(now),
             candidates=candidates,
-            running={(row["tenant"], Lane(row["lane"])): row["jobs"] for row in running},
+            running={
+                (tenant_name(row["tenant"]), Lane(row["lane"])): row["jobs"] for row in running
+            },
             last_started={
-                (row["tenant"], Lane(row["lane"])): from_micros(row["last_started_at"])
+                (tenant_name(row["tenant"]), Lane(row["lane"])): from_micros(row["last_started_at"])
                 for row in tenants
                 if row["last_started_at"]
             },
@@ -238,7 +244,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
             )
         return [job.id for job in map(_job, expired) if await self._reclaim(job)]
 
-    async def cancel(self, job_id: str, *, tenant: str, action: OperatorAction) -> Job:
+    async def cancel(self, job_id: str, *, tenant: str | None, action: OperatorAction) -> Job:
         async def work(session: Session) -> Job:
             now, job = await self._lock_job(session, job_id, tenant)
             if job.state is JobState.RUNNING:
@@ -265,7 +271,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         return [row["id"] for row in rows]
 
     async def retry(
-        self, job_id: str, *, tenant: str, generation: int, action: OperatorAction
+        self, job_id: str, *, tenant: str | None, generation: int, action: OperatorAction
     ) -> Job:
         async def work(session: Session) -> Job:
             now, job = await self._lock_job(session, job_id, tenant, generation)
@@ -283,7 +289,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         self,
         job_id: str,
         *,
-        tenant: str,
+        tenant: str | None,
         generation: int,
         resolution: Resolution,
         action: OperatorAction,
@@ -315,12 +321,12 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
 
         return await self._transact(work)
 
-    async def history(self, job_id: str, *, tenant: str) -> Sequence[HistoryEntry]:
+    async def history(self, job_id: str, *, tenant: str | None) -> Sequence[HistoryEntry]:
         async with self._read() as session:
             rows = await session.rows(
                 "SELECT * FROM fairlane_history WHERE job_id = ? AND tenant = ? ORDER BY sequence",
                 job_id,
-                tenant,
+                tenant_value(tenant),
             )
         return [
             HistoryEntry(
@@ -430,9 +436,10 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
 
     async def blocker(self, job: Job) -> Job | None:
         """Read the job of the same ordering key that has to finish first."""
-        key, tenant = job.submission.ordering_key, job.submission.tenant
+        key = job.submission.ordering_key
         if key is None:
             return None
+        tenant = tenant_value(job.submission.tenant)
 
         async def work(session: Session) -> list[Row]:
             return await session.rows(
@@ -449,13 +456,13 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         rows = await self._look(work)
         return _job(rows[0]) if rows and rows[0]["id"] != job.id else None
 
-    async def running_jobs(self, *, tenant: str, lane: Lane) -> int:
+    async def running_jobs(self, *, tenant: str | None, lane: Lane) -> int:
         async with self._read() as session:
             rows = await session.rows(
                 "SELECT COUNT(*) AS jobs FROM fairlane_jobs"
                 " WHERE state = 'running' AND lane = ? AND tenant = ?",
                 lane.value,
-                tenant,
+                tenant_value(tenant),
             )
         found: int = rows[0]["jobs"]
         return found
@@ -472,9 +479,10 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
             )
         )
         states = query.states or tuple(JobState)
+        tenant = tenant_value(query.tenant)
         values: list[object] = []
         for state in states:
-            values += [query.tenant, state.value, query.before or LARGEST_SEQUENCE]
+            values += [tenant, state.value, query.before or LARGEST_SEQUENCE]
             values += [] if query.kind is None else [query.kind]
             values.append(query.limit)
         every_state = " UNION ALL ".join([one_state] * len(states))
@@ -655,16 +663,16 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         return now
 
     async def _lock_job(
-        self, session: Session, job_id: str, tenant: str, generation: int | None = None
+        self, session: Session, job_id: str, tenant: str | None, generation: int | None = None
     ) -> tuple[int, Job]:
         """Lock a job for an operator's action, refusing one that changed since it was read."""
         found = await session.run(
             "UPDATE fairlane_jobs SET revision = revision + 1 WHERE id = ? AND tenant = ?",
             job_id,
-            tenant,
+            tenant_value(tenant),
         )
         if not found:
-            raise JobNotFoundError(job_id)
+            raise JobNotFoundError(job_id, tenant=tenant)
         job = await self._load(session, job_id)
         if generation is not None and job.generation != generation:
             raise StaleJobError(job_id)
@@ -729,7 +737,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
             " (job_id, tenant, at, event, generation, attempt, actor, note, started_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             job.id,
-            job.submission.tenant,
+            tenant_value(job.submission.tenant),
             now,
             event.value,
             job.generation,
@@ -744,10 +752,11 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
 
     async def _enqueue(self, session: Session, job: JobSubmission) -> Submitted:
         job_id = str(uuid4())
+        tenant = tenant_value(job.tenant)
         now = await self._now(session)
         if job.idempotency_key is not None:
             digest = fingerprint(job)
-            scope = (job.tenant, job.kind, job.idempotency_key)
+            scope = (tenant, job.kind, job.idempotency_key)
             if not await self._keep_first_key(session, *scope, digest, job_id, now):
                 existing = await self._existing_key(session, *scope)
                 if not existing:
@@ -756,9 +765,9 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
                 if existing[0]["fingerprint"] != digest:
                     raise IdempotencyConflictError(job.idempotency_key, original)
                 return Submitted(job_id=original, replayed=True)
-        await self._remember_tenant(session, job.tenant, job.lane.value)
+        await self._remember_tenant(session, tenant, job.lane.value)
         if job.ordering_key is not None:
-            await self._lock_ordering_key(session, job.tenant, job.ordering_key)
+            await self._lock_ordering_key(session, tenant, job.ordering_key)
         due = now if job.due_at is None else to_micros(job.due_at)
         state = JobState.SCHEDULED if due > now else JobState.WAITING
         await session.run(
@@ -768,7 +777,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
             " correlation_id)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             job_id,
-            job.tenant,
+            tenant,
             job.kind,
             job.payload_version,
             job.payload,
@@ -816,7 +825,7 @@ def _fence(job: Job) -> tuple[str, str, int]:
 
 def _job(row: Row) -> Job:
     submission = JobSubmission(
-        tenant=row["tenant"],
+        tenant=tenant_name(row["tenant"]),
         kind=row["kind"],
         payload=row["payload"],
         payload_version=row["payload_version"],

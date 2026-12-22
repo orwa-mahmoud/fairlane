@@ -2,7 +2,6 @@
 
 from collections.abc import Sequence
 from datetime import datetime
-from itertools import groupby
 
 from fairlane.domain.jobs.entities import Lane
 from fairlane.domain.scheduling.ports import Candidate, SchedulingPolicy, WorkerLoad
@@ -25,16 +24,13 @@ def fair_order(
     and never lifts one tenant over another.
     """
 
-    def by_tenant(candidate: Candidate) -> str:
-        return candidate.tenant
-
-    queues = [
-        sorted(
-            group,
-            key=lambda c: (-effective_priority(c, load.now, policy.aging_seconds), c.sequence),
-        )
-        for _, group in groupby(sorted(candidates, key=by_tenant), key=by_tenant)
-    ]
+    by_urgency = sorted(
+        candidates,
+        key=lambda c: (-effective_priority(c, load.now, policy.aging_seconds), c.sequence),
+    )
+    queues: dict[str | None, list[Candidate]] = {}
+    for candidate in by_urgency:
+        queues.setdefault(candidate.tenant, []).append(candidate)
 
     def turn(queue: list[Candidate]) -> tuple[float, float, int]:
         tenant = queue[0].tenant
@@ -42,4 +38,4 @@ def fair_order(
         longest_waiting = min(queue, key=lambda c: c.ready_at)
         return share, turn_started(longest_waiting, load).timestamp(), queue[0].sequence
 
-    return [candidate for queue in sorted(queues, key=turn) for candidate in queue]
+    return [candidate for queue in sorted(queues.values(), key=turn) for candidate in queue]

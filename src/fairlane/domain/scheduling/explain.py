@@ -32,7 +32,7 @@ _CLOSEST_FIRST: Final = (
 
 _MEANING: Final = {
     WaitReason.QUEUED: "Nothing prevents it. Work whose turn comes first starts before it.",
-    WaitReason.TENANT_LIMIT: "The tenant already runs as many jobs in this lane as it may.",
+    WaitReason.TENANT_LIMIT: "The limit of running jobs for each tenant in this lane is reached.",
     WaitReason.BUSY: "Every worker that could run it is full.",
     WaitReason.PROTECTED: "The room that is free is guaranteed to other lanes.",
     WaitReason.UNSCHEDULABLE: "It needs more than any running worker can give its lane. "
@@ -60,7 +60,7 @@ class Explanation:
     starts_after: datetime | None = None
     """The earliest start, when the job waits for its time."""
     blocked_by: str | None = None
-    """The tenant's own job that has to finish first."""
+    """The earlier job with the same ordering key that has to finish first."""
 
 
 def explain(

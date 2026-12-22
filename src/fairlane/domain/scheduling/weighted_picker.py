@@ -63,7 +63,7 @@ class WeightedPicker:
         }
 
     def _rule_wait(
-        self, candidate: Candidate, load: WorkerLoad, taken_keys: set[tuple[str, str]]
+        self, candidate: Candidate, load: WorkerLoad, taken_keys: set[tuple[str | None, str]]
     ) -> Wait | None:
         """Apply the rules that free capacity cannot change."""
         lane = candidate.lane

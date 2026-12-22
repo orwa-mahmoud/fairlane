@@ -197,7 +197,7 @@ async def test_expired_key_accepts_the_request_as_new_work(
     async with fleet(database.url):
         await client.wait(first.job_id, tenant="acme", timeout_seconds=30)
         everything = Retention(succeeded_days=0, failed_days=0, history_days=0, key_days=0)
-        await client.clean_up(everything)
+        await client.clean_up(everything, tenant="acme")
         second = await client.enqueue(repeatable, payload, tenant="acme", idempotency_key="k")
         assert (second.replayed, second.job_id != first.job_id) == (False, True)
         await client.wait(second.job_id, tenant="acme", timeout_seconds=30)

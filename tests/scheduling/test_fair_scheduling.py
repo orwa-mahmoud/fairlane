@@ -57,14 +57,14 @@ class Simulation:
         self.queue: list[Candidate] = []
         self.running: dict[str, tuple[Candidate, datetime]] = {}
         self.started: list[Candidate] = []
-        self.last_started: dict[tuple[str, Lane], datetime] = {}
+        self.last_started: dict[tuple[str | None, Lane], datetime] = {}
         self._sequence = count(1)
 
     def add(
         self,
         lane: Lane,
         *,
-        tenant: str = "acme",
+        tenant: str | None = "acme",
         demand: Resources = TINY,
         priority: int = 0,
         key: str | None = None,
@@ -203,7 +203,7 @@ def test_flooding_tenant_does_not_delay_others_in_its_lane() -> None:
 
 
 def test_level_tenants_take_turns_and_weights_set_their_shares() -> None:
-    def starts(policy: SchedulingPolicy) -> Counter[str]:
+    def starts(policy: SchedulingPolicy) -> Counter[str | None]:
         worker = Simulation(WorkerRole.dedicated(Lane.STANDARD, budget(units=4)), policy)
         for tenant in ("a", "b"):
             for _ in range(200):
@@ -215,6 +215,32 @@ def test_level_tenants_take_turns_and_weights_set_their_shares() -> None:
 
     assert starts(SchedulingPolicy()) == {"a": 40, "b": 40}
     assert starts(SchedulingPolicy(tenant_weights={"a": 3})) == {"a": 60, "b": 20}
+
+
+@pytest.mark.parametrize("pair", [("a", None), (None, "a")])
+def test_jobs_without_a_tenant_take_turns_like_one_tenant(
+    pair: tuple[str | None, str | None],
+) -> None:
+    flooding, waiting = pair
+    worker = Simulation(WorkerRole.dedicated(Lane.STANDARD, budget(units=1)))
+    for _ in range(50):
+        worker.add(Lane.STANDARD, tenant=flooding)
+    worker.fill(seconds=1)
+    last = worker.add(Lane.STANDARD, tenant=waiting)
+    # The first job lasts one second, and one more of three seconds may go before the newcomer.
+    assert worker.run_until_started(last, lambda: None, limit=50) <= 1 + 3
+    policy = SchedulingPolicy(tenant_weights={None: 3})
+    assert (policy.weight(None), policy.weight("a")) == (3, 1)
+
+
+def test_project_without_tenants_starts_by_priority_then_in_order() -> None:
+    worker = Simulation(WorkerRole.dedicated(Lane.STANDARD, budget(units=1)))
+    first, second = (worker.add(Lane.STANDARD, tenant=None) for _ in range(2))
+    urgent = worker.add(Lane.STANDARD, tenant=None, priority=1)
+    for _ in range(3):
+        worker.fill(seconds=1)
+        worker.tick()
+    assert worker.started == [urgent, first, second]
 
 
 def test_held_large_job_does_not_starve_small_jobs_of_waiting_tenants() -> None:
@@ -272,7 +298,7 @@ def test_default_shared_role_leaves_room_to_borrow() -> None:
     assert role.obtainable(Lane.HEAVY) == units(2)
 
 
-def tenants(jobs: Iterable[Candidate]) -> list[str]:
+def tenants(jobs: Iterable[Candidate]) -> list[str | None]:
     return [job.tenant for job in jobs]
 
 

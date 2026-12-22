@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from enum import StrEnum
+from enum import Enum, StrEnum
 from typing import Final
 
 from fairlane.domain.scheduling.resources import Resources
@@ -11,6 +11,16 @@ from fairlane.errors import InvalidJobError
 MAX_NAME_LENGTH: Final = 100
 MAX_KEY_LENGTH: Final = 200
 MAX_PRIORITY: Final = 100
+
+
+class All(Enum):
+    """The type of ``ALL``."""
+
+    ALL = "all"
+
+
+ALL: Final = All.ALL
+"""Asks for every tenant, and for the jobs without one."""
 
 
 class Lane(StrEnum):
@@ -102,8 +112,9 @@ DEFAULT_DEMAND: Final = {
 class JobSubmission:
     """Everything a caller decides about a job. It never changes after submission."""
 
-    tenant: str
-    """Who the job belongs to, such as a company or workspace. It has its own turns and keys."""
+    tenant: str | None = None
+    """Who the job belongs to, such as a company or workspace. It has its own turns and keys.
+    Jobs without a tenant share one turn and one set of keys."""
     kind: str
     """The name the job is registered under."""
     payload: str = field(repr=False)
@@ -128,7 +139,7 @@ class JobSubmission:
     """Ties the job to the request or trace it came from. It has no effect on the job."""
 
     def __post_init__(self) -> None:
-        validate_name("tenant", self.tenant)
+        validate_tenant(self.tenant)
         validate_name("kind", self.kind)
         for name in ("ordering_key", "idempotency_key", "correlation_id"):
             value = getattr(self, name)
@@ -247,6 +258,12 @@ def validate_name(name: str, value: object, *, limit: int = MAX_NAME_LENGTH) -> 
         raise InvalidJobError(
             f"{name} must not start or end with spaces or contain control characters."
         )
+
+
+def validate_tenant(tenant: str | None) -> None:
+    """Accept None for no tenant. Empty text is refused, because it is a value that got lost."""
+    if tenant is not None:
+        validate_name("tenant", tenant)
 
 
 def _validate_count(name: str, value: int, *, minimum: int, maximum: int = 2**31 - 1) -> None:

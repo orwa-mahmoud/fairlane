@@ -16,6 +16,14 @@ await client.enqueue(export, Export(year=2026), tenant="acme")
 A tenant is a company or workspace, with one user or many. You do not register it first, and a new one needs no new queue, worker or restart.
 In the handler, `context.tenant` says whose job it is.
 
+Leave the tenant out for work that belongs to nobody, such as a nightly clean-up:
+
+```python
+await client.enqueue(clean_files, CleanFiles(days=7))
+```
+
+Jobs without a tenant share one turn, one set of keys and their own schedules. A call that forgets the tenant finds only them, and never the job of a tenant.
+
 ## What does each tenant get?
 
 | Each tenant has | What that means |

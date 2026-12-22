@@ -267,8 +267,8 @@ def _add_cleanup(group: "Group") -> None:
             metavar="DAYS",
             help=f"keep {rows} this long",
         )
-    scope = cleanup.add_mutually_exclusive_group(required=True)
-    scope.add_argument("--tenant", help="only the rows of this tenant")
+    scope = cleanup.add_mutually_exclusive_group()
+    scope.add_argument("--tenant", help="the rows of this tenant, or those without one if left out")
     scope.add_argument("--all-tenants", action="store_true", help="the rows of every tenant")
 
 
@@ -280,7 +280,7 @@ def _job(group: "Group", name: str, run: commands.Command, summary: str) -> Argu
 
 def _tenant(command: ArgumentParser) -> ArgumentParser:
     command.add_argument(
-        "--tenant", required=True, help="who it belongs to, such as a company or workspace"
+        "--tenant", help="the company or workspace it belongs to, if it belongs to one"
     )
     return command
 

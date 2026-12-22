@@ -4,6 +4,7 @@ from dataclasses import dataclass, fields
 from typing import Protocol
 
 from fairlane._numbers import is_zero_or_more
+from fairlane.domain.jobs.entities import All
 from fairlane.errors import ConfigurationError
 
 
@@ -49,11 +50,11 @@ class Cleanup:
 class RetentionStore(Protocol):
     """Deletes what a retention policy no longer needs."""
 
-    async def preview_cleanup(self, retention: Retention, *, tenant: str | None) -> Cleanup:
-        """Count what ``clean_up`` would delete now."""
+    async def preview_cleanup(self, retention: Retention, *, tenant: str | All | None) -> Cleanup:
+        """Count what ``clean_up`` would delete now for a tenant, for no tenant or for ALL."""
         ...
 
-    async def clean_up(self, retention: Retention, *, tenant: str | None) -> Cleanup:
+    async def clean_up(self, retention: Retention, *, tenant: str | All | None) -> Cleanup:
         """Delete expired rows in small transactions. Stopping half way loses nothing.
 
         Each deletion checks again that the row is still expired, so a job that was retried

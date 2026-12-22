@@ -93,18 +93,18 @@ class InvalidTransitionError(FairlaneError):
 
 
 class JobNotFoundError(FairlaneError):
-    """The tenant has no job with this id."""
+    """The tenant has no job with this id, or no job without a tenant has it."""
 
-    def __init__(self, job_id: str) -> None:
-        super().__init__(f"No job {job_id} exists for this tenant.")
+    def __init__(self, job_id: str, *, tenant: str | None) -> None:
+        super().__init__(_nothing_named(f"job {job_id}", tenant))
         self.job_id = job_id
 
 
 class ScheduleNotFoundError(FairlaneError):
-    """The tenant has no schedule of this name."""
+    """The tenant has no schedule of this name, or no schedule without a tenant has it."""
 
-    def __init__(self, name: str) -> None:
-        super().__init__(f"No schedule {name!r} exists for this tenant.")
+    def __init__(self, name: str, *, tenant: str | None) -> None:
+        super().__init__(_nothing_named(f"schedule {name!r}", tenant))
         self.name = name
 
 
@@ -244,3 +244,9 @@ class SchemaError(StoreError):
         )
         self.found = found
         self.supported = supported
+
+
+def _nothing_named(what: str, tenant: str | None) -> str:
+    if tenant is None:
+        return f"No {what} exists without a tenant. If it belongs to a tenant, give the tenant."
+    return f"No {what} exists for this tenant."

@@ -17,13 +17,15 @@ class ScheduleStore(Protocol):
         """
         ...
 
-    async def schedules(self, *, tenant: str) -> Sequence[StoredSchedule]: ...
+    async def schedules(self, *, tenant: str | None) -> Sequence[StoredSchedule]: ...
 
-    async def pause_schedule(self, name: str, *, tenant: str, paused: bool) -> StoredSchedule:
+    async def pause_schedule(
+        self, name: str, *, tenant: str | None, paused: bool
+    ) -> StoredSchedule:
         """Stop or restart a schedule. Times that pass during a pause are not missed runs."""
         ...
 
-    async def delete_schedule(self, name: str, *, tenant: str) -> None:
+    async def delete_schedule(self, name: str, *, tenant: str | None) -> None:
         """End a schedule. Jobs it already submitted are not affected."""
         ...
 

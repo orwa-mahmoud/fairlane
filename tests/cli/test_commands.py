@@ -184,7 +184,19 @@ async def test_cleanup_counts_first_and_deletes_on_request(operator: Operator) -
     assert (await operator.ok("cleanup", *TENANT, *days))["failed"] == 1
     assert (await operator.ok("cleanup", *TENANT, *days, "--delete"))["failed"] == 1
     assert (await operator.ok("cleanup", *TENANT, *days))["failed"] == 0
-    assert (await operator.run("cleanup", *days)).code == 2
+
+
+async def test_jobs_without_a_tenant_are_operated_apart(operator: Operator) -> None:
+    system = await operator.ok("enqueue", JOBS, "post", '{"flag": ""}')
+    await operator.ok("cancel", system["job_id"], *ORLA)
+    job = await operator.ok("enqueue", JOBS, "post", '{"flag": ""}', *TENANT)
+    await operator.ok("cancel", job["job_id"], *TENANT, *ORLA)
+    missing = await operator.run("show", job["job_id"])
+    assert (missing.code, "give the tenant" in missing.err) == (3, True)
+    assert (await operator.run("list", "--tenant", "")).code != 0
+    cleanup = ("cleanup", "--failed-days", "0", "--delete")
+    assert (await operator.ok(*cleanup))["failed"] == 1
+    assert (await operator.ok(*cleanup, "--all-tenants"))["failed"] == 1
 
 
 async def test_schedules_are_managed_by_name(operator: Operator, client: Client) -> None:

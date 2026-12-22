@@ -92,7 +92,7 @@ creates a new job, so keep keys longer than any caller may retry.
 | 0 | Done |
 | 1 | `wait`: the job did not succeed |
 | 2 | Wrong input or configuration |
-| 3 | No such job or schedule for this tenant |
+| 3 | No such job or schedule for this tenant, or without a tenant when none was given |
 | 4 | Refused, because the job changed or is in another state |
 | 5 | The database is unavailable or its tables do not match |
 | 6 | `wait`: the time ran out |

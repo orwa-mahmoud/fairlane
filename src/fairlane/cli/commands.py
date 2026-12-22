@@ -11,7 +11,7 @@ from importlib import import_module
 from pathlib import Path
 
 from fairlane.cli import output
-from fairlane.domain.jobs.entities import Job, JobState, Lane, Resolution
+from fairlane.domain.jobs.entities import ALL, Job, JobState, Lane, Resolution
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.jobs.retention import Retention
 from fairlane.domain.schedules.recurrence import Recurrence, preview
@@ -220,7 +220,7 @@ async def clean_up(client: Client, arguments: Namespace) -> Answer:
         history_days=arguments.history_days,
         key_days=arguments.key_days,
     )
-    tenant = None if arguments.all_tenants else arguments.tenant
+    tenant = ALL if arguments.all_tenants else arguments.tenant
     act = client.clean_up if arguments.delete else client.preview_cleanup
     counts = asdict(await act(retention, tenant=tenant))
     lead = "Deleted" if arguments.delete else "Would delete (repeat with --delete)"
@@ -254,7 +254,7 @@ def load_registry(path: str) -> JobRegistry:
 async def _job(client: Client, arguments: Namespace) -> Job:
     job = await client.get(arguments.job, tenant=arguments.tenant)
     if job is None:
-        raise JobNotFoundError(arguments.job)
+        raise JobNotFoundError(arguments.job, tenant=arguments.tenant)
     return job
 
 

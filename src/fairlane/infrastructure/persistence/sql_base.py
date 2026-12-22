@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Any, Final, Protocol
 
 from fairlane import _jitter
+from fairlane.domain.jobs.entities import validate_tenant
 from fairlane.domain.jobs.ports import Clock
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import StoreConflictError
@@ -18,6 +19,8 @@ from fairlane.infrastructure.persistence.schema import from_micros, to_micros
 
 type Row = Mapping[str, Any]
 
+NO_TENANT: Final = ""
+"""What the tenant column holds when there is none. No tenant can have this name."""
 TRANSACTION_TRIES: Final = 4
 """How often a transaction that the database undid is run."""
 
@@ -90,6 +93,17 @@ def expand(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
         flat += members
         text += ", ".join(["?"] * len(members)) + following
     return text, flat
+
+
+def tenant_value(tenant: str | None) -> str:
+    """Return what the tenant column holds, refusing a name that no tenant can have."""
+    validate_tenant(tenant)
+    return NO_TENANT if tenant is None else tenant
+
+
+def tenant_name(value: str) -> str | None:
+    """Read the tenant column."""
+    return None if value == NO_TENANT else value
 
 
 def micros(seconds: float) -> int:

@@ -3,7 +3,7 @@
 import asyncio
 from typing import Any
 
-from fairlane import Cleanup, Retention
+from fairlane import ALL, Cleanup, Retention
 from fairlane.domain.jobs.entities import Job, JobState, JobSubmission
 from fairlane.domain.jobs.ports import JobStore, OperatorAction, Settlement, Submitted
 from support.clock import ManualClock
@@ -48,8 +48,8 @@ async def test_each_kind_of_row_has_its_own_age(store: JobStore, clock: ManualCl
     for days, cleanup in expected.items():
         clock.now = start
         clock.advance(days * DAY)
-        assert await store.preview_cleanup(retention, tenant=None) == cleanup
-        assert await store.clean_up(retention, tenant=None) == cleanup
+        assert await store.preview_cleanup(retention, tenant=ALL) == cleanup
+        assert await store.clean_up(retention, tenant=ALL) == cleanup
         if days == 6:
             # The job and its history are gone, and its key still refuses a duplicate.
             replay = await add(store, "done")
@@ -64,7 +64,7 @@ async def test_unfinished_and_uncertain_work_is_never_deleted(
     uncertain = await add(store, "uncertain")
     await end(store, uncertain, JobState.UNCERTAIN)
     clock.advance(1000 * DAY)
-    assert await store.clean_up(EVERYTHING, tenant=None) == NOTHING
+    assert await store.clean_up(EVERYTHING, tenant=ALL) == NOTHING
     for key, original in (("waiting", waiting), ("uncertain", uncertain)):
         assert (await add(store, key)).job_id == original.job_id
     assert len(await store.history(uncertain.job_id, tenant="acme")) == 1
@@ -83,6 +83,18 @@ async def test_cleanup_stays_inside_one_tenant(store: JobStore, clock: ManualClo
     )
 
 
+async def test_cleanup_without_a_tenant_leaves_every_tenant_alone(
+    store: JobStore, clock: ManualClock
+) -> None:
+    for tenant in ("acme", None):
+        await end(store, await add(store, "k", tenant=tenant), JobState.SUCCEEDED)
+    clock.advance(DAY)
+    one_job = Cleanup(succeeded=1, history=1, keys=1)
+    assert await store.preview_cleanup(EVERYTHING, tenant=None) == one_job
+    assert await store.clean_up(EVERYTHING, tenant=None) == one_job
+    assert await store.clean_up(EVERYTHING, tenant=ALL) == one_job
+
+
 async def test_many_rows_are_deleted_in_several_transactions(
     store: JobStore, clock: ManualClock, database: Database
 ) -> None:
@@ -92,7 +104,7 @@ async def test_many_rows_are_deleted_in_several_transactions(
             continue
         await end(store, job, JobState.SUCCEEDED)
     clock.advance(DAY)
-    cleaned = await store.clean_up(EVERYTHING, tenant=None)
+    cleaned = await store.clean_up(EVERYTHING, tenant=ALL)
     assert (cleaned.succeeded, cleaned.keys) == (447, 447)
     assert await database.rows("SELECT COUNT(*) FROM fairlane_jobs") == [(3,)]
 
@@ -106,7 +118,7 @@ async def test_cleanup_racing_a_retry_and_a_duplicate_keeps_the_protection(
         failed = await end(store, submitted, JobState.FAILED)
         clock.advance(DAY)
         _, retried, duplicate = await asyncio.gather(
-            other_store.clean_up(EVERYTHING, tenant=None),
+            other_store.clean_up(EVERYTHING, tenant=ALL),
             store.retry(submitted.job_id, tenant="acme", generation=failed.generation, action=ORLA),
             other_store.enqueue(
                 JobSubmission(
@@ -136,6 +148,6 @@ async def test_key_of_a_failed_job_lasts_until_the_job_is_gone(
     failed = await end(store, submitted, JobState.FAILED)
     clock.advance(10 * DAY)
     short_keys = Retention(failed_days=30, key_days=1)
-    assert (await store.clean_up(short_keys, tenant=None)).keys == 0
+    assert (await store.clean_up(short_keys, tenant=ALL)).keys == 0
     await store.retry(submitted.job_id, tenant="acme", generation=failed.generation, action=ORLA)
     assert (await add(store, "k")).job_id == submitted.job_id

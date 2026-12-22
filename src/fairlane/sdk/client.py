@@ -11,7 +11,14 @@ from fairlane.application.wakeup import WakeSignal, WakeTransport
 from fairlane.bootstrap.stores import open_store
 from fairlane.bootstrap.wakeups import open_redis
 from fairlane.configuration.settings import Settings
-from fairlane.domain.jobs.entities import HistoryEntry, Job, JobState, JobSubmission, Resolution
+from fairlane.domain.jobs.entities import (
+    All,
+    HistoryEntry,
+    Job,
+    JobState,
+    JobSubmission,
+    Resolution,
+)
 from fairlane.domain.jobs.policies import SETTLED
 from fairlane.domain.jobs.ports import Clock, JobQuery, JobStore, OperatorAction, Submitted
 from fairlane.domain.jobs.registration import JobDefinition
@@ -29,7 +36,12 @@ audit_logger = logging.getLogger("fairlane.audit")
 
 
 class Client:
-    """A producer's connection to the queue. Use it as an async context manager."""
+    """A producer's connection to the queue. Use it as an async context manager.
+
+    A ``tenant`` keeps the jobs, schedules and keys of one company or workspace apart. Leave it
+    out for work that belongs to none, such as a job of the system itself. When reading or
+    changing something, leaving it out means the work without a tenant, never that of any tenant.
+    """
 
     def __init__(
         self, store: JobStore, settings: Settings, transport: WakeTransport | None = None
@@ -74,7 +86,7 @@ class Client:
         job: JobDefinition[PayloadT, Any],
         payload: PayloadT,
         *,
-        tenant: str,
+        tenant: str | None = None,
         due_at: datetime | None = None,
         priority: int | None = None,
         ordering_key: str | None = None,
@@ -114,20 +126,20 @@ class Client:
         if self.transport is not None:
             self.transport.publish()
 
-    async def get(self, job_id: str, *, tenant: str) -> Job | None:
-        """Read one job, or None when the tenant has no such job."""
+    async def get(self, job_id: str, *, tenant: str | None = None) -> Job | None:
+        """Read one job, or None when there is no such job for this tenant."""
         return await self.store.get(job_id, tenant=tenant)
 
     async def jobs(
         self,
         *,
-        tenant: str,
+        tenant: str | None = None,
         states: Sequence[JobState] = (),
         kind: str | None = None,
         before: int | None = None,
         limit: int = 50,
     ) -> Sequence[Job]:
-        """List a tenant's jobs, newest first.
+        """List the jobs of a tenant, or those without one, newest first.
 
         Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out
         of attempts are in state ``failed``, and those that need a decision are ``uncertain``.
@@ -135,14 +147,14 @@ class Client:
         query = JobQuery(tenant=tenant, states=states, kind=kind, before=before, limit=limit)
         return await self.store.jobs(query)
 
-    async def explain(self, job_id: str, *, tenant: str) -> Explanation:
+    async def explain(self, job_id: str, *, tenant: str | None = None) -> Explanation:
         """Say why a job has not started, from its state and the reports of live workers.
 
         Reports can be a few seconds old. The answer names nothing of other tenants.
         """
         job = await self.get(job_id, tenant=tenant)
         if job is None:
-            raise JobNotFoundError(job_id)
+            raise JobNotFoundError(job_id, tenant=tenant)
         workers = await self.store.workers()
         return explain(
             job,
@@ -159,12 +171,12 @@ class Client:
         """Raise ``SchemaError`` unless the tables match this release."""
         await self.store.check_schema()
 
-    async def history(self, job_id: str, *, tenant: str) -> Sequence[HistoryEntry]:
+    async def history(self, job_id: str, *, tenant: str | None = None) -> Sequence[HistoryEntry]:
         """Read every ended attempt and operator action of a job, oldest first."""
         return await self.store.history(job_id, tenant=tenant)
 
     async def cancel(
-        self, job_id: str, *, tenant: str, actor: str, reason: str | None = None
+        self, job_id: str, *, tenant: str | None = None, actor: str, reason: str | None = None
     ) -> Job:
         """Cancel a job, or ask its worker to stop it.
 
@@ -213,7 +225,7 @@ class Client:
         payload: PayloadT,
         *,
         name: str,
-        tenant: str,
+        tenant: str | None = None,
         rule: str,
         zone: str,
         missed: Missed = Missed.LATEST,
@@ -240,37 +252,44 @@ class Client:
         self.wake()
         return stored
 
-    async def schedules(self, *, tenant: str) -> Sequence[StoredSchedule]:
-        """List a tenant's schedules by name, with their next runs."""
+    async def schedules(self, *, tenant: str | None = None) -> Sequence[StoredSchedule]:
+        """List the schedules of a tenant, or those without one, by name."""
         return await self.store.schedules(tenant=tenant)
 
-    async def pause_schedule(self, name: str, *, tenant: str) -> StoredSchedule:
+    async def pause_schedule(self, name: str, *, tenant: str | None = None) -> StoredSchedule:
         """Stop a schedule until it is resumed."""
         return await self.store.pause_schedule(name, tenant=tenant, paused=True)
 
-    async def resume_schedule(self, name: str, *, tenant: str) -> StoredSchedule:
+    async def resume_schedule(self, name: str, *, tenant: str | None = None) -> StoredSchedule:
         """Restart a schedule from now. Times that passed during the pause do not run."""
         resumed = await self.store.pause_schedule(name, tenant=tenant, paused=False)
         self.wake()
         return resumed
 
-    async def delete_schedule(self, name: str, *, tenant: str) -> None:
+    async def delete_schedule(self, name: str, *, tenant: str | None = None) -> None:
         """End a schedule. Cancel jobs it already submitted with ``cancel``."""
         await self.store.delete_schedule(name, tenant=tenant)
 
-    async def preview_cleanup(self, retention: Retention, *, tenant: str | None = None) -> Cleanup:
-        """Count the rows ``clean_up`` would delete, for one tenant or for all."""
+    async def preview_cleanup(
+        self, retention: Retention, *, tenant: str | All | None = None
+    ) -> Cleanup:
+        """Count the rows ``clean_up`` would delete."""
         return await self.store.preview_cleanup(retention, tenant=tenant)
 
-    async def clean_up(self, retention: Retention, *, tenant: str | None = None) -> Cleanup:
+    async def clean_up(self, retention: Retention, *, tenant: str | All | None = None) -> Cleanup:
         """Delete finished work that is older than ``retention`` allows.
+
+        It covers one tenant, or the work without a tenant when none is given. Pass
+        ``tenant=ALL`` for every tenant and the work without one.
 
         Run it regularly, for example from a recurring job. It works in small transactions and
         can be stopped and repeated at any time.
         """
         return await self.store.clean_up(retention, tenant=tenant)
 
-    async def wait(self, job_id: str, *, tenant: str, timeout_seconds: float | None = None) -> Job:
+    async def wait(
+        self, job_id: str, *, tenant: str | None = None, timeout_seconds: float | None = None
+    ) -> Job:
         """Return the job once it has finished or needs an operator.
 
         Raises ``TimeoutError`` when that takes longer than ``timeout_seconds``. The job itself
@@ -281,7 +300,7 @@ class Client:
             while True:
                 job = await self.get(job_id, tenant=tenant)
                 if job is None:
-                    raise JobNotFoundError(job_id)
+                    raise JobNotFoundError(job_id, tenant=tenant)
                 if job.state in SETTLED:
                     return job
                 await asyncio.sleep(pause)
@@ -292,7 +311,7 @@ class Client:
         job: JobDefinition[PayloadT, Any],
         payload: PayloadT,
         *,
-        tenant: str,
+        tenant: str | None,
         priority: int | None,
         ordering_key: str | None,
         due_at: datetime | None = None,
@@ -334,11 +353,12 @@ class Client:
 
 
 def _audit(what: str, job: Job, action: OperatorAction) -> None:
+    tenant = job.submission.tenant
     audit_logger.info(
-        "%s by %s: job %s of tenant %s, correlation %s",
+        "%s by %s: job %s %s, correlation %s",
         what,
         action.actor,
         job.id,
-        job.submission.tenant,
+        "without a tenant" if tenant is None else f"of tenant {tenant}",
         job.submission.correlation_id,
     )

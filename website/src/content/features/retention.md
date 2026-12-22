@@ -30,11 +30,11 @@ Change them with `--succeeded-days`, `--failed-days`, `--history-days` and `--ke
 Run the command from your system's scheduler, or call it from a program of your own:
 
 ```python
-from fairlane import Retention
+from fairlane import ALL, Retention
 
 retention = Retention(succeeded_days=3, key_days=60)
-print(await client.preview_cleanup(retention))
-await client.clean_up(retention)
+print(await client.preview_cleanup(retention, tenant=ALL))
+await client.clean_up(retention, tenant=ALL)
 ```
 
 ## Keep keys longer than callers retry
@@ -43,7 +43,7 @@ An idempotency key stops a second job only as long as it is remembered. If a par
 
 ## When a tenant leaves
 
-`--tenant acme` cleans up for one tenant. It follows the same rules and does not touch waiting jobs, so cancel those first.
+`--tenant acme` cleans up for one tenant, and `tenant="acme"` does the same in Python. With neither a tenant nor all of them, only jobs without a tenant are cleaned up. It follows the same rules and does not touch waiting jobs, so cancel those first.
 
 ## Does a full table slow the queue down?
 

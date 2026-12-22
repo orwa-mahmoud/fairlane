@@ -29,7 +29,7 @@ export const QUESTIONS: { question: string; answer: string }[] = [
   {
     question: "Does it work without tenants?",
     answer:
-      "Yes. The name is required, so use the same one for every job, such as app. Jobs then start in the order in which they were submitted. [Choose what the tenant is](/features/tenant-fairness/#what-should-i-use-as-the-tenant).",
+      "Yes. Leave the tenant out, and jobs start in the order in which they were submitted. In an app with tenants, jobs of the system itself need none either, and they take their turn like one more tenant. [Choose what the tenant is](/features/tenant-fairness/#what-should-i-use-as-the-tenant).",
   },
   {
     question: "Can I run synchronous or CPU-heavy code?",
