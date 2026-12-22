@@ -53,6 +53,10 @@ class Whose:
         """Take them from a stored job or schedule, never from the request."""
         return cls(submission.tenant, submission.owner)
 
+    def includes(self, tenant: str | None, owner: str | None) -> bool:
+        """Tell whether the work of this tenant and owner is part of it."""
+        return self.tenant in (ALL, tenant) and self.owner in (ALL, owner)
+
 
 EVERYONE: Final = Whose(ALL, ALL)
 

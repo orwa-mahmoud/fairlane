@@ -84,6 +84,32 @@ When your login is a header, set the `headers` property to an object or to a fun
 
 `element.reload()` loads the page's list again and keeps the filters and the open job.
 
+## Live updates
+
+Your Python application chooses how an open page learns about changes. Every page also has a refresh button.
+
+```python
+from fairlane.ui import Live, fairlane_ui
+
+app.mount("/admin/jobs", fairlane_ui(client, guard=guard, live=Live.SSE))
+```
+
+| `live` | |
+| --- | --- |
+| `Live.POLL` | The default. The page asks every 3 seconds while jobs run and every 15 seconds while none do. It works behind every proxy. |
+| `Live.SSE` | The server tells the page within about a second. One look at the database each second serves all open pages of a server process. |
+| `Live.OFF` | The page loads when somebody refreshes it, or when your code calls `element.reload()`. |
+
+With `SSE`:
+
+- A message says only that something changed. The page then loads its list as always, and your guard is asked.
+- While the connection is down, the page polls. It loads again as soon as the connection is back.
+- The lists of schedules and workers are asked for every 15 seconds.
+- A stream ends after at most 30 minutes, and the page opens a new one, so your login is checked again.
+- A server that stops waits for open connections. Give it a limit, for example `uvicorn --timeout-graceful-shutdown 5`.
+
+A hidden tab asks nothing and holds no connection. It loads as soon as it is seen again.
+
 ## Colours and type
 
 Set these custom properties on the element, or anywhere above it:

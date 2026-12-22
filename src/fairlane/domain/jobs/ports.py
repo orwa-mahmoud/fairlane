@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Protocol
 
 from fairlane.domain.jobs.activity import Activity
+from fairlane.domain.jobs.changes import ChangeFinder
 from fairlane.domain.jobs.entities import (
     MAX_KEY_LENGTH,
     All,
@@ -254,6 +255,10 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
 
     async def history(self, job_id: str, *, tenant: str | None) -> Sequence[HistoryEntry]:
         """Ended attempts and operator actions, oldest first."""
+        ...
+
+    def change_finder(self) -> ChangeFinder:
+        """Return a finder of changed jobs. It holds no connection between its calls."""
         ...
 
     async def step(self, job: Job, name: str) -> Step | None:

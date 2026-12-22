@@ -6,6 +6,7 @@ import { ago, number } from "./format.js";
 import { html, update } from "./html.js";
 import { jobView } from "./job.js";
 import { jobsView } from "./jobs.js";
+import { Live } from "./live.js";
 import { scheduleKey, schedulesView, workersView } from "./others.js";
 import { STYLE } from "./style.js";
 
@@ -25,10 +26,19 @@ import { STYLE } from "./style.js";
 /** @typedef {ReturnType<FairlaneUi["_view"]>} View */
 
 const PAGE = 50;
+/** The most jobs that one request returns. */
+const LARGEST_REQUEST = 500;
 const COUNTS_STOP_AT = 10_000;
 const TYPING_PAUSE = 300;
+/** How long the page waits before it asks again, while jobs run and while none do. */
+const BUSY_PAUSE = 3_000;
+const QUIET_PAUSE = 15_000;
 /** Days after which finished work may go, as in Python's ``Retention``. */
 const PERIODS = { succeeded_days: 7, failed_days: 30, history_days: 30, key_days: 30 };
+/** Answers after which asking again is of no use. */
+const REFUSED = [401, 403];
+/** Answers about a job or a schedule that is no longer there for this user. */
+const GONE = [403, 404];
 /** @typedef {"jobs" | "schedules" | "workers"} Section */
 const NO_FILTERS = { states: /** @type {string[]} */ ([]), job: "", kind: "", tenant: "", owner: "" };
 
@@ -54,6 +64,10 @@ export class FairlaneUi extends Element {
   /** @type {Job[] | undefined} */
   _jobs;
   _more = false;
+  /** How many jobs the list may hold. */
+  _wanted = PAGE;
+  /** The filters that the list was loaded with. @type {string | undefined} */
+  _listed;
   /** @type {Record<string, number> | undefined} */
   _counts;
   /** @type {Schedule[] | undefined} */
@@ -80,8 +94,19 @@ export class FairlaneUi extends Element {
   _question;
   /** @type {string | undefined} */
   _message;
-  /** @type {string | undefined} */
+  /** Why something that was clicked did not work. @type {string | undefined} */
   _error;
+  /** Why the page could not be loaded again. @type {string | undefined} */
+  _loadError;
+  /** How the page learns about changes. The server says it. @type {"sse" | "poll" | "off"} */
+  _mode = "off";
+  _live = new Live({
+    load: () => this.reload(),
+    streamed: () => this._section === "jobs",
+    pause: () => (this._section === "jobs" && this._counts?.running ? BUSY_PAUSE : QUIET_PAUSE),
+    follow: (heard, signal) =>
+      this._connection().follow("changes", heard, { query: this._scope(), signal }),
+  });
   /** @type {number | undefined} */
   _loadedAt;
   _busy = false;
@@ -121,6 +146,7 @@ export class FairlaneUi extends Element {
 
   connectedCallback() {
     this._clock = setInterval(() => this._draw(), 1000);
+    this._live.attach();
     this.reload();
   }
 
@@ -128,9 +154,12 @@ export class FairlaneUi extends Element {
     clearInterval(this._clock);
     clearTimeout(this._typing);
     this._loading?.abort();
+    this._live.detach();
   }
 
   attributeChangedCallback() {
+    this._wanted = PAGE;
+    this._listed = undefined;
     this._jobs = this._counts = this._schedules = this._workers = this._askedAbout = undefined;
     this._job = this._schedule = undefined;
     if (!this._sections().includes(this._section)) this._section = "jobs";
@@ -142,64 +171,115 @@ export class FairlaneUi extends Element {
     this._loading?.abort();
     const loading = new AbortController();
     this._loading = loading;
+    this._live.loading();
     this._draw();
     try {
       await this._load(loading.signal);
-      this._error = undefined;
+      if (loading.signal.aborted) return;
+      this._loadError = undefined;
       this._loadedAt = Date.now();
+      this._live.loaded(this._mode, JSON.stringify(this._scope()));
     } catch (error) {
       if (loading.signal.aborted) return;
       if (!(error instanceof RequestError)) throw error;
-      this._error = error.message;
+      this._live.failed(REFUSED.includes(error.status));
+      this._loadError = error.message;
+      if (error.status === 0) {
+        this._loadError += this._live.active
+          ? " The page tries again by itself."
+          : " Reload to try again.";
+      }
     }
     this._draw();
   }
 
-  /** @param {string} path @param {Parameters<ReturnType<typeof connect>>[1]} [options] */
+  /** @param {string} path @param {import("./api.js").Options} [options] */
   _request(path, options) {
+    return this._connection().request(path, options);
+  }
+
+  _connection() {
     const { headers } = this;
-    const request = connect(this.getAttribute("api") ?? "", {
+    return connect(this.getAttribute("api") ?? "", {
       headers: () => (typeof headers === "function" ? headers() : headers),
       credentials: this.getAttribute("credentials") === "include" ? "include" : "same-origin",
     });
-    return request(path, options);
   }
 
   /** @param {AbortSignal} signal */
   async _load(signal) {
     const scope = this._scope();
     if (this._section === "workers") {
-      this._workers = (await this._request("workers", { signal })).workers;
+      const [{ workers }] = await Promise.all([
+        this._request("workers", { signal }),
+        this._loadActions(scope, signal),
+      ]);
+      this._workers = workers;
       return;
     }
     if (this._section === "schedules") {
       const [{ schedules }] = await Promise.all([
         this._request("schedules", { query: scope, signal }),
-        this._schedule && this._loadSchedule(this._schedule, signal),
+        this._schedule && this._refresh(this._loadSchedule(this._schedule, signal)),
+        this._loadActions(scope, signal),
       ]);
       this._schedules = schedules;
       this._see(schedules);
       return;
     }
     const { states, kind, job } = this._filters;
-    const limit = Math.max(PAGE, Math.min(500, this._jobs?.length ?? 0));
+    const limit = Math.min(LARGEST_REQUEST, this._wanted);
     const [list, counts] = await Promise.all([
       this._request("jobs", { query: { ...scope, state: states, kind, id: job, limit }, signal }),
       this._request("counts", { query: { ...scope, stop_at: COUNTS_STOP_AT }, signal }),
-      this._job && this._loadJob(this._job, signal),
+      this._job && this._refresh(this._loadJob(this._job, signal)),
       this._loadActions(scope, signal),
     ]);
-    this._jobs = list.jobs;
-    this._more = list.next_before !== null;
+    this._list(list, JSON.stringify({ ...scope, states, kind, job }));
     this._counts = counts.counts;
-    this._see(list.jobs);
+  }
+
+  /**
+   * Show the newest jobs. Older ones that were asked for stay below them.
+   * @param {{ jobs: Job[], next_before: number | null }} list @param {string} filters
+   */
+  _list({ jobs, next_before: next }, filters) {
+    const last = jobs.at(-1);
+    const older =
+      next !== null && last && this._listed === filters
+        ? (this._jobs ?? []).filter((job) => job.sequence < last.sequence)
+        : [];
+    const kept = older.slice(0, this._wanted - jobs.length);
+    this._more = kept.length > 0 ? this._more || kept.length < older.length : next !== null;
+    this._jobs = [...jobs, ...kept];
+    this._listed = filters;
+    this._see(jobs);
+  }
+
+  /** What is open can be deleted meanwhile. The page then goes on without it. */
+  async _refresh(/** @type {Promise<void>} */ loading) {
+    const { _job: job, _schedule: schedule } = this;
+    try {
+      await loading;
+    } catch (error) {
+      if (!(error instanceof RequestError) || !GONE.includes(error.status)) throw error;
+      if (this._job !== job || this._schedule !== schedule) return;
+      this._job = this._schedule = this._content = undefined;
+      this._message = error.message;
+    }
   }
 
   /** @param {Pick<Job, "id" | "tenant">} job @param {AbortSignal} [signal] */
   async _loadJob({ id, tenant }, signal) {
     const answer = await this._request("job", { query: { id, tenant }, signal });
     if (this._job?.id !== id) return;
+    const content =
+      this._content && this._job.state !== answer.job.state && answer.actions.includes("view_data")
+        ? await this._request("job/data", { query: { id, tenant }, signal })
+        : this._content;
+    if (this._job?.id !== id) return;
     this._job = answer.job;
+    this._content = content;
     this._allowed = answer.actions;
     this._history = answer.history;
     this._explanation = answer.explanation;
@@ -218,7 +298,9 @@ export class FairlaneUi extends Element {
   async _loadActions(scope, signal) {
     const about = JSON.stringify(scope);
     if (this._askedAbout === about) return;
-    this._actions = (await this._request("actions", { query: scope, signal })).actions;
+    const answer = await this._request("actions", { query: scope, signal });
+    this._actions = answer.actions;
+    this._mode = answer.live;
     this._askedAbout = about;
   }
 
@@ -271,9 +353,9 @@ export class FairlaneUi extends Element {
       content: this._content,
       question: this._question,
       message: this._message,
-      error: this._error,
+      error: this._loadError ?? this._error,
       loadedAt: this._loadedAt,
-      loading: this._loadedAt === undefined && this._error === undefined,
+      loading: this._loadedAt === undefined && this._loadError === undefined,
       busy: this._busy,
       now: Date.now(),
       /** @type {unknown} */
@@ -301,9 +383,10 @@ export class FairlaneUi extends Element {
     switch (name) {
       case "openSection":
         this._section = /** @type {Section} */ (about.section);
-        this._job = this._schedule = this._content = this._message = undefined;
+        this._job = this._schedule = this._content = this._message = this._error = undefined;
         return this.reload();
       case "reload":
+        this._error = undefined;
         return this.reload();
       case "toggleState": {
         const state = about.state ?? "";
@@ -339,6 +422,7 @@ export class FairlaneUi extends Element {
   /** @param {Partial<typeof NO_FILTERS>} change */
   _filter(change) {
     this._filters = { ...this._filters, ...change };
+    this._wanted = PAGE;
     this._jobs = this._jobs?.slice(0, PAGE);
     this._draw();
     return this.reload();
@@ -346,14 +430,21 @@ export class FairlaneUi extends Element {
 
   async _loadMore() {
     const last = this._jobs?.at(-1);
+    const listed = this._listed;
     if (!last) return;
+    this._wanted = (this._jobs?.length ?? 0) + PAGE;
     await this._try(async () => {
       const { states, kind, job } = this._filters;
       const query = { ...this._scope(), state: states, kind, id: job };
       const list = await this._request("jobs", {
         query: { ...query, before: last.sequence, limit: PAGE },
       });
-      this._jobs = [...(this._jobs ?? []), ...list.jobs];
+      // Meanwhile the page may have loaded other jobs, or some of these.
+      if (this._listed !== listed) return;
+      const shown = this._jobs ?? [];
+      const oldest = shown.at(-1)?.sequence ?? last.sequence;
+      const older = list.jobs.filter((/** @type {Job} */ each) => each.sequence < oldest);
+      this._jobs = [...shown, ...older];
       this._more = list.next_before !== null;
       this._see(list.jobs);
     });
@@ -504,8 +595,8 @@ export class FairlaneUi extends Element {
       const query = { name, tenant };
       const { schedule } = await this._request(`schedule/${change}`, { method: "POST", query });
       this._schedule = schedule;
-      await this._load(new AbortController().signal);
     });
+    await this.reload();
   }
 
   /** Do something that can fail, and say so on the page. @param {() => Promise<unknown>} work */

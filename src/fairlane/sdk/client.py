@@ -7,6 +7,7 @@ from datetime import datetime
 from types import TracebackType
 from typing import Any, Self
 
+from fairlane.application.changes import ChangeWatch
 from fairlane.application.wakeup import WakeSignal, WakeTransport
 from fairlane.bootstrap.stores import open_store
 from fairlane.bootstrap.wakeups import open_redis
@@ -52,6 +53,7 @@ class Client:
         self.settings = settings
         self.transport = transport
         self.signals: set[WakeSignal] = set()
+        self.watch = ChangeWatch(store)
 
     @classmethod
     def connect(
@@ -411,6 +413,7 @@ class Client:
 
     async def close(self) -> None:
         """Close the connections the client opened. Leaving ``async with`` does the same."""
+        await self.watch.close()
         if self.transport is not None:
             await self.transport.close()
         await self.store.close()
