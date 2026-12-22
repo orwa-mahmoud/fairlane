@@ -16,7 +16,7 @@ import pytest_asyncio
 from fairlane import Client
 from support.databases import Database
 from support.jobs import Message, export, reply
-from support.workers import DEADLINE_SECONDS
+from support.workers import DEADLINE_SECONDS, until
 
 TESTS = Path(__file__).parents[1]
 COMMAND = Path(sys.executable).with_name("fairlane")
@@ -142,8 +142,15 @@ async def test_uncertain_job_is_resolved(
 async def test_worker_is_listed_and_stops_on_a_signal(
     operator: Operator, worker: asyncio.subprocess.Process
 ) -> None:
-    (listed,) = (await operator.ok("workers"))["workers"]
-    assert (listed["name"], listed["role"], listed["health"]) == ("worker-1", "shared", "running")
+    listed: list[dict[str, Any]] = []
+
+    async def is_listed() -> bool:
+        listed[:] = (await operator.ok("workers"))["workers"]
+        return bool(listed)
+
+    await until(is_listed)
+    (shown,) = listed
+    assert (shown["name"], shown["role"], shown["health"]) == ("worker-1", "shared", "running")
     worker.send_signal(signal.SIGTERM)
     async with asyncio.timeout(DEADLINE_SECONDS):
         out, _ = await worker.communicate()
