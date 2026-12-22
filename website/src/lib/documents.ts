@@ -1,5 +1,6 @@
 /** The repository's own documents and the pages they become. */
 
+import { repositoryText } from "./repository";
 
 export interface DocumentPage {
   id: string;
@@ -92,6 +93,36 @@ export const EXAMPLES: ExampleProgram[] = [
   { file: "examples/reports.py", title: "Keep replies fast while reports run" },
   { file: "examples/recovery.py", title: "Repair failed and uncertain jobs" },
 ];
+
+export const EXAMPLES_INTRO =
+  "Each program is complete. Install Fairlane, save the file and run it. It uses SQLite, so it needs no server.";
+
+/** An example program, introduced by its own docstring so that the text exists once. */
+export interface Program {
+  id: string;
+  title: string;
+  about: string;
+  command: string;
+  code: string;
+}
+
+export async function examplePrograms(): Promise<Program[]> {
+  return Promise.all(
+    EXAMPLES.map(async ({ file, title }) => {
+      const source = await repositoryText(file);
+      const docstring = /^"""([\s\S]*?)"""\n+/.exec(source);
+      if (!docstring?.[1]) throw new Error(`${file} does not start with a docstring.`);
+      const [about = "", command = ""] = docstring[1].trim().split("\n\n");
+      return {
+        id: file.replace(/^.*\/|\.py$/g, ""),
+        title,
+        about,
+        command: command.replace("examples/", ""),
+        code: source.slice(docstring[0].length).trimEnd(),
+      };
+    }),
+  );
+}
 
 /** Where a link inside the repository leads on the site. */
 export function siteAddress(target: string): string | undefined {

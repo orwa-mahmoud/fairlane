@@ -101,6 +101,13 @@ export const PRIVACY_PAGE: Page = {
   sources: ["website/src/pages/privacy.astro"],
 };
 
+/** The last part of a feature page: the closest thing in other queues. */
+export const inOtherQueues = (elsewhere: string) => ({
+  slug: "in-other-queues",
+  heading: "In other queues",
+  text: `${elsewhere} The [comparison](/guides/choose-a-job-queue/) names the queues, their versions and the day they were checked.`,
+});
+
 const byOrder = (a: { data: { order: number } }, b: { data: { order: number } }) =>
   a.data.order - b.data.order;
 

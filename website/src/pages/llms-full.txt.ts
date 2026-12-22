@@ -1,24 +1,67 @@
 import { getCollection } from "astro:content";
 
-import { HOME } from "../lib/pages";
-import { asMarkdown, PARTS, referencePage } from "../lib/reference";
+import { examplePrograms, EXAMPLES_INTRO } from "../lib/documents";
+import { withOrigin } from "../lib/markdown";
+import {
+  allPages,
+  DATABASES_HUB,
+  DOCS_HUB,
+  EXAMPLES_PAGE,
+  FAQ_PAGE,
+  FEATURES_HUB,
+  GUIDES_HUB,
+  HOME,
+  inOtherQueues,
+  PRIVACY_PAGE,
+} from "../lib/pages";
+import { QUESTIONS } from "../lib/questions";
+import { asMarkdown, PARTS, REFERENCE_HUB, referencePage } from "../lib/reference";
 import { ORIGIN } from "../site.mjs";
 
+/** Pages that only list other pages, or speak about the website rather than Fairlane. llms.txt lists them. */
+const WITHOUT_TEXT = new Set(
+  [HOME, FEATURES_HUB, DOCS_HUB, REFERENCE_HUB, GUIDES_HUB, DATABASES_HUB, PRIVACY_PAGE].map(({ route }) => route),
+);
+
+const fence = (lang: string, code: string) => `\`\`\`${lang}\n${code}\n\`\`\``;
+
+/** The text of every page that has its own, by route. */
+async function texts(): Promise<Map<string, string>> {
+  const articles = await Promise.all(
+    (["docs", "features", "guides", "databases"] as const).map(async (collection) =>
+      (await getCollection(collection)).map(({ id, data, body = "" }) => {
+        const answer = "answer" in data ? data.answer : "";
+        const elsewhere = "elsewhere" in data && data.elsewhere ? inOtherQueues(data.elsewhere) : undefined;
+        const closing = elsewhere ? `## ${elsewhere.heading}\n\n${elsewhere.text}` : "";
+        return [`/${collection}/${id}/`, [answer, body.trim(), closing]] as const;
+      }),
+    ),
+  );
+  const programs = (await examplePrograms()).flatMap(({ title, about, command, code }) => [
+    `## ${title}`,
+    about,
+    fence("sh", command),
+    fence("python", code),
+  ]);
+  const questions = QUESTIONS.flatMap(({ question, answer }) => [`## ${question}`, answer]);
+  const reference = PARTS.map((part) => [referencePage(part).route, [part.lead, asMarkdown(part)]] as const);
+  return new Map(
+    [
+      ...articles.flat(),
+      ...reference,
+      [EXAMPLES_PAGE.route, [EXAMPLES_INTRO, ...programs]] as const,
+      [FAQ_PAGE.route, questions] as const,
+    ].map(([route, parts]) => [route, parts.filter(Boolean).join("\n\n")]),
+  );
+}
+
 export async function GET() {
-  const entries = [
-    ...(await getCollection("docs")).map((entry) => ({ ...entry, route: `/docs/${entry.id}/` })),
-    ...(await getCollection("features")).map((entry) => ({ ...entry, route: `/features/${entry.id}/` })),
-    ...(await getCollection("guides")).map((entry) => ({ ...entry, route: `/guides/${entry.id}/` })),
-    ...(await getCollection("databases")).map((entry) => ({ ...entry, route: `/databases/${entry.id}/` })),
-  ];
-  const texts = entries.map(({ data, body, route }) => {
-    const answer = "answer" in data ? `${data.answer}\n\n` : "";
-    const text = (body ?? "").replace(/\]\(\//g, `](${ORIGIN}/`);
-    return `# ${data.title}\n\n${ORIGIN}${route}\n\n${answer}${text.trim()}`;
+  const text = await texts();
+  const pages = (await allPages()).filter(({ route }) => !WITHOUT_TEXT.has(route));
+  const sections = pages.map(({ title, route }) => {
+    const body = text.get(route);
+    if (!body) throw new Error(`llms-full.txt has no text for ${route}. Add it in src/pages/llms-full.txt.ts.`);
+    return `# ${title}\n\n${ORIGIN}${route}\n\n${withOrigin(body)}`;
   });
-  for (const part of PARTS) {
-    const { title, route } = referencePage(part);
-    texts.push(`# ${title}\n\n${ORIGIN}${route}\n\n${part.lead}\n\n${asMarkdown(part)}`);
-  }
-  return new Response(`${HOME.title}\n\n${HOME.description}\n\n${texts.join("\n\n---\n\n")}\n`);
+  return new Response(`${HOME.title}\n\n${HOME.description}\n\n${sections.join("\n\n---\n\n")}\n`);
 }
