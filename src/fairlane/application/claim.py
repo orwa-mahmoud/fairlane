@@ -2,7 +2,7 @@
 
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 from datetime import datetime
 from typing import Final
 
@@ -40,6 +40,7 @@ class Intake:
         work: WorkFilter,
         owner: str,
         lease_seconds: float,
+        unfinished: Container[str],
     ) -> None:
         self._store = store
         self._scheduler = scheduler
@@ -48,6 +49,8 @@ class Intake:
         self._work = work
         self._owner = owner
         self._lease_seconds = lease_seconds
+        self._unfinished = unfinished
+        """Ids of the jobs whose last attempt this worker has not put away yet."""
         self._refusals = 0
         self.waiting: Counter[tuple[Lane, WaitReason]] = Counter()
         self.oldest_wait_seconds: dict[Lane, float] = {}
@@ -60,7 +63,7 @@ class Intake:
         when jobs were started, because more may be ready, and None when no delayed job waits.
         """
         view = await self._store.ready(self._work, room=self._ledger.free.tasks)
-        waiting = {candidate.job_id: candidate for candidate in view.candidates}
+        waiting = {c.job_id: c for c in view.candidates if c.job_id not in self._unfinished}
         running = Counter(view.running)
         last_started = dict(view.last_started)
         taken_keys: set[tuple[str | None, str]] = set()

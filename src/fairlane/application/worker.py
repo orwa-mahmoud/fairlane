@@ -93,7 +93,7 @@ class WorkerRunner:
         self._events = EventStream(observers)
         self._policy = policy
         self._ledger = ResourceLedger(role.budget.usable)
-        self._capacity_freed = asyncio.Condition()
+        self._capacity_freed = asyncio.Event()
         self.stopping = False
         self._upkeep_at = 0.0
         self._last_upkeep = 0.0
@@ -114,6 +114,7 @@ class WorkerRunner:
             ),
             owner=name,
             lease_seconds=timing.lease_seconds,
+            unfinished=self._tasks,
         )
 
     @property
@@ -262,10 +263,12 @@ class WorkerRunner:
             definition = self._registry.resolve(submission.kind, submission.payload_version)
             executor = self._executors[definition.options.profile]
             settlement = await run_attempt(executor, job, definition, context)
+            self._make_room(job)
             if stored := await self._settle(job, settlement):
                 outcome = EVENT_OF_STATE[stored.state]
         except asyncio.CancelledError:
             reason = self._stop_reasons.get(job.id, StopReason.SHUTDOWN)
+            self._make_room(job)
             if reason is not StopReason.LEASE_LOST:
                 settlement = _settlement_when_stopped(reason, context)
                 if stored := await self._settle(job, settlement):
@@ -275,13 +278,18 @@ class WorkerRunner:
             self._stop_reasons.pop(job.id, None)
             self._leases.drop(job.id)
             self._progress.drop(job.id)
-            self._ledger.release(job.id)
+            self._ledger.release(job.id)  # For an attempt that could not begin.
             del self._tasks[job.id]
             duration = time.monotonic() - started
             self._events.emit(
                 AttemptEnded(job=_reference(job), outcome=outcome, duration_seconds=duration)
             )
-            await self._announce_capacity()
+            self._announce_capacity()
+
+    def _make_room(self, job: Job) -> None:
+        """Let other jobs start while the outcome of an ended attempt is stored."""
+        self._ledger.release(job.id)
+        self._announce_capacity()
 
     async def _settle(self, job: Job, settlement: Settlement) -> Settlement | None:
         """Store an outcome and return it, or None when the job was lost before that worked."""
@@ -364,7 +372,7 @@ class WorkerRunner:
     @asynccontextmanager
     async def without_cpu(self, job_id: str) -> AsyncIterator[None]:
         self._ledger.pause_cpu(job_id)
-        await self._announce_capacity()
+        self._announce_capacity()
         try:
             yield
         except asyncio.CancelledError:
@@ -375,12 +383,12 @@ class WorkerRunner:
         await self._regain_cpu(job_id)
 
     async def _regain_cpu(self, job_id: str) -> None:
-        async with self._capacity_freed:
-            await self._capacity_freed.wait_for(lambda: self._ledger.resume_cpu(job_id))
+        while not self._ledger.resume_cpu(job_id):
+            await self._capacity_freed.wait()
 
-    async def _announce_capacity(self) -> None:
-        async with self._capacity_freed:
-            self._capacity_freed.notify_all()
+    def _announce_capacity(self) -> None:
+        self._capacity_freed.set()  # Wakes those who wait now. The next ones wait for a new event.
+        self._capacity_freed = asyncio.Event()
         self._signal.wake_for_capacity()
 
 

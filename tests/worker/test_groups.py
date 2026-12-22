@@ -6,9 +6,9 @@ from typing import Any
 
 import pytest
 
-from fairlane import Client, Job, JobContext, JobRegistry, JobState, Settings
+from fairlane import Client, Job, JobContext, JobRegistry, JobState, RetryPolicy, Settings
 from fairlane.domain.jobs.ports import Settlement
-from fairlane.errors import StoreError
+from fairlane.errors import JobFailedError, StoreError
 from support.databases import Database
 from support.jobs import Message
 from support.workers import DEADLINE_SECONDS, eventually, finished, role, running
@@ -146,3 +146,61 @@ async def test_worker_looks_again_when_others_took_its_choice(
         async with running(client, jobs):
             job = await finished(client, submitted.job_id)
     assert job.state is JobState.SUCCEEDED
+
+
+async def test_next_job_starts_while_the_last_outcome_is_stored(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = JobRegistry()
+    second_ran = asyncio.Event()
+    settle = client.store.settle
+
+    async def settle_after_the_second(
+        endings: Sequence[tuple[Job, Settlement]],
+    ) -> Collection[str]:
+        await second_ran.wait()
+        return await settle(endings)
+
+    monkeypatch.setattr(client.store, "settle", settle_after_the_second)
+
+    @jobs.job("task", Message)
+    async def task(context: JobContext, payload: Message) -> None:
+        if payload.text == "second":
+            second_ran.set()
+
+    submitted = [
+        await client.enqueue(task, Message(text), tenant="acme") for text in ("first", "second")
+    ]
+    async with running(client, jobs, role=role(tasks=1)):
+        ended = [await finished(client, job.job_id) for job in submitted]
+    assert [(job.state, job.attempts) for job in ended] == [(JobState.SUCCEEDED, 1)] * 2
+
+
+async def test_retried_job_waits_until_its_last_attempt_is_put_away(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The queue shows it as ready before the worker knows that its outcome is stored."""
+    jobs = JobRegistry()
+    order: list[str] = []
+    settle = client.store.settle
+
+    async def answer_late(endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
+        stored = await settle(endings)
+        client.wake()
+        await asyncio.sleep(0.1)
+        order.append("stored")
+        return stored
+
+    monkeypatch.setattr(client.store, "settle", answer_late)
+
+    @jobs.job("task", Message, max_attempts=3, retry=RetryPolicy(first_delay_seconds=0))
+    async def task(context: JobContext, payload: Message) -> None:
+        order.append("began")
+        if context.attempt < 3:
+            raise JobFailedError("not yet")
+
+    submitted = await client.enqueue(task, Message("a"), tenant="acme")
+    async with running(client, jobs):
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 3)
+    assert order == ["began", "stored"] * 3
