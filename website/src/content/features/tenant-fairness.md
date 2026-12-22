@@ -13,6 +13,7 @@ elsewhere: "Hatchet can share its slots round robin over a key that you configur
 A queue that runs jobs in the order they arrive is fair to jobs, not to tenants. A tenant is one
 company or workspace of an app that many share. When one submits 1,500 exports, the next one's single export
 waits behind all of them.
+This is known as the [noisy neighbor](/guides/noisy-neighbor/) problem.
 
 ## Tenants take turns
 
@@ -26,9 +27,10 @@ Inside a lane the tenant with the fewest running jobs goes first, and level tena
 [measurements](/docs/performance/) with 1,500 jobs of one tenant waiting, the job of a second tenant
 started after a median of 11 ms on SQLite and 30 ms on PostgreSQL.
 
-## What to use as the tenant
+## What should I use as the tenant?
 
-The tenant is a text that you choose. It decides who takes turns with whom:
+Use the company or workspace. In an app without them, use the user, or one fixed name for everything. The tenant is a text that you choose, and
+it decides who takes turns with whom:
 
 | Your app has | Use as the tenant |
 | --- | --- |

@@ -47,7 +47,8 @@ them slower on SQLite, where processes take turns on the single write lock.
 
 ## Fairness
 
-Inside a lane the tenant with the fewest running jobs goes first, and level tenants take turns.
+Inside a lane the tenant with the fewest running jobs goes first, and level tenants take turns. A
+noisy neighbor with a long backlog therefore does not hold up the other tenants.
 `SchedulingPolicy` can set weights and limits per tenant. Waiting raises a job's priority step by
 step. After 30 seconds the job whose turn it is may collect capacity as other jobs end, so small
 jobs cannot pass a large one for ever.

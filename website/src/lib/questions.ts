@@ -22,9 +22,14 @@ export const QUESTIONS: { question: string; answer: string }[] = [
       "A running job is leased for 30 seconds and renewed every 10. When the lease ends, another worker takes the job over. Nothing the old worker does afterwards can change the job in Fairlane. [Read about leases](/docs/workers/#leases).",
   },
   {
-    question: "Can one tenant slow down all the others?",
+    question: "Does Fairlane solve the noisy neighbor problem?",
     answer:
-      "A tenant is one company or workspace that shares your app. Inside a lane the tenant with the fewest running jobs goes first, so a long backlog of one tenant does not hold up another. You can also set weights and limits per tenant. [See how tenants share a queue](/features/tenant-fairness/).",
+      "Yes, between tenants. A tenant is one company or workspace that shares your app. Inside a lane the tenant with the fewest running jobs goes first, so a long backlog of one tenant does not hold up another. You can also set weights and limits per tenant. [Read about noisy neighbors](/guides/noisy-neighbor/).",
+  },
+  {
+    question: "Does it work without tenants?",
+    answer:
+      "Yes. The name is required, so use the same one for every job, such as app. Jobs then start in the order in which they were submitted. [Choose what the tenant is](/features/tenant-fairness/#what-should-i-use-as-the-tenant).",
   },
   {
     question: "Can I run synchronous or CPU-heavy code?",
