@@ -2,16 +2,17 @@
 
 import asyncio
 from datetime import timedelta
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
 from fairlane.domain.jobs.entities import Job, JobState, JobSubmission, Lane, Progress
 from fairlane.domain.jobs.ports import JobStore, OperatorAction, Settlement, WorkFilter
 from fairlane.domain.scheduling.resources import Resources
-from fairlane.errors import InvalidTransitionError
+from fairlane.errors import InvalidTransitionError, StoreError
 from support.claims import claim_one, settle_one
 from support.clock import ManualClock
+from support.databases import Database
 
 LARGE = Resources(cpu_millicores=4000, memory_mib=4096, tasks=1, processes=1)
 EVERYTHING = WorkFilter(lanes=dict.fromkeys(Lane, LARGE), kinds=[("reply", 1)])
@@ -320,14 +321,18 @@ async def test_lost_job_does_not_keep_its_group_from_being_settled(
     assert await settle_one(other_store, current, DONE)
 
 
-async def test_group_that_fails_half_way_changes_nothing(store: JobStore) -> None:
+async def test_group_that_fails_half_way_changes_nothing(
+    store: JobStore, database: Database
+) -> None:
+    """The jobs are written before their history, which is missing here."""
     jobs = [await claim(store, await add(store)) for _ in range(3)]
-    refused = Settlement(state=JobState.SUCCEEDED, result=cast("str", object()))
-    with pytest.raises(Exception, match=r"."):
-        await store.settle([(jobs[0], DONE), (jobs[1], refused), (jobs[2], DONE)])
+    transaction = await database.begin()
+    await transaction.run("DROP TABLE fairlane_history")
+    await transaction.commit()
+    await transaction.close()
+    with pytest.raises(StoreError):
+        await store.settle([(job, DONE) for job in jobs])
     assert [await state(store, job.id) for job in jobs] == [JobState.RUNNING] * 3
-    assert await store.history(jobs[0].id, tenant="acme") == []
-    assert len(await store.settle([(job, DONE) for job in jobs])) == 3
 
 
 async def test_round_looks_at_the_tenants_that_waited_longest(
