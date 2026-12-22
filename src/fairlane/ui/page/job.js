@@ -1,0 +1,156 @@
+/** One job: what it is, why it waits, what can be done, its data and its history. */
+
+import { ago, at, duration, exact } from "./format.js";
+import { html } from "./html.js";
+import { progress, when } from "./jobs.js";
+import { badge, capital } from "./states.js";
+
+/** @typedef {import("./api.js").Job} Job */
+/** @typedef {import("./fairlane-ui.js").View} View */
+
+/** @param {View} view */
+export function jobView({ job, history, explanation, content, actions, now, message }) {
+  if (!job) return null;
+  return html`
+    <section class="detail" data-key="${job.id}" aria-label="Job ${job.kind}" tabindex="-1">
+      ${heading(job.kind, html`${badge(job.state)} ${when(job, now)}`, message)}
+      ${job.progress && html`<div class="big-progress">${progress(job.progress)}</div>`}
+      ${job.error && html`<p class="error ${job.state}">${job.error}</p>`}
+      ${explanation && html`<p>${explanation.summary}</p>`} ${buttons(job, actions)}
+      <dl>
+        ${fact("Id", html`<code>${job.id}</code>`)} ${fact("Tenant", job.tenant)}
+        ${fact("Owner", job.owner)} ${fact("Lane", capital(job.lane))}
+        ${fact("Priority", job.priority)}
+        ${fact("Attempts", `${job.attempts} of ${job.attempt_limit}`)}
+        ${fact("Worker", job.worker)}
+        ${fact("Order", job.ordering_key && html`<code>${job.ordering_key}</code>`)}
+        ${fact("Repeat key", job.idempotency_key && html`<code>${job.idempotency_key}</code>`)}
+        ${fact("Trace", job.correlation_id && html`<code>${job.correlation_id}</code>`)}
+        ${moment("Submitted", job.created_at)} ${moment("Due", job.due_at)}
+        ${moment("Started", job.started_at)} ${moment("Ended", job.finished_at)}
+      </dl>
+      ${actions.includes("view_data") && data(job, content)}
+      <h3>History</h3>
+      ${timeline(history, now)}
+    </section>
+  `;
+}
+
+/**
+ * What is open, beside its list.
+ * @param {string} name @param {unknown} line @param {string | undefined} message
+ */
+export const heading = (name, line, message) => html`
+  <header>
+    <div>
+      <h2>${name}</h2>
+      <p class="facts-line">${line}</p>
+    </div>
+    <button type="button" class="icon" data-do="close" aria-label="Close">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" /></svg>
+    </button>
+  </header>
+  ${message && html`<p class="notice" role="status">${message}</p>`}
+`;
+
+/** Each action with its button and the states of a job in which it means something. */
+const ACTIONS = /** @type {[string, string, string[]][]} */ ([
+  ["resolve", "Resolve…", ["uncertain"]],
+  ["retry", "Run again…", ["failed"]],
+  ["cancel", "Cancel job…", ["scheduled", "waiting", "running", "retrying"]],
+]);
+
+/** @param {Job} job @param {string[]} allowed */
+const buttons = (job, allowed) => {
+  if (job.cancel_requested && job.state === "running") {
+    return html`<p>The job was asked to stop. Its worker ends it as soon as the handler allows.</p>`;
+  }
+  const offered = ACTIONS.filter(
+    ([action, , states]) => allowed.includes(action) && states.includes(job.state),
+  );
+  if (offered.length === 0) return null;
+  return html`
+    <div class="actions">
+      ${offered.map(
+        ([action, label]) => html`
+          <button
+            type="button"
+            class="${action === "cancel" ? "" : "primary"}"
+            data-do="ask"
+            data-action="${action}"
+          >
+            ${label}
+          </button>
+        `,
+      )}
+    </div>
+  `;
+};
+
+/** @param {string} name @param {unknown} value */
+export const fact = (name, value) =>
+  value !== null && value !== undefined && value !== ""
+    ? html`<div>
+        <dt>${name}</dt>
+        <dd>${value}</dd>
+      </div>`
+    : null;
+
+/** @param {string} name @param {string | null} time */
+export const moment = (name, time) => fact(name, time && at(time, exact(time)));
+
+/** @param {Job} job @param {View["content"]} content */
+function data(job, content) {
+  if (!content) {
+    return html`<button type="button" class="quiet" data-do="showContent">
+      Show the job's data
+    </button>`;
+  }
+  return html`
+    <h3>Input</h3>
+    <pre tabindex="0">${JSON.stringify(content.payload, null, 2)}</pre>
+    ${job.state === "succeeded" &&
+    html`<h3>Result</h3>
+      <pre tabindex="0">${JSON.stringify(content.result, null, 2)}</pre>`}
+  `;
+}
+
+const EVENTS = /** @type {Record<string, string>} */ ({
+  succeeded: "Succeeded",
+  retrying: "Failed, tried again",
+  failed: "Failed",
+  uncertain: "Ended without a known outcome",
+  cancelled: "Cancelled",
+  released: "Given back by a stopping worker",
+  lease_lost: "The worker disappeared",
+  cancel_requested: "Asked to stop",
+  retried: "Allowed to run again",
+  resolved: "Resolved",
+});
+
+/** @param {View["history"]} history @param {number} now */
+function timeline(history, now) {
+  if (history === undefined) return html`<p class="empty">Loading…</p>`;
+  if (history.length === 0) return html`<p class="empty">Nothing has happened yet.</p>`;
+  return html`
+    <ol class="timeline">
+      ${history
+        .toReversed()
+        .map(
+          (entry) => html`
+            <li class="${entry.event}">
+              <p>
+                <strong>${EVENTS[entry.event] ?? capital(entry.event.replaceAll("_", " "))}</strong>
+                ${at(entry.at, ago(entry.at, now))}
+              </p>
+              ${entry.note && html`<p class="note">${entry.note}</p>`}
+              <p class="by">
+                ${entry.actor}${entry.started_at &&
+                html`, after ${duration(Date.parse(entry.at) - Date.parse(entry.started_at))}`}
+              </p>
+            </li>
+          `,
+        )}
+    </ol>
+  `;
+}

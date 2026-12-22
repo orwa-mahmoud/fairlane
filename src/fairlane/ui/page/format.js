@@ -1,0 +1,51 @@
+/** Times and numbers the way a person says them. */
+
+import { html } from "./html.js";
+
+const NUMBER = new Intl.NumberFormat("en");
+const RELATIVE = new Intl.RelativeTimeFormat("en", { numeric: "auto", style: "short" });
+const EXACT = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "medium" });
+
+/** @type {[Intl.RelativeTimeFormatUnit, number][]} */
+const UNITS = [
+  ["day", 86_400],
+  ["hour", 3_600],
+  ["minute", 60],
+  ["second", 1],
+];
+
+/** @param {number} value */
+export const number = (value) => NUMBER.format(value);
+
+/** @param {string} time */
+export const exact = (time) => EXACT.format(new Date(time));
+
+/** @param {string} time @param {number} now */
+export function ago(time, now) {
+  const seconds = (Date.parse(time) - now) / 1000;
+  const [unit, size] = UNITS.find(([, length]) => Math.abs(seconds) >= length) ?? ["second", 1];
+  return RELATIVE.format(Math.trunc(seconds / size), unit);
+}
+
+/** How long something took, in the two largest units. @param {number} milliseconds */
+export function duration(milliseconds) {
+  const seconds = Math.max(0, milliseconds) / 1000;
+  if (seconds > 0 && seconds < 1) return `${Math.round(milliseconds)} ms`;
+  if (seconds < 10) return `${Math.round(seconds * 10) / 10} s`;
+  const parts = [
+    [Math.floor(seconds / 86_400), "d"],
+    [Math.floor(seconds / 3_600) % 24, "h"],
+    [Math.floor(seconds / 60) % 60, "min"],
+    [Math.floor(seconds) % 60, "s"],
+  ];
+  const first = parts.findIndex(([amount]) => amount !== 0);
+  return parts
+    .slice(first, first + 2)
+    .filter(([amount]) => amount !== 0)
+    .map(([amount, unit]) => `${amount} ${unit}`)
+    .join(" ");
+}
+
+/** A time that shows its exact value on demand. @param {string} time @param {unknown} text */
+export const at = (time, text) =>
+  html`<time datetime="${time}" title="${exact(time)}">${text}</time>`;

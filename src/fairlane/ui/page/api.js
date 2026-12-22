@@ -1,0 +1,131 @@
+/** Requests to the API that Fairlane adds to the app. */
+
+/**
+ * @typedef {object} Job
+ * @property {string} id
+ * @property {number} sequence
+ * @property {string | null} tenant
+ * @property {string | null} owner
+ * @property {string} kind
+ * @property {string} state
+ * @property {string} lane
+ * @property {number} priority
+ * @property {number} attempts
+ * @property {number} attempt_limit
+ * @property {number} generation
+ * @property {string | null} worker
+ * @property {boolean} cancel_requested
+ * @property {string | null} ordering_key
+ * @property {string | null} idempotency_key
+ * @property {string | null} correlation_id
+ * @property {string} created_at
+ * @property {string} due_at
+ * @property {string | null} started_at
+ * @property {string | null} finished_at
+ * @property {{ percent: number | null, text: string | null } | null} progress
+ * @property {string | null} error
+ */
+
+/**
+ * @typedef {object} Entry
+ * @property {string} at
+ * @property {string} event
+ * @property {number} attempt
+ * @property {string} actor
+ * @property {string | null} note
+ * @property {string | null} started_at
+ */
+
+/**
+ * @typedef {object} Schedule
+ * @property {string} name
+ * @property {string | null} tenant
+ * @property {string | null} owner
+ * @property {string} kind
+ * @property {string} rule
+ * @property {string} zone
+ * @property {string} missed
+ * @property {boolean} paused
+ * @property {string | null} next_run_at
+ */
+
+/**
+ * @typedef {object} Worker
+ * @property {string} name
+ * @property {string[]} lanes
+ * @property {string} health
+ * @property {number} running
+ * @property {{ cpu_millicores: number, memory_mib: number }} used
+ * @property {{ cpu_millicores: number, memory_mib: number }} usable
+ * @property {string} seen_at
+ */
+
+/** An answer that is not the wanted one, in words for the person at the screen. */
+export class RequestError extends Error {
+  /** @param {number} status @param {string} message */
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const UNREACHABLE = "The server cannot be reached. The page tries again by itself.";
+
+/** @type {Record<number, string>} */
+const MEANINGS = {
+  401: "Your login has ended. Log in again and reload the page.",
+  403: "You are not allowed to do this.",
+  404: "Fairlane does not answer at this address.",
+};
+
+/**
+ * @typedef {object} Login How the app says who the user is.
+ * @property {() => HeadersInit | Promise<HeadersInit>} headers
+ * @property {RequestCredentials} credentials
+ */
+
+/**
+ * @typedef {object} Options
+ * @property {string} [method]
+ * @property {Record<string, unknown>} [query] Null, undefined and empty values are left out.
+ * @property {object} [body]
+ * @property {AbortSignal} [signal]
+ */
+
+/** @param {string} base Where the app has mounted Fairlane. @param {Login} login */
+export function connect(base, { headers, credentials }) {
+  /** @param {string} path @param {Options} [options] */
+  return async function request(path, { query = {}, body, method, signal } = {}) {
+    const address = new URL(`${base.replace(/\/+$/, "")}/api/${path}`, document.baseURI);
+    for (const [name, value] of Object.entries(query)) {
+      for (const each of [value].flat()) {
+        if (each !== undefined && each !== null && each !== "") address.searchParams.append(name, String(each));
+      }
+    }
+    const sent = new Headers(await headers());
+    sent.set("Accept", "application/json");
+    if (body) sent.set("Content-Type", "application/json");
+    let response;
+    try {
+      response = await fetch(address, {
+        method: method ?? (body ? "POST" : "GET"),
+        headers: sent,
+        credentials,
+        body: body && JSON.stringify(body),
+        signal,
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new RequestError(0, UNREACHABLE);
+    }
+    const answer = await response.json().catch(() => null);
+    if (response.ok && answer !== null) return answer;
+    const said = answer?.error;
+    throw new RequestError(
+      response.status,
+      typeof said === "string"
+        ? said
+        : (MEANINGS[response.status] ?? "The server could not answer. Try again."),
+    );
+  };
+}

@@ -1,0 +1,101 @@
+# fairlane-ui
+
+The admin page of [Fairlane](https://fairlane.orwamahmoud.com/) as one web component. It lists jobs, schedules and workers, shows a job's progress and history, and offers the repair actions that your guard allows.
+
+It has no dependencies and works in React, Angular, Vue and plain HTML.
+
+```sh
+npm install fairlane-ui
+```
+
+Mount the API in your Python application first, with a guard that uses your own login:
+
+```python
+app.mount("/admin/jobs", fairlane_ui(client, guard=guard))
+```
+
+Then place the element on a page of your own and give it that address.
+
+## React
+
+```jsx
+import "fairlane-ui";
+
+export const Jobs = () => <fairlane-ui api="/admin/jobs" />;
+```
+
+With TypeScript, add `import type {} from "fairlane-ui/react";`.
+
+## Vue
+
+```vue
+<script setup>
+import "fairlane-ui";
+</script>
+
+<template>
+  <fairlane-ui api="/admin/jobs" />
+</template>
+```
+
+Tell Vue that the tag is not one of your components, in `vite.config.js`:
+
+```js
+vue({ template: { compilerOptions: { isCustomElement: (tag) => tag === "fairlane-ui" } } });
+```
+
+## Angular
+
+```ts
+import { Component, CUSTOM_ELEMENTS_SCHEMA } from "@angular/core";
+import "fairlane-ui";
+
+@Component({
+  selector: "app-jobs",
+  schemas: [CUSTOM_ELEMENTS_SCHEMA],
+  template: `<fairlane-ui api="/admin/jobs"></fairlane-ui>`,
+})
+export class Jobs {}
+```
+
+## Your login
+
+A cookie of the same origin is sent as usual. For a cookie of an API on another origin, set `credentials="include"`.
+
+When your login is a header, set the `headers` property to an object or to a function, which is called before every request:
+
+| | |
+| --- | --- |
+| React 19 | `<fairlane-ui api="/admin/jobs" headers={() => ({ Authorization: token() })} />` |
+| Vue | `<fairlane-ui api="/admin/jobs" :headers.prop="headers" />` |
+| Angular | `<fairlane-ui api="/admin/jobs" [headers]="headers"></fairlane-ui>` |
+| Plain JavaScript | `element.headers = () => ({ Authorization: token() })` |
+
+## What it shows
+
+| Attribute | |
+| --- | --- |
+| `api` | The address where the API is mounted. |
+| `tenant` | Only the work of this tenant. |
+| `owner` | Only the work that was started for this user, for a "my jobs" page. |
+| `theme` | `light` or `dark`. Without it the page follows your app's `color-scheme`. |
+
+`tenant` and `owner` set what the page shows. Your guard still decides about every request.
+
+`element.reload()` loads the page's list again and keeps the filters and the open job.
+
+## Colours and type
+
+Set these custom properties on the element, or anywhere above it:
+
+```css
+fairlane-ui {
+  --fairlane-font: "Inter", sans-serif;
+  --fairlane-mono: "JetBrains Mono", monospace;
+  --fairlane-background: #fff;
+  --fairlane-text: #111;
+  --fairlane-accent: #0a6848;
+  --fairlane-on-accent: #fff;
+  --fairlane-radius: 6px;
+}
+```
