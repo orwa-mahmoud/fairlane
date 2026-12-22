@@ -21,8 +21,11 @@ class WorkerRole:
     """
 
     name: str
+    """Shown by ``fairlane workers``."""
     budget: WorkerBudget
+    """What the worker may use."""
     guarantees: Mapping[Lane, Resources]
+    """The lanes it serves and what is kept for each."""
 
     def __post_init__(self) -> None:
         if not self.guarantees:

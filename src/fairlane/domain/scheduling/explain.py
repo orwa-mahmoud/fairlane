@@ -50,12 +50,15 @@ class Explanation:
     """Why a job is where it is. It names nothing that belongs to another tenant."""
 
     state: JobState
+    """Where the job is in its life."""
     reason: WaitReason | None
     """None when the job is not waiting to start."""
     summary: str
+    """The reason as a sentence."""
     short_of: tuple[Dimension, ...] = ()
     """The resources that are missing, when capacity is the reason."""
     starts_after: datetime | None = None
+    """The earliest start, when the job waits for its time."""
     blocked_by: str | None = None
     """The tenant's own job that has to finish first."""
 

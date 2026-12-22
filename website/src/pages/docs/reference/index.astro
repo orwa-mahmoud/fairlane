@@ -1,0 +1,12 @@
+---
+import Hub from "../../../layouts/Hub.astro";
+import { DOCS_HUB } from "../../../lib/pages";
+import { PARTS, REFERENCE_HUB, referencePage } from "../../../lib/reference";
+---
+
+<Hub
+  page={REFERENCE_HUB}
+  parent={DOCS_HUB}
+  parts={PARTS.map(referencePage)}
+  lead="Every name you can import from fairlane, every option and its default, and every command. It is written from the code itself."
+/>

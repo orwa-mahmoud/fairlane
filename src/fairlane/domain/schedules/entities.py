@@ -32,11 +32,15 @@ class Schedule:
     """A named rule that submits a job at each of its times."""
 
     name: str
+    """Unique for the tenant. Saving the same name again replaces the schedule."""
     recurrence: Recurrence
+    """When it runs."""
     submission: JobSubmission
     """What each run submits. Its due time and idempotency key are set per run."""
     missed: Missed = Missed.LATEST
+    """What to do with runs that no worker was there for."""
     paused: bool = False
+    """Whether it submits nothing for now."""
 
     def __post_init__(self) -> None:
         validate_name("schedule name", self.name)
@@ -61,6 +65,7 @@ class Schedule:
         return late + [self._job(run) for run in reversed(on_time)]
 
     def next_run(self, now: datetime) -> datetime:
+        """Return the first run after ``now``."""
         return next(self.recurrence.after(now))
 
     def _job(self, run: datetime, *, priority: int | None = None) -> JobSubmission:
@@ -77,4 +82,6 @@ class StoredSchedule:
     """A schedule and when it runs next."""
 
     schedule: Schedule
+    """The schedule as it was saved."""
     next_run_at: datetime
+    """When it submits its next job."""

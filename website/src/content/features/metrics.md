@@ -35,7 +35,7 @@ async def serve(reader, writer):
 server = await asyncio.start_server(serve, "127.0.0.1", 9100)
 ```
 
-## What to watch
+## Every metric
 
 | Metric | What it tells you |
 | --- | --- |
@@ -44,9 +44,13 @@ server = await asyncio.start_server(serve, "127.0.0.1", 9100)
 | `fairlane_start_delay_seconds` | How long jobs waited before they started |
 | `fairlane_attempts_total` | Attempts by kind, lane and outcome |
 | `fairlane_attempt_duration_seconds` | How long attempts take |
+| `fairlane_running_jobs` | How many jobs each worker runs |
 | `fairlane_reserved`, `fairlane_capacity` | How full each worker is |
 | `fairlane_pool_waiting` | Requests that wait for a database connection |
+| `fairlane_pool_size`, `fairlane_pool_in_use` | Connections that are open and those in use |
+| `fairlane_pool_lent_total`, `fairlane_pool_lent_seconds_total` | How often connections were used, and for how long |
 | `fairlane_wakeups_degraded` | 1 while Redis is unreachable |
+| `fairlane_events_dropped_total` | Events that a slow observer missed |
 
 Labels are kinds, lanes, outcomes and workers. Tenants and ids are never labels, because each would add a new series.
 

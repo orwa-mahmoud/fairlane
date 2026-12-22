@@ -75,6 +75,7 @@ class SchedulingPolicy:
             raise ConfigurationError("Tenant limits and weights must be at least 1.")
 
     def weight(self, tenant: str) -> int:
+        """Return a tenant's weight, which is 1 unless it was set."""
         return self.tenant_weights.get(tenant, 1)
 
 

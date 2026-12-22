@@ -1,0 +1,2495 @@
+{
+ "types": [
+  {
+   "name": "Cleanup",
+   "text": [
+    "How many rows a cleanup deleted, or would delete."
+   ],
+   "fields": [
+    {
+     "name": "succeeded",
+     "type": "int",
+     "text": "Succeeded jobs.",
+     "default": "0"
+    },
+    {
+     "name": "failed",
+     "type": "int",
+     "text": "Failed and cancelled jobs.",
+     "default": "0"
+    },
+    {
+     "name": "history",
+     "type": "int",
+     "text": "History entries.",
+     "default": "0"
+    },
+    {
+     "name": "keys",
+     "type": "int",
+     "text": "Idempotency keys.",
+     "default": "0"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "Client",
+   "text": [
+    "A producer's connection to the queue. Use it as an async context manager."
+   ],
+   "attributes": [],
+   "methods": [
+    {
+     "name": "connect",
+     "text": [
+      "Open the database at ``url``. Connections are made on first use.",
+      "Pass ``pool`` to share one your application already has. It stays open when the client closes.",
+      "``redis_url`` adds wake-ups through Redis, so that workers in other processes start new jobs without waiting for their next poll. Processes that share a queue must share the ``redis_namespace``. Jobs are never stored in Redis and do not depend on it.",
+      "``clock`` replaces the database's time, for tests that move time themselves."
+     ],
+     "signature": "Client.connect(\n    url: str,\n    *,\n    settings: Settings | None = None,\n    pool: object | None = None,\n    redis_url: str | None = None,\n    redis_namespace: str = \"default\",\n    clock: Clock | None = None,\n) -> Self"
+    },
+    {
+     "name": "migrate",
+     "text": [
+      "Create or upgrade Fairlane's tables."
+     ],
+     "signature": "await migrate() -> None"
+    },
+    {
+     "name": "enqueue",
+     "text": [
+      "Store one job and return its identity.",
+      "Repeating a call with the same tenant, job kind and ``idempotency_key`` returns the original job. Pass ``connection`` to commit the job together with your own writes: the job exists once you commit and never if you roll back."
+     ],
+     "signature": "await enqueue(\n    job: JobDefinition[PayloadT, Any],\n    payload: PayloadT,\n    *,\n    tenant: str,\n    due_at: datetime | None = None,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n    idempotency_key: str | None = None,\n    correlation_id: str | None = None,\n    connection: object | None = None,\n) -> Submitted",
+     "arguments": [
+      {
+       "name": "tenant",
+       "text": "The customer the job belongs to. Turns, limits and keys are kept per tenant."
+      },
+      {
+       "name": "due_at",
+       "text": "The earliest start. It must carry a time zone. None means now."
+      },
+      {
+       "name": "priority",
+       "text": "From -100 to 100. Higher goes first among the jobs of one tenant in a lane."
+      },
+      {
+       "name": "ordering_key",
+       "text": "Jobs of one tenant with the same key run one after another, in the order submitted."
+      },
+      {
+       "name": "idempotency_key",
+       "text": "Submitting the same tenant, kind and key again returns the first job."
+      },
+      {
+       "name": "correlation_id",
+       "text": "Ties the job to the request or trace it came from. It has no effect on the job."
+      }
+     ]
+    },
+    {
+     "name": "wake",
+     "text": [
+      "Tell workers to look at the queue now.",
+      "Call it after committing a transaction you passed to ``enqueue``. Without it the job starts at the next poll."
+     ],
+     "signature": "wake() -> None"
+    },
+    {
+     "name": "get",
+     "text": [
+      "Read one job, or None when the tenant has no such job."
+     ],
+     "signature": "await get(job_id: str, *, tenant: str) -> Job | None"
+    },
+    {
+     "name": "jobs",
+     "text": [
+      "List a tenant's jobs, newest first.",
+      "Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``, and those that need a decision are ``uncertain``."
+     ],
+     "signature": "await jobs(\n    *,\n    tenant: str,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    before: int | None = None,\n    limit: int = 50,\n) -> Sequence[Job]"
+    },
+    {
+     "name": "explain",
+     "text": [
+      "Say why a job has not started, from its state and the reports of live workers.",
+      "Reports can be a few seconds old. The answer names nothing of other tenants."
+     ],
+     "signature": "await explain(job_id: str, *, tenant: str) -> Explanation"
+    },
+    {
+     "name": "workers",
+     "text": [
+      "List every worker with its load, including ones that stopped reporting."
+     ],
+     "signature": "await workers() -> Sequence[StoredWorker]"
+    },
+    {
+     "name": "check_schema",
+     "text": [
+      "Raise ``SchemaError`` unless the tables match this release."
+     ],
+     "signature": "await check_schema() -> None"
+    },
+    {
+     "name": "history",
+     "text": [
+      "Read every ended attempt and operator action of a job, oldest first."
+     ],
+     "signature": "await history(job_id: str, *, tenant: str) -> Sequence[HistoryEntry]"
+    },
+    {
+     "name": "cancel",
+     "text": [
+      "Cancel a job, or ask its worker to stop it.",
+      "The returned job is ``cancelled`` when it had not started. While it is still ``running``, its ``cancel_requested`` is true and it becomes ``cancelled`` only once the handler has really stopped. A handler that finishes first keeps its result."
+     ],
+     "signature": "await cancel(\n    job_id: str,\n    *,\n    tenant: str,\n    actor: str,\n    reason: str | None = None,\n) -> Job"
+    },
+    {
+     "name": "retry",
+     "text": [
+      "Give a failed job new attempts.",
+      "Pass the job as you read it. If it has changed since, ``StaleJobError`` is raised and nothing happens, so two operators cannot both retry one failure."
+     ],
+     "signature": "await retry(job: Job, *, actor: str, reason: str | None = None) -> Job"
+    },
+    {
+     "name": "resolve",
+     "text": [
+      "Say what really happened to an uncertain job, after checking with the other side."
+     ],
+     "signature": "await resolve(\n    job: Job,\n    resolution: Resolution,\n    *,\n    actor: str,\n    reason: str | None = None,\n) -> Job"
+    },
+    {
+     "name": "schedule",
+     "text": [
+      "Create or replace a recurring job, named within its tenant.",
+      "``rule`` is a cron rule with five fields, in the named time ``zone``. An application can call this on every start: storing the same rule again keeps the next run and catches up on missed ones, while a changed rule counts from now."
+     ],
+     "signature": "await schedule(\n    job: JobDefinition[PayloadT, Any],\n    payload: PayloadT,\n    *,\n    name: str,\n    tenant: str,\n    rule: str,\n    zone: str,\n    missed: Missed = Missed.LATEST,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n) -> StoredSchedule",
+     "arguments": [
+      {
+       "name": "name",
+       "text": "Unique for the tenant. Saving the same name again replaces the schedule."
+      },
+      {
+       "name": "tenant",
+       "text": "The customer the job belongs to. Turns, limits and keys are kept per tenant."
+      },
+      {
+       "name": "rule",
+       "text": "Five cron fields: minute, hour, day of the month, month and day of the week."
+      },
+      {
+       "name": "zone",
+       "text": "The name of the time zone, for example ``Europe/London``."
+      },
+      {
+       "name": "missed",
+       "text": "What to do with runs that no worker was there for."
+      },
+      {
+       "name": "priority",
+       "text": "From -100 to 100. Higher goes first among the jobs of one tenant in a lane."
+      },
+      {
+       "name": "ordering_key",
+       "text": "Jobs of one tenant with the same key run one after another, in the order submitted."
+      }
+     ]
+    },
+    {
+     "name": "schedules",
+     "text": [
+      "List a tenant's schedules by name, with their next runs."
+     ],
+     "signature": "await schedules(*, tenant: str) -> Sequence[StoredSchedule]"
+    },
+    {
+     "name": "pause_schedule",
+     "text": [
+      "Stop a schedule until it is resumed."
+     ],
+     "signature": "await pause_schedule(name: str, *, tenant: str) -> StoredSchedule"
+    },
+    {
+     "name": "resume_schedule",
+     "text": [
+      "Restart a schedule from now. Times that passed during the pause do not run."
+     ],
+     "signature": "await resume_schedule(name: str, *, tenant: str) -> StoredSchedule"
+    },
+    {
+     "name": "delete_schedule",
+     "text": [
+      "End a schedule. Cancel jobs it already submitted with ``cancel``."
+     ],
+     "signature": "await delete_schedule(name: str, *, tenant: str) -> None"
+    },
+    {
+     "name": "preview_cleanup",
+     "text": [
+      "Count the rows ``clean_up`` would delete, for one tenant or for all."
+     ],
+     "signature": "await preview_cleanup(\n    retention: Retention,\n    *,\n    tenant: str | None = None,\n) -> Cleanup"
+    },
+    {
+     "name": "clean_up",
+     "text": [
+      "Delete finished work that is older than ``retention`` allows.",
+      "Run it regularly, for example from a recurring job. It works in small transactions and can be stopped and repeated at any time."
+     ],
+     "signature": "await clean_up(\n    retention: Retention,\n    *,\n    tenant: str | None = None,\n) -> Cleanup"
+    },
+    {
+     "name": "wait",
+     "text": [
+      "Return the job once it has finished or needs an operator.",
+      "Raises ``TimeoutError`` when that takes longer than ``timeout_seconds``. The job itself is not affected."
+     ],
+     "signature": "await wait(\n    job_id: str,\n    *,\n    tenant: str,\n    timeout_seconds: float | None = None,\n) -> Job"
+    },
+    {
+     "name": "close",
+     "text": [
+      "Close the connections the client opened. Leaving ``async with`` does the same."
+     ],
+     "signature": "await close() -> None"
+    }
+   ]
+  },
+  {
+   "name": "ComputeContext",
+   "text": [
+    "What a compute handler gets: the job's identity and synchronous database operations.",
+    "The handler runs in its own process. Each operation is sent to the worker, which runs it in one short transaction and sends the plain result back."
+   ],
+   "attributes": [
+    {
+     "name": "job_id",
+     "text": "The job's id."
+    },
+    {
+     "name": "tenant",
+     "text": "The customer the job belongs to."
+    },
+    {
+     "name": "attempt",
+     "text": "This attempt's number, counted from 1."
+    }
+   ],
+   "methods": [
+    {
+     "name": "operation_key",
+     "text": [
+      "Return a key that stays the same in every attempt of this job."
+     ],
+     "signature": "operation_key(name: str) -> str"
+    },
+    {
+     "name": "read",
+     "text": [
+      "Ask the worker to run a read operation."
+     ],
+     "signature": "read(\n    operation: Operation[P, ResultT],\n    *arguments: P.args,\n    **keywords: P.kwargs,\n) -> ResultT"
+    },
+    {
+     "name": "write",
+     "text": [
+      "Ask the worker to run a write operation in its own transaction."
+     ],
+     "signature": "write(\n    operation: Operation[P, ResultT],\n    *arguments: P.args,\n    **keywords: P.kwargs,\n) -> ResultT"
+    }
+   ]
+  },
+  {
+   "name": "Deployment",
+   "text": [
+    "The workers that share one host, and how many run in each role.",
+    "Creating it fails when their limits add up to more CPU or memory than the host has. Limits are what Fairlane plans with. The operating system or container must enforce them."
+   ],
+   "fields": [
+    {
+     "name": "host",
+     "type": "Resources",
+     "text": "What the host has."
+    },
+    {
+     "name": "workers",
+     "type": "Sequence[tuple[WorkerRole, int]]",
+     "text": "Each role with the number of workers that run in it."
+    }
+   ],
+   "methods": [
+    {
+     "name": "require_room_for",
+     "text": [
+      "Fail when no role could ever run one of the jobs, given by kind, lane and demand."
+     ],
+     "signature": "require_room_for(jobs: Iterable[tuple[str, Lane, Resources]]) -> None"
+    }
+   ]
+  },
+  {
+   "name": "Explanation",
+   "text": [
+    "Why a job is where it is. It names nothing that belongs to another tenant."
+   ],
+   "fields": [
+    {
+     "name": "state",
+     "type": "JobState",
+     "text": "Where the job is in its life."
+    },
+    {
+     "name": "reason",
+     "type": "WaitReason | None",
+     "text": "None when the job is not waiting to start."
+    },
+    {
+     "name": "summary",
+     "type": "str",
+     "text": "The reason as a sentence."
+    },
+    {
+     "name": "short_of",
+     "type": "tuple[Dimension, ...]",
+     "text": "The resources that are missing, when capacity is the reason.",
+     "default": "()"
+    },
+    {
+     "name": "starts_after",
+     "type": "datetime | None",
+     "text": "The earliest start, when the job waits for its time.",
+     "default": "None"
+    },
+    {
+     "name": "blocked_by",
+     "type": "str | None",
+     "text": "The tenant's own job that has to finish first.",
+     "default": "None"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "HistoryEntry",
+   "text": [
+    "One ended attempt, or one action an operator took."
+   ],
+   "fields": [
+    {
+     "name": "at",
+     "type": "datetime",
+     "text": "When it happened."
+    },
+    {
+     "name": "event",
+     "type": "JobEvent",
+     "text": "What happened."
+    },
+    {
+     "name": "generation",
+     "type": "int",
+     "text": "The claim it belongs to."
+    },
+    {
+     "name": "attempt",
+     "type": "int",
+     "text": "The attempt it belongs to, counted from 1."
+    },
+    {
+     "name": "actor",
+     "type": "str",
+     "text": "The worker that ran the attempt, or whoever took the action."
+    },
+    {
+     "name": "note",
+     "type": "str | None",
+     "text": "The error or the reason that was given.",
+     "default": "None"
+    },
+    {
+     "name": "started_at",
+     "type": "datetime | None",
+     "text": "When the attempt started. None for an operator's action.",
+     "default": "None"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "Job",
+   "text": [
+    "A stored job: its submission and the current state of its attempts."
+   ],
+   "fields": [
+    {
+     "name": "id",
+     "type": "str",
+     "text": "Identifies the job."
+    },
+    {
+     "name": "sequence",
+     "type": "int",
+     "text": "Its place in the order of submission. Pass it as ``before`` to read the next page."
+    },
+    {
+     "name": "submission",
+     "type": "JobSubmission",
+     "text": "What the caller asked for."
+    },
+    {
+     "name": "state",
+     "type": "JobState",
+     "text": "Where the job is in its life."
+    },
+    {
+     "name": "created_at",
+     "type": "datetime",
+     "text": "When it was submitted."
+    },
+    {
+     "name": "due_at",
+     "type": "datetime",
+     "text": "The earliest start of its next attempt."
+    },
+    {
+     "name": "attempts",
+     "type": "int",
+     "text": "Attempts that count so far.",
+     "default": "0"
+    },
+    {
+     "name": "attempt_limit",
+     "type": "int",
+     "text": "Attempts allowed so far. An operator's retry raises it.",
+     "default": "1"
+    },
+    {
+     "name": "generation",
+     "type": "int",
+     "text": "Grows with every claim. ``retry`` and ``resolve`` use it to refuse a job that has changed.",
+     "default": "0"
+    },
+    {
+     "name": "lease",
+     "type": "Lease | None",
+     "text": "The claim of the worker that runs it, or None.",
+     "default": "None"
+    },
+    {
+     "name": "cancel_requested",
+     "type": "bool",
+     "text": "Whether a running job was asked to stop.",
+     "default": "False"
+    },
+    {
+     "name": "started_at",
+     "type": "datetime | None",
+     "text": "When the latest attempt started.",
+     "default": "None"
+    },
+    {
+     "name": "finished_at",
+     "type": "datetime | None",
+     "text": "When the job ended, or None.",
+     "default": "None"
+    },
+    {
+     "name": "outcome",
+     "type": "Outcome",
+     "text": "The result or the latest error.",
+     "default": "Outcome()"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "JobContext",
+   "text": [
+    "Identifies the attempt and gives a handler short, bounded access to the database."
+   ],
+   "attributes": [
+    {
+     "name": "job_id",
+     "text": "The job's id."
+    },
+    {
+     "name": "tenant",
+     "text": "The customer the job belongs to."
+    },
+    {
+     "name": "attempt",
+     "text": "This attempt's number, counted from 1."
+    },
+    {
+     "name": "correlation_id",
+     "text": "What the submission passed as ``correlation_id``."
+    },
+    {
+     "name": "scheduled_for",
+     "text": "The due time that was asked for. For a recurring job, the run this job stands for."
+    },
+    {
+     "name": "unconfirmed_effect",
+     "text": "The unrepeatable step that has started and is not known to have ended."
+    }
+   ],
+   "methods": [
+    {
+     "name": "read",
+     "text": [
+      "Run a read operation. Its connection is back in the pool when this returns."
+     ],
+     "signature": "await read(\n    operation: Operation[P, ResultT],\n    *arguments: P.args,\n    **keywords: P.kwargs,\n) -> ResultT"
+    },
+    {
+     "name": "write",
+     "text": [
+      "Run a write operation in its own transaction, committed when this returns."
+     ],
+     "signature": "await write(\n    operation: Operation[P, ResultT],\n    *arguments: P.args,\n    **keywords: P.kwargs,\n) -> ResultT"
+    },
+    {
+     "name": "waiting",
+     "text": [
+      "Hand this job's CPU to others for a block that only waits.",
+      "Memory stays reserved. Leaving the block waits until the CPU is available again."
+     ],
+     "signature": "waiting() -> AbstractAsyncContextManager[None]"
+    },
+    {
+     "name": "operation_key",
+     "text": [
+      "Return a key that stays the same in every attempt of this job.",
+      "Send it as the idempotency key of a downstream call, and a repeated attempt is recognised there."
+     ],
+     "signature": "operation_key(name: str) -> str"
+    },
+    {
+     "name": "step",
+     "text": [
+      "Run ``action`` and remember its result, so later attempts skip it.",
+      "With ``repeatable=False`` the step is recorded before it acts. If it stops half way, by an error, a timeout or a crash, nobody knows whether the effect happened: the job becomes uncertain and is not run again until an operator resolves it. Raise ``EffectNotAppliedError`` in the action when the effect certainly did not happen."
+     ],
+     "signature": "await step(\n    name: str,\n    action: Callable[[], Awaitable[ResultT]],\n    *,\n    repeatable: bool = True,\n) -> ResultT"
+    }
+   ]
+  },
+  {
+   "name": "JobEvent",
+   "text": [
+    "What an entry in a job's history records."
+   ],
+   "members": [
+    {
+     "name": "SUCCEEDED",
+     "value": "succeeded",
+     "text": "An attempt finished the job."
+    },
+    {
+     "name": "RETRYING",
+     "value": "retrying",
+     "text": "An attempt failed and another one follows."
+    },
+    {
+     "name": "FAILED",
+     "value": "failed",
+     "text": "An attempt failed and no other follows."
+    },
+    {
+     "name": "UNCERTAIN",
+     "value": "uncertain",
+     "text": "An attempt ended without saying whether its effect happened."
+    },
+    {
+     "name": "CANCELLED",
+     "value": "cancelled",
+     "text": "The job stopped on request."
+    },
+    {
+     "name": "RELEASED",
+     "value": "released",
+     "text": "A stopping worker gave the job back. The attempt does not count."
+    },
+    {
+     "name": "LEASE_LOST",
+     "value": "lease_lost",
+     "text": "The worker vanished and its lease ran out."
+    },
+    {
+     "name": "CANCEL_REQUESTED",
+     "value": "cancel_requested",
+     "text": "Someone asked a running job to stop."
+    },
+    {
+     "name": "RETRIED",
+     "value": "retried",
+     "text": "An operator allowed new attempts after a failure."
+    },
+    {
+     "name": "RESOLVED",
+     "value": "resolved",
+     "text": "An operator decided what an uncertain outcome was."
+    }
+   ]
+  },
+  {
+   "name": "JobRegistry",
+   "text": [
+    "Maps a kind and payload version to one handler.",
+    "Register each payload version a deployment can still meet. A new version is a new handler, so queued jobs keep running through a rolling release."
+   ],
+   "attributes": [],
+   "signature": "JobRegistry()",
+   "methods": [
+    {
+     "name": "job",
+     "text": [
+      "Register the decorated handler for ``kind`` and ``version``.",
+      "An I/O handler is ``async def handler(context, payload)``. A compute handler is ``def handler(context, payload)`` and runs in a child process. Define compute jobs at the top level of an importable module, where the child can find them."
+     ],
+     "signature": "job(\n    kind: str,\n    payload: type[PayloadT],\n    *,\n    version: int = 1,\n    profile: Profile = Profile.IO,\n    lane: Lane = Lane.STANDARD,\n    priority: int = 0,\n    demand: Resources | None = None,\n    max_attempts: int = 3,\n    retry: RetryPolicy = RetryPolicy(),\n    timeout_seconds: float | None = None,\n) -> Registration[PayloadT]",
+     "arguments": [
+      {
+       "name": "kind",
+       "text": "The name jobs are stored under. Keep it when you rename the function."
+      },
+      {
+       "name": "version",
+       "text": "The version of the payload's shape. Register a new one beside the old one."
+      },
+      {
+       "name": "profile",
+       "text": "Whether the handler is async or computes in a process of its own."
+      },
+      {
+       "name": "lane",
+       "text": "The service class the job runs in."
+      },
+      {
+       "name": "priority",
+       "text": "From -100 to 100. ``enqueue`` can choose another for one job."
+      },
+      {
+       "name": "demand",
+       "text": "The CPU, memory and slots one job holds. The default depends on the profile."
+      },
+      {
+       "name": "max_attempts",
+       "text": "How often the job may be tried before it counts as failed."
+      },
+      {
+       "name": "retry",
+       "text": "How long to wait between attempts."
+      },
+      {
+       "name": "timeout_seconds",
+       "text": "The longest one attempt may take. None sets no limit."
+      }
+     ]
+    },
+    {
+     "name": "resolve",
+     "text": [
+      "Return the handler for a stored job, or say what this process can handle."
+     ],
+     "signature": "resolve(kind: str, version: int) -> JobDefinition[Any, Any]"
+    },
+    {
+     "name": "kinds_for",
+     "text": [
+      "Return the kinds and payload versions whose handlers use one of ``profiles``."
+     ],
+     "signature": "kinds_for(profiles: Collection[Profile]) -> tuple[tuple[str, int], ...]"
+    },
+    {
+     "name": "demands",
+     "text": [
+      "The kind, lane and resources of every registered job."
+     ],
+     "type": "tuple[tuple[str, Lane, Resources], ...]"
+    },
+    {
+     "name": "reads",
+     "text": [
+      "Register a function that reads through a connection it is lent."
+     ],
+     "signature": "reads(name: str) -> OperationRegistration"
+    },
+    {
+     "name": "writes",
+     "text": [
+      "Register a function that writes in one short transaction of its own."
+     ],
+     "signature": "writes(name: str) -> OperationRegistration"
+    },
+    {
+     "name": "add_operation",
+     "text": [
+      "Accept a database operation under a name that is still free."
+     ],
+     "signature": "add_operation(operation: Operation[..., Any]) -> None"
+    },
+    {
+     "name": "operation",
+     "text": [
+      "Return the operation registered under ``name``."
+     ],
+     "signature": "operation(name: str) -> Operation[..., Any]"
+    },
+    {
+     "name": "add",
+     "text": [
+      "Accept a definition once its options make a valid submission."
+     ],
+     "signature": "add(definition: JobDefinition[Any, Any]) -> None"
+    }
+   ]
+  },
+  {
+   "name": "JobState",
+   "text": [
+    "Where a job is in its life."
+   ],
+   "members": [
+    {
+     "name": "SCHEDULED",
+     "value": "scheduled",
+     "text": "Submitted with a due time that has not arrived. Never attempted."
+    },
+    {
+     "name": "WAITING",
+     "value": "waiting",
+     "text": "Due. A worker may start it when ordering and capacity allow."
+    },
+    {
+     "name": "RUNNING",
+     "value": "running",
+     "text": "Leased to one worker for one attempt."
+    },
+    {
+     "name": "RETRYING",
+     "value": "retrying",
+     "text": "An attempt failed and the next one waits for its backoff to pass."
+    },
+    {
+     "name": "SUCCEEDED",
+     "value": "succeeded",
+     "text": "Finished. The result is stored."
+    },
+    {
+     "name": "FAILED",
+     "value": "failed",
+     "text": "Out of attempts, or failed in a way that a retry cannot fix."
+    },
+    {
+     "name": "CANCELLED",
+     "value": "cancelled",
+     "text": "Stopped on request, and confirmed to have stopped."
+    },
+    {
+     "name": "UNCERTAIN",
+     "value": "uncertain",
+     "text": "An external effect may or may not have happened. An operator decides what follows."
+    }
+   ]
+  },
+  {
+   "name": "Lane",
+   "text": [
+    "The service class a job runs in. Priority never moves a job to another lane."
+   ],
+   "members": [
+    {
+     "name": "INTERACTIVE",
+     "value": "interactive",
+     "text": "Somebody waits for the result."
+    },
+    {
+     "name": "STANDARD",
+     "value": "standard",
+     "text": "Ordinary work, and the default."
+    },
+    {
+     "name": "HEAVY",
+     "value": "heavy",
+     "text": "Large or long work that must not hold up the rest."
+    }
+   ]
+  },
+  {
+   "name": "Metrics",
+   "text": [
+    "Pass an instance to a worker's ``observers`` and serve ``prometheus()``.",
+    "Labels are the job kind, the lane, an outcome, a reason, a resource and the worker. Tenants, job ids and correlation ids never become labels. Kinds beyond the first hundred share the label ``other``."
+   ],
+   "attributes": [],
+   "signature": "Metrics()",
+   "methods": [
+    {
+     "name": "prometheus",
+     "text": [
+      "Return every metric as text."
+     ],
+     "signature": "prometheus() -> str"
+    }
+   ]
+  },
+  {
+   "name": "Missed",
+   "text": [
+    "What to do with runs whose time passed while no worker was there."
+   ],
+   "members": [
+    {
+     "name": "LATEST",
+     "value": "latest",
+     "text": "Run once for all of them, unless a run on time follows in the same moment."
+    },
+    {
+     "name": "SKIP",
+     "value": "skip",
+     "text": "Run none of them."
+    },
+    {
+     "name": "ALL",
+     "value": "all",
+     "text": "Run each of them, up to the 100 most recent."
+    }
+   ]
+  },
+  {
+   "name": "Profile",
+   "text": [
+    "How a handler spends its time, which decides where it runs."
+   ],
+   "members": [
+    {
+     "name": "IO",
+     "value": "io",
+     "text": "An async handler on the worker's event loop."
+    },
+    {
+     "name": "COMPUTE",
+     "value": "compute",
+     "text": "A plain function in a child process."
+    }
+   ]
+  },
+  {
+   "name": "Recurrence",
+   "text": [
+    "A cron rule and the time zone its times are in."
+   ],
+   "fields": [
+    {
+     "name": "rule",
+     "type": "str",
+     "text": "Five cron fields: minute, hour, day of the month, month and day of the week."
+    },
+    {
+     "name": "zone",
+     "type": "str",
+     "text": "The name of the time zone, for example ``Europe/London``."
+    }
+   ],
+   "methods": [
+    {
+     "name": "parse",
+     "text": [
+      "Check a rule and its zone, including that the rule can ever match."
+     ],
+     "signature": "Recurrence.parse(rule: str, zone: str) -> Self"
+    },
+    {
+     "name": "after",
+     "text": [
+      "Yield every run later than ``instant``, in order and in UTC."
+     ],
+     "signature": "after(instant: datetime) -> Iterator[datetime]"
+    },
+    {
+     "name": "before",
+     "text": [
+      "Yield every run at or before ``instant``, latest first and in UTC."
+     ],
+     "signature": "before(instant: datetime) -> Iterator[datetime]"
+    }
+   ]
+  },
+  {
+   "name": "Resolution",
+   "text": [
+    "What an operator found out about an uncertain job."
+   ],
+   "members": [
+    {
+     "name": "SUCCEEDED",
+     "value": "succeeded",
+     "text": "The work is complete."
+    },
+    {
+     "name": "FAILED",
+     "value": "failed",
+     "text": "The work will not be completed."
+    },
+    {
+     "name": "REPEAT",
+     "value": "repeat",
+     "text": "The unconfirmed effect did not happen. Run the job again, including that step."
+    },
+    {
+     "name": "CONTINUE",
+     "value": "continue",
+     "text": "The unconfirmed effect did happen. Run the job again, skipping that step."
+    }
+   ]
+  },
+  {
+   "name": "Resources",
+   "text": [
+    "What a job needs or a worker offers.",
+    "CPU is in thousandths of a core, memory in MiB, and the rest are counts. A job always takes one task slot, and a job that runs in a child process also takes one process slot."
+   ],
+   "fields": [
+    {
+     "name": "cpu_millicores",
+     "type": "int",
+     "text": "Thousandths of a CPU core. 1000 is one core.",
+     "default": "0"
+    },
+    {
+     "name": "memory_mib",
+     "type": "int",
+     "text": "Memory in MiB.",
+     "default": "0"
+    },
+    {
+     "name": "tasks",
+     "type": "int",
+     "text": "Task slots. Every job takes one.",
+     "default": "0"
+    },
+    {
+     "name": "processes",
+     "type": "int",
+     "text": "Process slots. A compute job takes one.",
+     "default": "0"
+    }
+   ],
+   "methods": [
+    {
+     "name": "amount",
+     "text": [
+      "Return the amount of one resource."
+     ],
+     "signature": "amount(dimension: Dimension) -> int"
+    },
+    {
+     "name": "shortage",
+     "text": [
+      "Name every dimension in which ``available`` cannot cover this amount."
+     ],
+     "signature": "shortage(available: Resources) -> tuple[Dimension, ...]"
+    },
+    {
+     "name": "fits",
+     "text": [
+      "Tell whether ``available`` covers this amount."
+     ],
+     "signature": "fits(available: Resources) -> bool"
+    }
+   ]
+  },
+  {
+   "name": "Retention",
+   "text": [
+    "Ages in days after which stored rows may be deleted. None keeps them for ever.",
+    "Work that is unfinished or uncertain is never deleted, and neither is its history or its idempotency key, whatever their age."
+   ],
+   "fields": [
+    {
+     "name": "succeeded_days",
+     "type": "float | None",
+     "text": "Succeeded jobs with their results, counted from when they finished.",
+     "default": "7"
+    },
+    {
+     "name": "failed_days",
+     "type": "float | None",
+     "text": "Failed and cancelled jobs, counted from when they ended. They cannot be retried after.",
+     "default": "30"
+    },
+    {
+     "name": "history_days",
+     "type": "float | None",
+     "text": "Ended attempts and operator actions. They may outlive their job.",
+     "default": "30"
+    },
+    {
+     "name": "key_days",
+     "type": "float | None",
+     "text": "Idempotency keys, counted from the submission. They may outlive their job, and the key of a failed job lasts at least as long as the job, which can still be retried.",
+     "default": "30"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "RetryPolicy",
+   "text": [
+    "How long to wait before another attempt. The wait grows up to a cap."
+   ],
+   "fields": [
+    {
+     "name": "first_delay_seconds",
+     "type": "float",
+     "text": "The wait after the first failed attempt.",
+     "default": "1.0"
+    },
+    {
+     "name": "multiplier",
+     "type": "float",
+     "text": "How much longer each wait is than the one before.",
+     "default": "2.0"
+    },
+    {
+     "name": "longest_delay_seconds",
+     "type": "float",
+     "text": "No wait is longer than this.",
+     "default": "300.0"
+    }
+   ],
+   "methods": [
+    {
+     "name": "delay",
+     "text": [
+      "Return the wait after a failed attempt, counted from 1.",
+      "``spread`` from 0 to 1 shortens the wait by up to half, so that jobs which failed together do not all come back together."
+     ],
+     "signature": "delay(attempt: int, *, spread: float) -> float"
+    }
+   ]
+  },
+  {
+   "name": "Schedule",
+   "text": [
+    "A named rule that submits a job at each of its times."
+   ],
+   "fields": [
+    {
+     "name": "name",
+     "type": "str",
+     "text": "Unique for the tenant. Saving the same name again replaces the schedule."
+    },
+    {
+     "name": "recurrence",
+     "type": "Recurrence",
+     "text": "When it runs."
+    },
+    {
+     "name": "submission",
+     "type": "JobSubmission",
+     "text": "What each run submits. Its due time and idempotency key are set per run."
+    },
+    {
+     "name": "missed",
+     "type": "Missed",
+     "text": "What to do with runs that no worker was there for.",
+     "default": "Missed.LATEST"
+    },
+    {
+     "name": "paused",
+     "type": "bool",
+     "text": "Whether it submits nothing for now.",
+     "default": "False"
+    }
+   ],
+   "methods": [
+    {
+     "name": "due",
+     "text": [
+      "Return the jobs to submit now, oldest first.",
+      "Jobs for missed runs get the lowest priority, so catching up does not hold back the tenant's current work."
+     ],
+     "signature": "due(next_run_at: datetime, now: datetime) -> list[JobSubmission]"
+    },
+    {
+     "name": "next_run",
+     "text": [
+      "Return the first run after ``now``."
+     ],
+     "signature": "next_run(now: datetime) -> datetime"
+    }
+   ]
+  },
+  {
+   "name": "SchedulingPolicy",
+   "text": [
+    "How waiting time, tenants and priority are weighed."
+   ],
+   "fields": [
+    {
+     "name": "aging_seconds",
+     "type": "float",
+     "text": "Waiting this long is worth one priority step.",
+     "default": "5.0"
+    },
+    {
+     "name": "hold_after_seconds",
+     "type": "float",
+     "text": "A job next in turn that has waited this long may collect capacity as it drains.",
+     "default": "30.0"
+    },
+    {
+     "name": "tenant_limits",
+     "type": "Mapping[Lane, int]",
+     "text": "The most jobs one tenant may run at once in a lane, across all workers.",
+     "default": "{}"
+    },
+    {
+     "name": "tenant_weights",
+     "type": "Mapping[str, int]",
+     "text": "Relative shares. A tenant that is not listed weighs 1.",
+     "default": "{}"
+    }
+   ],
+   "methods": [
+    {
+     "name": "weight",
+     "text": [
+      "Return a tenant's weight, which is 1 unless it was set."
+     ],
+     "signature": "weight(tenant: str) -> int"
+    }
+   ]
+  },
+  {
+   "name": "Settings",
+   "text": [
+    "Limits and intervals. Names end in their unit."
+   ],
+   "fields": [
+    {
+     "name": "max_payload_bytes",
+     "type": "int",
+     "text": "The largest payload or result of one job.",
+     "default": "65536",
+     "variable": "FAIRLANE_MAX_PAYLOAD_BYTES"
+    },
+    {
+     "name": "pool_size",
+     "type": "int",
+     "text": "The most connections one client opens. One of them only ever renews leases. Workers share their client's pool, so the number of running jobs never adds connections. ",
+     "default": "5",
+     "variable": "FAIRLANE_POOL_SIZE"
+    },
+    {
+     "name": "database_wait_seconds",
+     "type": "float",
+     "text": "How long to wait for a lock held by another writer.",
+     "default": "10.0",
+     "variable": "FAIRLANE_DATABASE_WAIT_SECONDS"
+    },
+    {
+     "name": "lease_seconds",
+     "type": "float",
+     "text": "How long a job stays with a worker that stopped responding. Renewed three times as often.",
+     "default": "30.0",
+     "variable": "FAIRLANE_LEASE_SECONDS"
+    },
+    {
+     "name": "poll_seconds",
+     "type": "float",
+     "text": "How often an idle worker looks at the queue when nothing wakes it.",
+     "default": "1.0",
+     "variable": "FAIRLANE_POLL_SECONDS"
+    },
+    {
+     "name": "report_seconds",
+     "type": "float",
+     "text": "How often a worker reports its load. It counts as lost after missing three reports.",
+     "default": "10.0",
+     "variable": "FAIRLANE_REPORT_SECONDS"
+    },
+    {
+     "name": "drain_seconds",
+     "type": "float",
+     "text": "How long a stopping worker lets running jobs finish.",
+     "default": "30.0",
+     "variable": "FAIRLANE_DRAIN_SECONDS"
+    }
+   ],
+   "methods": [
+    {
+     "name": "load",
+     "text": [
+      "Build settings from the environment and explicit overrides."
+     ],
+     "signature": "Settings.load(\n    environment: Mapping[str, str] | None = None,\n    **overrides: Any,\n) -> Self"
+    }
+   ]
+  },
+  {
+   "name": "StoredSchedule",
+   "text": [
+    "A schedule and when it runs next."
+   ],
+   "fields": [
+    {
+     "name": "schedule",
+     "type": "Schedule",
+     "text": "The schedule as it was saved."
+    },
+    {
+     "name": "next_run_at",
+     "type": "datetime",
+     "text": "When it submits its next job."
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "StoredWorker",
+   "text": [
+    "The latest report of a worker and when it came."
+   ],
+   "fields": [
+    {
+     "name": "report",
+     "type": "WorkerReport",
+     "text": "What the worker said about itself."
+    },
+    {
+     "name": "health",
+     "type": "WorkerHealth",
+     "text": "Whether it can be expected to take work."
+    },
+    {
+     "name": "started_at",
+     "type": "datetime",
+     "text": "When it first reported."
+    },
+    {
+     "name": "seen_at",
+     "type": "datetime",
+     "text": "When it last reported."
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "Submitted",
+   "text": [
+    "The job a submission led to."
+   ],
+   "fields": [
+    {
+     "name": "job_id",
+     "type": "str",
+     "text": "Identifies the job."
+    },
+    {
+     "name": "replayed",
+     "type": "bool",
+     "text": "True when an earlier submission with the same idempotency key created the job."
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "WaitReason",
+   "text": [
+    "Why a ready job was not started."
+   ],
+   "members": [
+    {
+     "name": "BUSY",
+     "value": "busy",
+     "text": "It fits this worker once running jobs finish."
+    },
+    {
+     "name": "PROTECTED",
+     "value": "protected",
+     "text": "The free capacity is guaranteed to another lane."
+    },
+    {
+     "name": "HELD",
+     "value": "held",
+     "text": "The free capacity is being collected for a job that has waited longer."
+    },
+    {
+     "name": "TENANT_LIMIT",
+     "value": "tenant_limit",
+     "text": "Its tenant already runs as many jobs in this lane as it may."
+    },
+    {
+     "name": "ORDERING",
+     "value": "ordering",
+     "text": "An earlier job with the same ordering key has not finished."
+    },
+    {
+     "name": "UNSERVED_LANE",
+     "value": "unserved_lane",
+     "text": "This worker does not serve its lane."
+    },
+    {
+     "name": "UNSCHEDULABLE",
+     "value": "unschedulable",
+     "text": "It needs more than this worker can ever give its lane."
+    },
+    {
+     "name": "QUEUED",
+     "value": "queued",
+     "text": "Nothing prevents it. Work whose turn comes first is started before it."
+    },
+    {
+     "name": "DELAYED",
+     "value": "delayed",
+     "text": "Its due time or retry delay has not passed."
+    },
+    {
+     "name": "NO_WORKER",
+     "value": "no_worker",
+     "text": "No worker is running."
+    },
+    {
+     "name": "NO_HANDLER",
+     "value": "no_handler",
+     "text": "No running worker has a handler for its kind and payload version."
+    }
+   ]
+  },
+  {
+   "name": "Worker",
+   "text": [
+    "Takes jobs from a client's queue and runs their registered handlers.",
+    "The worker uses the client's connections and leaves them open when it stops.",
+    "``observers`` receive typed events, for example a ``Metrics`` object. They run in the background and can neither delay nor fail a job."
+   ],
+   "attributes": [],
+   "signature": "Worker(\n    client: Client,\n    registry: JobRegistry,\n    *,\n    role: WorkerRole | None = None,\n    policy: SchedulingPolicy | None = None,\n    name: str | None = None,\n    observers: Sequence[Observer] = (),\n)",
+   "methods": [
+    {
+     "name": "stopping",
+     "text": [
+      "Whether ``stop`` was called."
+     ],
+     "type": "bool"
+    },
+    {
+     "name": "run",
+     "text": [
+      "Run jobs until ``stop`` is called. Cancelling it returns unfinished jobs at once."
+     ],
+     "signature": "await run() -> None"
+    },
+    {
+     "name": "stop",
+     "text": [
+      "Take on no new jobs. ``run`` returns once running jobs end or the drain time is up."
+     ],
+     "signature": "stop() -> None"
+    }
+   ]
+  },
+  {
+   "name": "WorkerBudget",
+   "text": [
+    "A worker's share of its host.",
+    "``limit`` is what the process may use in total. ``overhead`` is what the worker itself needs. ``headroom_percent`` of the remaining CPU and memory stays free as a safety margin. Task and process slots are hard caps, so idle async jobs cannot pile up without bound."
+   ],
+   "fields": [
+    {
+     "name": "limit",
+     "type": "Resources",
+     "text": "What the process may use in total. Match it to the container."
+    },
+    {
+     "name": "overhead",
+     "type": "Resources",
+     "text": "What the worker itself needs.",
+     "default": "Resources(cpu_millicores=100, memory_mib=128)"
+    },
+    {
+     "name": "headroom_percent",
+     "type": "int",
+     "text": "The part of the remaining CPU and memory that stays free.",
+     "default": "10"
+    }
+   ],
+   "methods": [
+    {
+     "name": "usable",
+     "text": [
+      "What jobs may reserve."
+     ],
+     "type": "Resources"
+    }
+   ]
+  },
+  {
+   "name": "WorkerHealth",
+   "text": [
+    "Whether a worker can be expected to take work."
+   ],
+   "members": [
+    {
+     "name": "RUNNING",
+     "value": "running",
+     "text": "It reports on time and takes jobs."
+    },
+    {
+     "name": "STOPPING",
+     "value": "stopping",
+     "text": "It finishes its jobs and takes no new ones."
+    },
+    {
+     "name": "LOST",
+     "value": "lost",
+     "text": "It missed its reports. Its jobs are taken over when their leases expire."
+    }
+   ]
+  },
+  {
+   "name": "WorkerRole",
+   "text": [
+    "The lanes one worker serves, each with a guaranteed minimum.",
+    "Running jobs are never interrupted, so a lane's unused minimum stays free instead of being lent out. Whatever no lane is guaranteed is shared by all of them."
+   ],
+   "fields": [
+    {
+     "name": "name",
+     "type": "str",
+     "text": "Shown by ``fairlane workers``."
+    },
+    {
+     "name": "budget",
+     "type": "WorkerBudget",
+     "text": "What the worker may use."
+    },
+    {
+     "name": "guarantees",
+     "type": "Mapping[Lane, Resources]",
+     "text": "The lanes it serves and what is kept for each."
+    }
+   ],
+   "methods": [
+    {
+     "name": "shared",
+     "text": [
+      "Serve every lane, guaranteeing each a quarter of the worker and one task slot.",
+      "Process slots are not divided, because a worker often has only one or two."
+     ],
+     "signature": "WorkerRole.shared(budget: WorkerBudget, *, name: str = \"shared\") -> Self"
+    },
+    {
+     "name": "dedicated",
+     "text": [
+      "Give the whole worker to one lane."
+     ],
+     "signature": "WorkerRole.dedicated(\n    lane: Lane,\n    budget: WorkerBudget,\n    *,\n    name: str | None = None,\n) -> Self"
+    },
+    {
+     "name": "obtainable",
+     "text": [
+      "The most one job in ``lane`` could ever hold on this worker."
+     ],
+     "signature": "obtainable(lane: Lane) -> Resources"
+    },
+    {
+     "name": "can_ever_run",
+     "text": [
+      "Tell whether a job could start here if the worker had nothing else to do."
+     ],
+     "signature": "can_ever_run(lane: Lane, demand: Resources) -> bool"
+    }
+   ]
+  },
+  {
+   "name": "JobSubmission",
+   "text": [
+    "Everything a caller decides about a job. It never changes after submission."
+   ],
+   "fields": [
+    {
+     "name": "tenant",
+     "type": "str",
+     "text": "The customer the job belongs to. Turns, limits and keys are kept per tenant."
+    },
+    {
+     "name": "kind",
+     "type": "str",
+     "text": "The name the job is registered under."
+    },
+    {
+     "name": "payload",
+     "type": "str",
+     "text": "The input as JSON."
+    },
+    {
+     "name": "payload_version",
+     "type": "int",
+     "text": "The version of the payload's shape, which selects the handler.",
+     "default": "1"
+    },
+    {
+     "name": "lane",
+     "type": "Lane",
+     "text": "The service class the job runs in.",
+     "default": "Lane.STANDARD"
+    },
+    {
+     "name": "priority",
+     "type": "int",
+     "text": "From -100 to 100. Higher goes first among the jobs of one tenant in a lane.",
+     "default": "0"
+    },
+    {
+     "name": "demand",
+     "type": "Resources",
+     "text": "The CPU, memory and slots the job holds while it runs.",
+     "default": "Resources(cpu_millicores=50, memory_mib=32, tasks=1)"
+    },
+    {
+     "name": "max_attempts",
+     "type": "int",
+     "text": "How often the job may be tried before it counts as failed.",
+     "default": "3"
+    },
+    {
+     "name": "due_at",
+     "type": "datetime | None",
+     "text": "The earliest start. It must carry a time zone. None means now.",
+     "default": "None"
+    },
+    {
+     "name": "ordering_key",
+     "type": "str | None",
+     "text": "Jobs of one tenant with the same key run one after another, in the order submitted.",
+     "default": "None"
+    },
+    {
+     "name": "idempotency_key",
+     "type": "str | None",
+     "text": "Submitting the same tenant, kind and key again returns the first job.",
+     "default": "None"
+    },
+    {
+     "name": "correlation_id",
+     "type": "str | None",
+     "text": "Ties the job to the request or trace it came from. It has no effect on the job.",
+     "default": "None"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "Outcome",
+   "text": [
+    "How a job ended, or why its latest attempt did not finish."
+   ],
+   "fields": [
+    {
+     "name": "result",
+     "type": "str | None",
+     "text": "What the handler returned, as JSON.",
+     "default": "None"
+    },
+    {
+     "name": "error",
+     "type": "str | None",
+     "text": "The type of the latest error, with its message when that is safe to store.",
+     "default": "None"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "Lease",
+   "text": [
+    "One worker's exclusive claim on one attempt.",
+    "The generation grows with every claim, so a worker that lost its lease cannot pass for the current holder even when both use the same worker name."
+   ],
+   "fields": [
+    {
+     "name": "owner",
+     "type": "str",
+     "text": "The name of the worker."
+    },
+    {
+     "name": "generation",
+     "type": "int",
+     "text": "The claim's number."
+    },
+    {
+     "name": "expires_at",
+     "type": "datetime",
+     "text": "When another worker may take the job over, unless the lease is renewed."
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "WorkerReport",
+   "text": [
+    "A worker's state, as it describes it at regular intervals."
+   ],
+   "fields": [
+    {
+     "name": "name",
+     "type": "str",
+     "text": "The worker's name."
+    },
+    {
+     "name": "role",
+     "type": "str",
+     "text": "The name of its role."
+    },
+    {
+     "name": "running",
+     "type": "int",
+     "text": "How many jobs it runs."
+    },
+    {
+     "name": "stopping",
+     "type": "bool",
+     "text": "Whether it takes no new jobs."
+    },
+    {
+     "name": "usable",
+     "type": "Resources",
+     "text": "What its jobs may use together."
+    },
+    {
+     "name": "guarantees",
+     "type": "Mapping[Lane, Resources]",
+     "text": "The lanes it serves and what each is guaranteed."
+    },
+    {
+     "name": "used",
+     "type": "Mapping[Lane, Resources]",
+     "text": "What its jobs hold in each lane."
+    },
+    {
+     "name": "tenant_limits",
+     "type": "Mapping[Lane, int]",
+     "text": "The running jobs one tenant may have in each lane."
+    },
+    {
+     "name": "kinds",
+     "type": "Sequence[tuple[str, int]]",
+     "text": "The job kinds and payload versions it has handlers for."
+    }
+   ],
+   "methods": [
+    {
+     "name": "total_used",
+     "text": [
+      "What its jobs hold together."
+     ],
+     "type": "Resources"
+    }
+   ]
+  }
+ ],
+ "functions": [
+  {
+   "name": "preview",
+   "text": [
+    "Return the next ``count`` runs, computed exactly as the runtime does."
+   ],
+   "signature": "preview(\n    recurrence: Recurrence,\n    after: datetime,\n    count: int,\n) -> list[datetime]"
+  }
+ ],
+ "errors": [
+  {
+   "name": "FairlaneError",
+   "base": "Exception",
+   "text": [
+    "Base class of every error Fairlane raises on purpose."
+   ]
+  },
+  {
+   "name": "ConfigurationError",
+   "base": "FairlaneError",
+   "text": [
+    "A setting is missing, malformed or contradicts another setting."
+   ]
+  },
+  {
+   "name": "UnknownBackendError",
+   "base": "ConfigurationError",
+   "text": [
+    "The selected backend name is not one Fairlane supports."
+   ]
+  },
+  {
+   "name": "MissingDriverError",
+   "base": "ConfigurationError",
+   "text": [
+    "The selected feature needs a driver that is not installed."
+   ]
+  },
+  {
+   "name": "InvalidJobError",
+   "base": "FairlaneError",
+   "text": [
+    "A job was described in a way that cannot be stored or run."
+   ]
+  },
+  {
+   "name": "InvalidResourcesError",
+   "base": "InvalidJobError",
+   "text": [
+    "A resource amount is negative, fractional or impossible."
+   ]
+  },
+  {
+   "name": "CapacityExceededError",
+   "base": "FairlaneError",
+   "text": [
+    "A reservation would exceed a worker's budget or repeat an existing one."
+   ]
+  },
+  {
+   "name": "InvalidPayloadError",
+   "base": "InvalidJobError",
+   "text": [
+    "A payload or result does not match its registered type."
+   ]
+  },
+  {
+   "name": "PayloadTooLargeError",
+   "base": "InvalidPayloadError",
+   "text": [
+    "A payload or result is larger than the configured limit."
+   ]
+  },
+  {
+   "name": "UnknownJobError",
+   "base": "FairlaneError",
+   "text": [
+    "No handler is registered for a job's kind and payload version."
+   ]
+  },
+  {
+   "name": "InvalidTransitionError",
+   "base": "FairlaneError",
+   "text": [
+    "A job cannot move from its current state to the requested one."
+   ]
+  },
+  {
+   "name": "JobNotFoundError",
+   "base": "FairlaneError",
+   "text": [
+    "The tenant has no job with this id."
+   ]
+  },
+  {
+   "name": "ScheduleNotFoundError",
+   "base": "FairlaneError",
+   "text": [
+    "The tenant has no schedule of this name."
+   ]
+  },
+  {
+   "name": "IdempotencyConflictError",
+   "base": "FairlaneError",
+   "text": [
+    "An idempotency key was reused for different work."
+   ]
+  },
+  {
+   "name": "OperationError",
+   "base": "FairlaneError",
+   "text": [
+    "A registered database operation failed and its transaction was rolled back."
+   ]
+  },
+  {
+   "name": "OperationResultError",
+   "base": "FairlaneError",
+   "text": [
+    "A database operation returned something tied to its connection."
+   ]
+  },
+  {
+   "name": "JobFailedError",
+   "base": "FairlaneError",
+   "text": [
+    "Raise this in a handler to fail an attempt with a message that is safe to store.",
+    "Any other exception is stored by its type name only, because its text may hold private data. Pass ``retry=False`` when another attempt cannot help, or ``retry_after_seconds`` when the other side said how long to wait."
+   ]
+  },
+  {
+   "name": "EffectNotAppliedError",
+   "base": "JobFailedError",
+   "text": [
+    "Raise this inside an unrepeatable step when its effect certainly did not happen."
+   ]
+  },
+  {
+   "name": "UncertainOutcomeError",
+   "base": "FairlaneError",
+   "text": [
+    "An external effect may or may not have happened, so the job needs an operator.",
+    "A handler may raise it, and an unrepeatable step raises it when an earlier attempt stopped in the middle of it."
+   ]
+  },
+  {
+   "name": "HandlerFailedError",
+   "base": "FairlaneError",
+   "text": [
+    "A handler failed in a child process, which described the error before it was lost."
+   ]
+  },
+  {
+   "name": "HandlerProcessLostError",
+   "base": "FairlaneError",
+   "text": [
+    "A child process ended without reporting how its job went."
+   ]
+  },
+  {
+   "name": "AttemptTimeoutError",
+   "base": "FairlaneError",
+   "text": [
+    "An attempt ran longer than its job allows."
+   ]
+  },
+  {
+   "name": "StaleJobError",
+   "base": "FairlaneError",
+   "text": [
+    "The job changed since it was read, so the requested action was not taken."
+   ]
+  },
+  {
+   "name": "StoreError",
+   "base": "FairlaneError",
+   "text": [
+    "The database could not complete an operation."
+   ]
+  },
+  {
+   "name": "StoreBusyError",
+   "base": "StoreError",
+   "text": [
+    "The database was busy for longer than the configured wait. Trying again is safe."
+   ]
+  },
+  {
+   "name": "StoreConflictError",
+   "base": "StoreBusyError",
+   "text": [
+    "The database undid a transaction that collided with another one."
+   ]
+  },
+  {
+   "name": "DuplicateRowError",
+   "base": "StoreError",
+   "text": [
+    "A write would break a uniqueness rule."
+   ]
+  },
+  {
+   "name": "LeaseLostError",
+   "base": "FairlaneError",
+   "text": [
+    "An attempt no longer owns its job, so its outcome was not recorded."
+   ]
+  },
+  {
+   "name": "SchemaError",
+   "base": "StoreError",
+   "text": [
+    "The stored tables do not match what this release understands."
+   ]
+  }
+ ],
+ "commands": [
+  {
+   "name": "fairlane",
+   "text": [
+    "Operate a Fairlane job queue."
+   ],
+   "options": [
+    {
+     "name": "--version",
+     "text": "show program's version number and exit",
+     "required": false
+    },
+    {
+     "name": "--database",
+     "text": "defaults to FAIRLANE_DATABASE_URL",
+     "required": false,
+     "value": "URL"
+    },
+    {
+     "name": "--json",
+     "text": "print JSON for other programs",
+     "required": false
+    }
+   ]
+  },
+  {
+   "name": "fairlane doctor",
+   "text": [
+    "show the interpreter and the installed drivers"
+   ],
+   "options": [
+    {
+     "name": "--backend",
+     "text": "check one backend and fail when its driver is missing",
+     "required": false,
+     "value": "BACKEND"
+    }
+   ]
+  },
+  {
+   "name": "fairlane migrate",
+   "text": [
+    "create or upgrade the tables"
+   ],
+   "options": []
+  },
+  {
+   "name": "fairlane check",
+   "text": [
+    "check that the tables match this release"
+   ],
+   "options": []
+  },
+  {
+   "name": "fairlane worker",
+   "text": [
+    "run jobs until stopped"
+   ],
+   "options": [
+    {
+     "name": "MODULE:REGISTRY",
+     "text": "where the job registry is, for example myapp.jobs:jobs",
+     "required": true
+    },
+    {
+     "name": "--role",
+     "text": "serve every lane or only one",
+     "required": false,
+     "choices": [
+      "shared",
+      "interactive",
+      "standard",
+      "heavy"
+     ],
+     "value": "ROLE",
+     "default": "shared"
+    },
+    {
+     "name": "--name",
+     "text": "defaults to the host, the process and a random part",
+     "required": false,
+     "value": "NAME"
+    },
+    {
+     "name": "--cpu-millicores",
+     "text": "thousandths of a CPU core",
+     "required": false,
+     "value": "CPU_MILLICORES",
+     "default": "4000"
+    },
+    {
+     "name": "--memory-mib",
+     "text": "memory in MiB",
+     "required": false,
+     "value": "MEMORY_MIB",
+     "default": "2048"
+    },
+    {
+     "name": "--tasks",
+     "text": "jobs that may run at once",
+     "required": false,
+     "value": "TASKS",
+     "default": "50"
+    },
+    {
+     "name": "--processes",
+     "text": "compute jobs that may run at once",
+     "required": false,
+     "value": "PROCESSES",
+     "default": "2"
+    }
+   ]
+  },
+  {
+   "name": "fairlane enqueue",
+   "text": [
+    "submit one job"
+   ],
+   "options": [
+    {
+     "name": "MODULE:REGISTRY",
+     "text": "where the job registry is, for example myapp.jobs:jobs",
+     "required": true
+    },
+    {
+     "name": "KIND",
+     "text": "the name the job is registered under",
+     "required": true
+    },
+    {
+     "name": "PAYLOAD",
+     "text": "the payload as JSON",
+     "required": true
+    },
+    {
+     "name": "--payload-version",
+     "text": "the version of the payload's shape",
+     "required": false,
+     "value": "PAYLOAD_VERSION",
+     "default": "1"
+    },
+    {
+     "name": "--due-at",
+     "text": "the earliest start, for example 2030-01-31T08:00+00:00",
+     "required": false,
+     "value": "TIME"
+    },
+    {
+     "name": "--priority",
+     "text": "defaults to the priority of the kind",
+     "required": false,
+     "value": "PRIORITY"
+    },
+    {
+     "name": "--ordering-key",
+     "text": "run after earlier jobs with the same key",
+     "required": false,
+     "value": "ORDERING_KEY"
+    },
+    {
+     "name": "--idempotency-key",
+     "text": "return the first job submitted with this key",
+     "required": false,
+     "value": "IDEMPOTENCY_KEY"
+    },
+    {
+     "name": "--correlation-id",
+     "text": "an id of yours to keep with the job",
+     "required": false,
+     "value": "CORRELATION_ID"
+    },
+    {
+     "name": "--tenant",
+     "text": "the customer it belongs to",
+     "required": true,
+     "value": "TENANT"
+    }
+   ]
+  },
+  {
+   "name": "fairlane show",
+   "text": [
+    "show a job and its history"
+   ],
+   "options": [
+    {
+     "name": "JOB_ID",
+     "text": "the id that the submission returned",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the customer it belongs to",
+     "required": true,
+     "value": "TENANT"
+    },
+    {
+     "name": "--content",
+     "text": "include the payload and the result",
+     "required": false
+    }
+   ]
+  },
+  {
+   "name": "fairlane explain",
+   "text": [
+    "say why a job has not started"
+   ],
+   "options": [
+    {
+     "name": "JOB_ID",
+     "text": "the id that the submission returned",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the customer it belongs to",
+     "required": true,
+     "value": "TENANT"
+    }
+   ]
+  },
+  {
+   "name": "fairlane list",
+   "text": [
+    "list jobs, newest first"
+   ],
+   "options": [
+    {
+     "name": "--state",
+     "text": "only jobs in this state, may be repeated",
+     "required": false,
+     "choices": [
+      "scheduled",
+      "waiting",
+      "running",
+      "retrying",
+      "succeeded",
+      "failed",
+      "cancelled",
+      "uncertain"
+     ],
+     "value": "STATE"
+    },
+    {
+     "name": "--kind",
+     "text": "only jobs of this kind",
+     "required": false,
+     "value": "KIND"
+    },
+    {
+     "name": "--before",
+     "text": "only jobs submitted before this one",
+     "required": false,
+     "value": "SEQUENCE"
+    },
+    {
+     "name": "--limit",
+     "text": "at most 500",
+     "required": false,
+     "value": "LIMIT",
+     "default": "50"
+    },
+    {
+     "name": "--tenant",
+     "text": "the customer it belongs to",
+     "required": true,
+     "value": "TENANT"
+    }
+   ]
+  },
+  {
+   "name": "fairlane wait",
+   "text": [
+    "wait until a job settles"
+   ],
+   "options": [
+    {
+     "name": "JOB_ID",
+     "text": "the id that the submission returned",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the customer it belongs to",
+     "required": true,
+     "value": "TENANT"
+    },
+    {
+     "name": "--timeout",
+     "text": "how long to wait, for ever if left out",
+     "required": false,
+     "value": "SECONDS"
+    }
+   ]
+  },
+  {
+   "name": "fairlane cancel",
+   "text": [
+    "cancel a job"
+   ],
+   "options": [
+    {
+     "name": "JOB_ID",
+     "text": "the id that the submission returned",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the customer it belongs to",
+     "required": true,
+     "value": "TENANT"
+    },
+    {
+     "name": "--actor",
+     "text": "who does this, for the job's history",
+     "required": true,
+     "value": "ACTOR"
+    },
+    {
+     "name": "--reason",
+     "text": "why, for the job's history",
+     "required": false,
+     "value": "REASON"
+    }
+   ]
+  },
+  {
+   "name": "fairlane retry",
+   "text": [
+    "give a failed job new attempts"
+   ],
+   "options": [
+    {
+     "name": "JOB_ID",
+     "text": "the id that the submission returned",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the customer it belongs to",
+     "required": true,
+     "value": "TENANT"
+    },
+    {
+     "name": "--actor",
+     "text": "who does this, for the job's history",
+     "required": true,
+     "value": "ACTOR"
+    },
+    {
+     "name": "--reason",
+     "text": "why, for the job's history",
+     "required": false,
+     "value": "REASON"
+    },
+    {
+     "name": "--generation",
+     "text": "the generation 'show' printed, so that a job that changed since is left alone",
+     "required": true,
+     "value": "GENERATION"
+    }
+   ]
+  },
+  {
+   "name": "fairlane resolve",
+   "text": [
+    "say what happened to an uncertain job"
+   ],
+   "options": [
+    {
+     "name": "JOB_ID",
+     "text": "the id that the submission returned",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the customer it belongs to",
+     "required": true,
+     "value": "TENANT"
+    },
+    {
+     "name": "outcome",
+     "text": "what happened or what to do",
+     "required": true,
+     "choices": [
+      "succeeded",
+      "failed",
+      "repeat",
+      "continue"
+     ]
+    },
+    {
+     "name": "--actor",
+     "text": "who does this, for the job's history",
+     "required": true,
+     "value": "ACTOR"
+    },
+    {
+     "name": "--reason",
+     "text": "why, for the job's history",
+     "required": false,
+     "value": "REASON"
+    },
+    {
+     "name": "--generation",
+     "text": "the generation 'show' printed, so that a job that changed since is left alone",
+     "required": true,
+     "value": "GENERATION"
+    }
+   ]
+  },
+  {
+   "name": "fairlane schedules",
+   "text": [
+    "manage recurring jobs"
+   ],
+   "options": []
+  },
+  {
+   "name": "fairlane schedules list",
+   "text": [
+    "list schedules and next runs"
+   ],
+   "options": [
+    {
+     "name": "--tenant",
+     "text": "the customer it belongs to",
+     "required": true,
+     "value": "TENANT"
+    }
+   ]
+  },
+  {
+   "name": "fairlane schedules pause",
+   "text": [
+    "stop a schedule until it is resumed"
+   ],
+   "options": [
+    {
+     "name": "NAME",
+     "text": "the name of the schedule",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the customer it belongs to",
+     "required": true,
+     "value": "TENANT"
+    }
+   ]
+  },
+  {
+   "name": "fairlane schedules resume",
+   "text": [
+    "restart a schedule from now"
+   ],
+   "options": [
+    {
+     "name": "NAME",
+     "text": "the name of the schedule",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the customer it belongs to",
+     "required": true,
+     "value": "TENANT"
+    }
+   ]
+  },
+  {
+   "name": "fairlane schedules delete",
+   "text": [
+    "end a schedule"
+   ],
+   "options": [
+    {
+     "name": "NAME",
+     "text": "the name of the schedule",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the customer it belongs to",
+     "required": true,
+     "value": "TENANT"
+    }
+   ]
+  },
+  {
+   "name": "fairlane schedules preview",
+   "text": [
+    "show when a rule would run"
+   ],
+   "options": [
+    {
+     "name": "RULE",
+     "text": "for example '30 8 * * MON-FRI'",
+     "required": true
+    },
+    {
+     "name": "ZONE",
+     "text": "for example Europe/London",
+     "required": true
+    },
+    {
+     "name": "--count",
+     "text": "how many runs to show",
+     "required": false,
+     "value": "COUNT",
+     "default": "5"
+    }
+   ]
+  },
+  {
+   "name": "fairlane workers",
+   "text": [
+    "list workers and their load"
+   ],
+   "options": []
+  },
+  {
+   "name": "fairlane cleanup",
+   "text": [
+    "count or delete expired rows"
+   ],
+   "options": [
+    {
+     "name": "--delete",
+     "text": "delete instead of counting",
+     "required": false
+    },
+    {
+     "name": "--succeeded-days",
+     "text": "keep succeeded jobs this long",
+     "required": false,
+     "value": "DAYS",
+     "default": "7"
+    },
+    {
+     "name": "--failed-days",
+     "text": "keep failed and cancelled jobs this long",
+     "required": false,
+     "value": "DAYS",
+     "default": "30"
+    },
+    {
+     "name": "--history-days",
+     "text": "keep history entries this long",
+     "required": false,
+     "value": "DAYS",
+     "default": "30"
+    },
+    {
+     "name": "--key-days",
+     "text": "keep idempotency keys this long",
+     "required": false,
+     "value": "DAYS",
+     "default": "30"
+    },
+    {
+     "name": "--tenant",
+     "text": "only the rows of this tenant",
+     "required": false,
+     "value": "TENANT"
+    },
+    {
+     "name": "--all-tenants",
+     "text": "the rows of every tenant",
+     "required": false
+    }
+   ]
+  }
+ ]
+}

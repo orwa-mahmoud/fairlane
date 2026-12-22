@@ -54,8 +54,11 @@ class RetryPolicy:
     """How long to wait before another attempt. The wait grows up to a cap."""
 
     first_delay_seconds: float = 1.0
+    """The wait after the first failed attempt."""
     multiplier: float = 2.0
+    """How much longer each wait is than the one before."""
     longest_delay_seconds: float = 300.0
+    """No wait is longer than this."""
 
     def __post_init__(self) -> None:
         if self.first_delay_seconds < 0 or self.multiplier < 1:

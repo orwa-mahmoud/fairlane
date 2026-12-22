@@ -45,9 +45,13 @@ class JobContext:
 
     def __init__(self, job: Job, services: WorkerServices) -> None:
         self.job_id = job.id
+        """The job's id."""
         self.tenant = job.submission.tenant
+        """The customer the job belongs to."""
         self.attempt = job.attempts
+        """This attempt's number, counted from 1."""
         self.correlation_id = job.submission.correlation_id
+        """What the submission passed as ``correlation_id``."""
         self.scheduled_for = job.submission.due_at
         """The due time that was asked for. For a recurring job, the run this job stands for."""
         self.unconfirmed_effect: str | None = None
@@ -151,8 +155,11 @@ class ComputeContext:
         operate: Callable[[Operation[..., Any], Sequence[object], Mapping[str, object]], Any],
     ) -> None:
         self.job_id = job_id
+        """The job's id."""
         self.tenant = tenant
+        """The customer the job belongs to."""
         self.attempt = attempt
+        """This attempt's number, counted from 1."""
         self._operate = operate
 
     def operation_key(self, name: str) -> str:

@@ -1,7 +1,7 @@
 import { allPages, HOME, type Page } from "../lib/pages";
 import { ORIGIN, REPOSITORY } from "../site.mjs";
 
-const GROUPS: Page["group"][] = ["Features", "Documentation", "Guides", "Databases", "Project"];
+const GROUPS: Page["group"][] = ["Features", "Documentation", "Reference", "Guides", "Databases", "Project"];
 
 export async function GET() {
   const pages = await allPages();

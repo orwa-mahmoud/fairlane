@@ -33,6 +33,7 @@ class Submitted:
     """The job a submission led to."""
 
     job_id: str
+    """Identifies the job."""
     replayed: bool
     """True when an earlier submission with the same idempotency key created the job."""
 

@@ -49,7 +49,9 @@ class Recurrence:
     """A cron rule and the time zone its times are in."""
 
     rule: str
+    """Five cron fields: minute, hour, day of the month, month and day of the week."""
     zone: str
+    """The name of the time zone, for example ``Europe/London``."""
     _minutes: tuple[int, ...] = field(repr=False, compare=False)
     _hours: tuple[int, ...] = field(repr=False, compare=False)
     _days: frozenset[int] = field(repr=False, compare=False)

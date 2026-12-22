@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { getCollection } from "astro:content";
 
 import { DOCUMENTS, EXAMPLES } from "./documents";
+import { PARTS, REFERENCE_HUB, referencePage } from "./reference";
 import { REPOSITORY_ROOT } from "./repository";
 import { TOPICS, type Section } from "./topics";
 
@@ -13,7 +14,7 @@ export interface Page {
   title: string;
   label: string;
   description: string;
-  group: "Start" | "Documentation" | Section | "Databases" | "Project";
+  group: "Start" | "Documentation" | "Reference" | Section | "Databases" | "Project";
   /** The part of its section that a feature or a guide belongs to. */
   topic?: string;
   /** The files whose last change is the page's. */
@@ -139,6 +140,8 @@ export async function allPages(): Promise<Page[]> {
       }),
     ),
     EXAMPLES_PAGE,
+    REFERENCE_HUB,
+    ...PARTS.map(referencePage),
     GUIDES_HUB,
     ...(await inSection("Guides", "guides")),
     DATABASES_HUB,

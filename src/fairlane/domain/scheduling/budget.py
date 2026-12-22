@@ -20,8 +20,11 @@ class WorkerBudget:
     """
 
     limit: Resources
+    """What the process may use in total. Match it to the container."""
     overhead: Resources = DEFAULT_OVERHEAD
+    """What the worker itself needs."""
     headroom_percent: int = 10
+    """The part of the remaining CPU and memory that stays free."""
 
     def __post_init__(self) -> None:
         if not 0 <= self.headroom_percent < PERCENT:

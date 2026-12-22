@@ -37,9 +37,13 @@ class Cleanup:
     """How many rows a cleanup deleted, or would delete."""
 
     succeeded: int = 0
+    """Succeeded jobs."""
     failed: int = 0
+    """Failed and cancelled jobs."""
     history: int = 0
+    """History entries."""
     keys: int = 0
+    """Idempotency keys."""
 
 
 class RetentionStore(Protocol):

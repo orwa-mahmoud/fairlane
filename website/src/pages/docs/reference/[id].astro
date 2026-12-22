@@ -1,0 +1,117 @@
+---
+import { Code } from "astro:components";
+
+import Fields from "../../../components/Fields.astro";
+import Article from "../../../layouts/Article.astro";
+import { code, commands, errors, PARTS, prose, REFERENCE_HUB, referencePage, slug, typesOf } from "../../../lib/reference";
+
+export function getStaticPaths() {
+  return PARTS.map((part) => ({ params: { id: part.id }, props: { part } }));
+}
+
+const { part } = Astro.props;
+const types = typesOf(part);
+const names = part.id === "command-line" ? commands.map(({ name }) => name) : types.map(({ name }) => name);
+const headings = names.map((name) => ({ depth: 2, slug: slug(name), text: name }));
+/** The command with what it cannot do without. */
+const usage = ({ name, options }: (typeof commands)[number]) =>
+  [name, ...(name === "fairlane" ? ["COMMAND"] : []), ...options.filter(({ required }) => required).map((option) => (option.name.startsWith("--") ? `${option.name} ${option.value}` : option.name))].join(" ");
+---
+
+<Article page={referencePage(part)} parent={REFERENCE_HUB} headings={headings} answer={part.lead}>
+  {
+    types.map((type) => (
+      <>
+        <h2 id={slug(type.name)}>{type.name}</h2>
+        {type.signature && <Code code={type.signature} lang="python" theme="css-variables" />}
+        {type.text.map((text) => (
+          <p set:html={prose(text, type.name)} />
+        ))}
+        {type.members && <Fields items={type.members} label={`Members of ${type.name}`} here={type.name} />}
+        {type.fields && type.fields.length > 0 && <Fields items={type.fields} label={`Fields of ${type.name}`} here={type.name} />}
+        {type.attributes && type.attributes.length > 0 && <Fields items={type.attributes} label={`Attributes of ${type.name}`} here={type.name} />}
+        {(type.methods ?? []).map((method) => (
+          <>
+            <h3 id={slug(`${type.name}-${method.name}`)}>
+              {type.name}.{method.name}
+            </h3>
+            {method.signature && <Code code={method.signature} lang="python" theme="css-variables" />}
+            {method.type && (
+              <p>
+                Property of the type{" "}
+                <Fragment set:html={code(method.type, type.name)} />
+              </p>
+            )}
+            {method.text.map((text) => (
+              <p set:html={prose(text, type.name)} />
+            ))}
+            {method.arguments && <Fields items={method.arguments} label={`Arguments of ${type.name}.${method.name}`} here={type.name} />}
+          </>
+        ))}
+      </>
+    ))
+  }
+  {
+    part.id === "errors" && (
+      <dl>
+        {errors.map(({ name, base, text }) => (
+          <div id={slug(name)}>
+            <dt>
+              <code>{name}</code>
+              <span>
+                is a{" "}
+                <Fragment set:html={code(base)} />
+              </span>
+            </dt>
+            {text.map((paragraph) => (
+              <dd set:html={prose(paragraph, name)} />
+            ))}
+          </div>
+        ))}
+      </dl>
+    )
+  }
+  {
+    part.id === "command-line" &&
+      commands.map((command) => (
+        <>
+          <h2 id={slug(command.name)}>{command.name}</h2>
+          <Code code={usage(command)} lang="console" theme="css-variables" />
+          {command.text.map((text) => (
+            <p>{text}</p>
+          ))}
+          {command.options.length > 0 && <Fields items={command.options} label={`Options of ${command.name}`} />}
+        </>
+      ))
+  }
+  {part.id === "command-line" && <p>What a command returns to the shell is listed under <a href="/docs/operations/#exit-codes">exit codes</a>.</p>}
+  {part.id === "workers" && <p>The names of the metrics are on the page about <a href="/features/metrics/">metrics</a>.</p>}
+</Article>
+
+<style>
+  dl > div {
+    padding-block: 0.9rem;
+    border-top: 1px solid var(--line);
+  }
+
+  dt {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 0.75rem;
+    color: var(--quiet);
+    font-size: 0.9375rem;
+  }
+
+  dt > code {
+    padding: 0;
+    background: none;
+    box-shadow: none;
+    color: var(--ink);
+    font: 600 1rem/1.5 var(--body);
+  }
+
+  dd {
+    margin: 0.35rem 0 0;
+  }
+</style>

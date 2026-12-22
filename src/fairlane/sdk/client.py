@@ -58,6 +58,8 @@ class Client:
         ``redis_url`` adds wake-ups through Redis, so that workers in other processes start new
         jobs without waiting for their next poll. Processes that share a queue must share the
         ``redis_namespace``. Jobs are never stored in Redis and do not depend on it.
+
+        ``clock`` replaces the database's time, for tests that move time themselves.
         """
         chosen = settings or Settings.load()
         transport = open_redis(redis_url, namespace=redis_namespace) if redis_url else None
@@ -314,6 +316,7 @@ class Client:
         )
 
     async def close(self) -> None:
+        """Close the connections the client opened. Leaving ``async with`` does the same."""
         if self.transport is not None:
             await self.transport.close()
         await self.store.close()

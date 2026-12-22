@@ -14,6 +14,7 @@ class WorkerHealth(StrEnum):
     """Whether a worker can be expected to take work."""
 
     RUNNING = "running"
+    """It reports on time and takes jobs."""
     STOPPING = "stopping"
     """It finishes its jobs and takes no new ones."""
     LOST = "lost"
@@ -25,19 +26,27 @@ class WorkerReport:
     """A worker's state, as it describes it at regular intervals."""
 
     name: str
+    """The worker's name."""
     role: str
+    """The name of its role."""
     running: int
+    """How many jobs it runs."""
     stopping: bool
+    """Whether it takes no new jobs."""
     usable: Resources
+    """What its jobs may use together."""
     guarantees: Mapping[Lane, Resources]
     """The lanes it serves and what each is guaranteed."""
     used: Mapping[Lane, Resources]
+    """What its jobs hold in each lane."""
     tenant_limits: Mapping[Lane, int]
+    """The running jobs one tenant may have in each lane."""
     kinds: Sequence[tuple[str, int]]
     """The job kinds and payload versions it has handlers for."""
 
     @property
     def total_used(self) -> Resources:
+        """What its jobs hold together."""
         total = Resources()
         for amount in self.used.values():
             total += amount
@@ -49,9 +58,13 @@ class StoredWorker:
     """The latest report of a worker and when it came."""
 
     report: WorkerReport
+    """What the worker said about itself."""
     health: WorkerHealth
+    """Whether it can be expected to take work."""
     started_at: datetime
+    """When it first reported."""
     seen_at: datetime
+    """When it last reported."""
 
 
 class WorkerStore(Protocol):

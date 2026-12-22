@@ -22,6 +22,7 @@ class Settings:
     """Limits and intervals. Names end in their unit."""
 
     max_payload_bytes: int = 64 * 1024
+    """The largest payload or result of one job."""
     pool_size: int = 5
     """The most connections one client opens. One of them only ever renews leases.
 

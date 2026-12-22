@@ -18,7 +18,9 @@ class Deployment:
     """
 
     host: Resources
+    """What the host has."""
     workers: Sequence[tuple[WorkerRole, int]]
+    """Each role with the number of workers that run in it."""
 
     def __post_init__(self) -> None:
         total = Resources()

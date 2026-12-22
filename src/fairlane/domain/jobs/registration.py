@@ -26,14 +26,23 @@ class JobOptions:
     """How a kind of job runs unless a submission says otherwise."""
 
     kind: str
+    """The name jobs are stored under. Keep it when you rename the function."""
     version: int
+    """The version of the payload's shape. Register a new one beside the old one."""
     profile: Profile
+    """Whether the handler is async or computes in a process of its own."""
     lane: Lane
+    """The service class the job runs in."""
     priority: int
+    """From -100 to 100. ``enqueue`` can choose another for one job."""
     demand: Resources
+    """The CPU, memory and slots one job holds. The default depends on the profile."""
     max_attempts: int
+    """How often the job may be tried before it counts as failed."""
     retry: RetryPolicy
+    """How long to wait between attempts."""
     timeout_seconds: float | None
+    """The longest one attempt may take. None sets no limit."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -129,6 +138,7 @@ class JobRegistry:
         return OperationRegistration(self, name, Access.WRITE)
 
     def add_operation(self, operation: Operation[..., Any]) -> None:
+        """Accept a database operation under a name that is still free."""
         if operation.name in self._operations:
             raise ConfigurationError(f"Operation {operation.name!r} is already registered.")
         self._operations[operation.name] = operation

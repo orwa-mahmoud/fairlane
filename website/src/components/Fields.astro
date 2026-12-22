@@ -1,0 +1,92 @@
+---
+import { code, prose, type Option } from "../lib/reference";
+
+interface Props {
+  items: (Omit<Option, "required"> & { required?: boolean })[];
+  /** What the list holds, for people who cannot see it. */
+  label: string;
+  /** The type the items belong to. */
+  here?: string;
+}
+
+const { items, label, here } = Astro.props;
+---
+
+<dl aria-label={label}>
+  {
+    items.map((item) => (
+      <div>
+        <dt>
+          <code class="name">{item.name}</code>
+          {item.type && <Fragment set:html={code(item.type, here)} />}
+          {item.value && <code>{item.value}</code>}
+          {item.default !== undefined && (
+            <span>
+              default{" "}
+              <Fragment set:html={code(item.default)} />
+            </span>
+          )}
+          {item.required && <span>required</span>}
+        </dt>
+        <dd>
+          <Fragment set:html={prose(item.text, here)} />
+          {item.choices && (
+            <span class="more">
+              One of{" "}
+              {item.choices.map((choice, index) => <>{index > 0 && ", "}<code>{choice}</code></>)}
+            </span>
+          )}
+          {item.variable && (
+            <span class="more">
+              Environment variable{" "}
+              <code>{item.variable}</code>
+            </span>
+          )}
+        </dd>
+      </div>
+    ))
+  }
+</dl>
+
+<style>
+  dl > div {
+    padding-block: 0.8rem;
+    border-top: 1px solid var(--line);
+  }
+
+  dl > div:last-child {
+    border-bottom: 1px solid var(--line);
+  }
+
+  dt {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 0.75rem;
+    color: var(--quiet);
+    font-size: 0.9375rem;
+  }
+
+  dt :global(code) {
+    padding: 0;
+    background: none;
+    box-shadow: none;
+    overflow-wrap: anywhere;
+  }
+
+  dt .name {
+    color: var(--ink);
+    font: 600 1rem/1.5 var(--body);
+  }
+
+  dd {
+    margin: 0.25rem 0 0;
+  }
+
+  .more {
+    display: block;
+    margin-top: 0.25rem;
+    color: var(--quiet);
+    font-size: 0.9375rem;
+  }
+</style>

@@ -24,9 +24,13 @@ class Resources:
     """
 
     cpu_millicores: int = 0
+    """Thousandths of a CPU core. 1000 is one core."""
     memory_mib: int = 0
+    """Memory in MiB."""
     tasks: int = 0
+    """Task slots. Every job takes one."""
     processes: int = 0
+    """Process slots. A compute job takes one."""
 
     def __post_init__(self) -> None:
         for field in fields(self):
@@ -37,6 +41,7 @@ class Resources:
                 )
 
     def amount(self, dimension: Dimension) -> int:
+        """Return the amount of one resource."""
         value: int = getattr(self, dimension.value)
         return value
 
@@ -62,4 +67,5 @@ class Resources:
         return tuple(d for d in Dimension if self.amount(d) > available.amount(d))
 
     def fits(self, available: "Resources") -> bool:
+        """Tell whether ``available`` covers this amount."""
         return not self.shortage(available)

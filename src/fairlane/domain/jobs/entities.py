@@ -17,8 +17,11 @@ class Lane(StrEnum):
     """The service class a job runs in. Priority never moves a job to another lane."""
 
     INTERACTIVE = "interactive"
+    """Somebody waits for the result."""
     STANDARD = "standard"
+    """Ordinary work, and the default."""
     HEAVY = "heavy"
+    """Large or long work that must not hold up the rest."""
 
 
 class JobState(StrEnum):
@@ -46,15 +49,21 @@ class JobEvent(StrEnum):
     """What an entry in a job's history records."""
 
     SUCCEEDED = "succeeded"
+    """An attempt finished the job."""
     RETRYING = "retrying"
+    """An attempt failed and another one follows."""
     FAILED = "failed"
+    """An attempt failed and no other follows."""
     UNCERTAIN = "uncertain"
+    """An attempt ended without saying whether its effect happened."""
     CANCELLED = "cancelled"
+    """The job stopped on request."""
     RELEASED = "released"
     """A stopping worker gave the job back. The attempt does not count."""
     LEASE_LOST = "lease_lost"
     """The worker vanished and its lease ran out."""
     CANCEL_REQUESTED = "cancel_requested"
+    """Someone asked a running job to stop."""
     RETRIED = "retried"
     """An operator allowed new attempts after a failure."""
     RESOLVED = "resolved"
@@ -94,16 +103,27 @@ class JobSubmission:
     """Everything a caller decides about a job. It never changes after submission."""
 
     tenant: str
+    """The customer the job belongs to. Turns, limits and keys are kept per tenant."""
     kind: str
+    """The name the job is registered under."""
     payload: str = field(repr=False)
+    """The input as JSON."""
     payload_version: int = 1
+    """The version of the payload's shape, which selects the handler."""
     lane: Lane = Lane.STANDARD
+    """The service class the job runs in."""
     priority: int = 0
+    """From -100 to 100. Higher goes first among the jobs of one tenant in a lane."""
     demand: Resources = DEFAULT_DEMAND[Profile.IO]
+    """The CPU, memory and slots the job holds while it runs."""
     max_attempts: int = 3
+    """How often the job may be tried before it counts as failed."""
     due_at: datetime | None = None
+    """The earliest start. It must carry a time zone. None means now."""
     ordering_key: str | None = None
+    """Jobs of one tenant with the same key run one after another, in the order submitted."""
     idempotency_key: str | None = None
+    """Submitting the same tenant, kind and key again returns the first job."""
     correlation_id: str | None = None
     """Ties the job to the request or trace it came from. It has no effect on the job."""
 
@@ -132,8 +152,11 @@ class Lease:
     """
 
     owner: str
+    """The name of the worker."""
     generation: int
+    """The claim's number."""
     expires_at: datetime
+    """When another worker may take the job over, unless the lease is renewed."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -141,7 +164,9 @@ class Outcome:
     """How a job ended, or why its latest attempt did not finish."""
 
     result: str | None = field(default=None, repr=False)
+    """What the handler returned, as JSON."""
     error: str | None = None
+    """The type of the latest error, with its message when that is safe to store."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -149,21 +174,33 @@ class Job:
     """A stored job: its submission and the current state of its attempts."""
 
     id: str
+    """Identifies the job."""
     sequence: int
+    """Its place in the order of submission. Pass it as ``before`` to read the next page."""
     submission: JobSubmission
+    """What the caller asked for."""
     state: JobState
+    """Where the job is in its life."""
     created_at: datetime
+    """When it was submitted."""
     due_at: datetime
+    """The earliest start of its next attempt."""
     attempts: int = 0
+    """Attempts that count so far."""
     attempt_limit: int = 1
     """Attempts allowed so far. An operator's retry raises it."""
     generation: int = 0
+    """Grows with every claim. ``retry`` and ``resolve`` use it to refuse a job that has changed."""
     lease: Lease | None = None
+    """The claim of the worker that runs it, or None."""
     cancel_requested: bool = False
+    """Whether a running job was asked to stop."""
     started_at: datetime | None = None
     """When the latest attempt started."""
     finished_at: datetime | None = None
+    """When the job ended, or None."""
     outcome: Outcome = Outcome()
+    """The result or the latest error."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -171,13 +208,19 @@ class HistoryEntry:
     """One ended attempt, or one action an operator took."""
 
     at: datetime
+    """When it happened."""
     event: JobEvent
+    """What happened."""
     generation: int
+    """The claim it belongs to."""
     attempt: int
+    """The attempt it belongs to, counted from 1."""
     actor: str
     """The worker that ran the attempt, or whoever took the action."""
     note: str | None = None
+    """The error or the reason that was given."""
     started_at: datetime | None = None
+    """When the attempt started. None for an operator's action."""
 
 
 def as_utc(name: str, value: datetime) -> datetime:

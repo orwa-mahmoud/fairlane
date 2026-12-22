@@ -1,6 +1,7 @@
 import { getCollection } from "astro:content";
 
 import { HOME } from "../lib/pages";
+import { asMarkdown, PARTS, referencePage } from "../lib/reference";
 import { ORIGIN } from "../site.mjs";
 
 export async function GET() {
@@ -15,5 +16,9 @@ export async function GET() {
     const text = (body ?? "").replace(/\]\(\//g, `](${ORIGIN}/`);
     return `# ${data.title}\n\n${ORIGIN}${route}\n\n${answer}${text.trim()}`;
   });
+  for (const part of PARTS) {
+    const { title, route } = referencePage(part);
+    texts.push(`# ${title}\n\n${ORIGIN}${route}\n\n${part.lead}\n\n${asMarkdown(part)}`);
+  }
   return new Response(`${HOME.title}\n\n${HOME.description}\n\n${texts.join("\n\n---\n\n")}\n`);
 }
