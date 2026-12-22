@@ -1,0 +1,32 @@
+"""Jobs that changed since somebody last looked."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Protocol
+
+from fairlane.domain.jobs.entities import JobState
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class JobChange:
+    """A job that is new or has changed, without its data."""
+
+    job_id: str
+    kind: str
+    state: JobState
+    """The state when the change was found. A job that changed twice is found once."""
+    tenant: str | None
+    owner: str | None
+
+
+class ChangeFinder(Protocol):
+    """Remembers what it has seen of the queue and finds what is new."""
+
+    async def find(self) -> Sequence[JobChange]:
+        """Return every job that changed since the last call.
+
+        New jobs, starts, progress, ends, cancellations and repairs count, whichever process made
+        them. The first call finds nothing, because it only sees how the queue is. After an error
+        the finder must not be used again.
+        """
+        ...

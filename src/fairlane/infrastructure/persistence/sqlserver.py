@@ -50,7 +50,7 @@ _UNDONE: Final = (1205, 3960)
 _LOCK_TIMEOUT: Final = 1222
 _TIMEOUT_STATES: Final = ("HYT00", "HYT01")
 _EXACT: Final = "COLLATE Latin1_General_100_BIN2"
-_TABLE: Final = re.compile(r"\bFROM fairlane_\w+(?: [a-z]\b)?")
+_TABLE: Final = re.compile(r"\b(?:FROM|JOIN) fairlane_\w+(?: [a-z]\b)?")
 """A table that a query reads, with its alias."""
 _LOCK_DEADLOCK: Final = -3
 """Returned by sp_getapplock, which leaves the transaction as it was."""

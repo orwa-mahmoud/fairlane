@@ -1,0 +1,85 @@
+"""Finding the jobs that changed, whichever process changed them."""
+
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+
+import pytest
+
+from fairlane.domain.jobs.changes import ChangeFinder
+from fairlane.domain.jobs.entities import JobState, JobSubmission, Lane, Progress
+from fairlane.domain.jobs.ports import JobStore, OperatorAction, Settlement, WorkFilter
+from fairlane.domain.scheduling.resources import Resources
+from support.clock import ManualClock
+from support.databases import Database
+
+OPERATOR = OperatorAction(actor="orla")
+
+
+def submission(*, due_at: datetime | None = None) -> JobSubmission:
+    return JobSubmission(kind="reply", payload="{}", tenant="acme", owner="user-17", due_at=due_at)
+
+
+async def found(finder: ChangeFinder) -> Sequence[tuple[str, JobState]]:
+    return [(change.job_id, change.state) for change in await finder.find()]
+
+
+async def test_every_kind_of_change_is_found_once(store: JobStore, other_store: JobStore) -> None:
+    before = (await store.enqueue(submission())).job_id
+    finder = other_store.change_finder()
+    assert await finder.find() == ()
+
+    job_id = (await store.enqueue(submission())).job_id
+    (change,) = await finder.find()
+    assert (change.job_id, change.kind, change.state) == (job_id, "reply", JobState.WAITING)
+    assert (change.tenant, change.owner) == ("acme", "user-17")
+
+    job = await store.claim(job_id, owner="worker", lease_seconds=60)
+    assert job is not None
+    assert await found(finder) == [(job_id, JobState.RUNNING)]
+    await store.save_progress([(job, Progress(percent=40))])
+    assert await found(finder) == [(job_id, JobState.RUNNING)]
+    await store.renew([job], lease_seconds=60)
+    assert await found(finder) == []
+    await store.cancel(job_id, tenant="acme", action=OPERATOR)
+    assert await found(finder) == [(job_id, JobState.RUNNING)]
+    await store.settle(job, Settlement(state=JobState.FAILED, error="Broken"))
+    assert await found(finder) == [(job_id, JobState.FAILED)]
+    await store.retry(job_id, tenant="acme", generation=job.generation, action=OPERATOR)
+    assert await found(finder) == [(job_id, JobState.WAITING)]
+
+    await store.cancel(before, tenant="acme", action=OPERATOR)
+    assert await found(finder) == [(before, JobState.CANCELLED)]
+    assert await found(finder) == []
+
+
+async def test_delayed_job_is_found_when_it_starts_to_wait(
+    store: JobStore, other_store: JobStore, clock: ManualClock
+) -> None:
+    job_id = (await store.enqueue(submission(due_at=clock.now + timedelta(seconds=5)))).job_id
+    finder = other_store.change_finder()
+    await finder.find()
+    clock.advance(6)
+    assert await found(finder) == []
+    room = Resources(cpu_millicores=4000, memory_mib=4096, tasks=1, processes=1)
+    await store.ready(WorkFilter(lanes={Lane.STANDARD: room}, kinds=[("reply", 1)]))
+    assert await found(finder) == [(job_id, JobState.WAITING)]
+
+
+@pytest.mark.engine("postgres", "mysql", "sqlserver")
+async def test_job_committed_after_a_later_one_is_found(
+    store: JobStore, other_store: JobStore, database: Database
+) -> None:
+    """Its transaction took the smaller number first and stayed open. SQLite has one writer."""
+    await store.enqueue(submission())  # The tenant's first job would make the second one wait.
+    finder = other_store.change_finder()
+    await finder.find()
+    slow = await database.begin()
+    try:
+        first = await store.enqueue(submission(), connection=slow.connection)
+        second = await store.enqueue(submission())
+        assert await found(finder) == [(second.job_id, JobState.WAITING)]
+        await slow.commit()
+    finally:
+        await slow.close()
+    assert await found(finder) == [(first.job_id, JobState.WAITING)]
+    assert await found(finder) == []

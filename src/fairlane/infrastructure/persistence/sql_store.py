@@ -58,6 +58,7 @@ from fairlane.errors import (
     StoreConflictError,
 )
 from fairlane.infrastructure.persistence.candidate_queries import CandidateQueries
+from fairlane.infrastructure.persistence.change_queries import ChangeQueries
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.retention_queries import RetentionQueries
 from fairlane.infrastructure.persistence.schedule_queries import ScheduleQueries
@@ -127,7 +128,7 @@ def waiting_tenants(*, hint: str = "") -> str:
     return "".join(parts)
 
 
-class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQueries):
+class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQueries, ChangeQueries):
     """Job storage over any database that provides sessions."""
 
     types: ClassVar[TypeNames]
