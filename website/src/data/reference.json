@@ -116,9 +116,9 @@
      "name": "jobs",
      "text": [
       "List the jobs of a tenant, or those without one, newest first.",
-      "Give ``tenant=ALL`` for every tenant and the jobs without one. ``owner`` keeps only the jobs that were started for that user. Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``, and those that need a decision are ``uncertain``."
+      "Give ``tenant=ALL`` for every tenant and the jobs without one. ``owner`` keeps only the jobs that were started for that user, and ``job_id`` only that job. Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``, and those that need a decision are ``uncertain``."
      ],
-     "signature": "await jobs(\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    before: int | None = None,\n    limit: int = 50,\n) -> Sequence[Job]"
+     "signature": "await jobs(\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    job_id: str | None = None,\n    before: int | None = None,\n    limit: int = 50,\n) -> Sequence[Job]"
     },
     {
      "name": "counts",
