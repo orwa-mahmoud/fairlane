@@ -6,11 +6,15 @@ on:
       group:
         description: The group of checks to run
         type: choice
-        options: [complete, faults, postgres, mysql, redis, sqlserver]
+        options: [fast, complete, faults, postgres, mysql, redis, sqlserver]
       python:
         description: The Python version
         type: choice
         options: ["3.12", "3.13", "3.14"]
+      system:
+        description: The operating system. Windows runs the groups that need no server
+        type: choice
+        options: [ubuntu-24.04, windows-2025]
       accept-sqlserver-licence:
         description: I accept Microsoft's licence terms for the SQL Server container
         type: boolean
@@ -21,9 +25,12 @@ permissions:
 
 jobs:
   check:
-    name: ${{ inputs.group }} on Python ${{ inputs.python }}
-    runs-on: ubuntu-24.04
+    name: ${{ inputs.group }} on Python ${{ inputs.python }}, ${{ inputs.system }}
+    runs-on: ${{ inputs.system }}
     timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
     env:
       GROUP: ${{ inputs.group }}
       UV_PYTHON: ${{ inputs.python }}
@@ -68,7 +75,9 @@ jobs:
 
       - name: Wait for the server
         run: |
-          if [ -z "$(docker ps --quiet --filter name=server)" ]; then exit 0; fi
+          if [ "$RUNNER_OS" = Windows ] || [ -z "$(docker ps --quiet --filter name=server)" ]; then
+            exit 0
+          fi
           for _ in $(seq 120); do
             if [ "$(docker inspect --format '{{.State.Health.Status}}' server)" = healthy ]; then
               exit 0
@@ -79,8 +88,8 @@ jobs:
           exit 1
 
       - name: Run the group
-        run: uv run --locked --all-extras python checks.py "$GROUP"
+        run: uv run --locked --all-extras --with tzdata python checks.py "$GROUP"
 
       - name: Show the server's log
-        if: failure()
+        if: failure() && runner.os == 'Linux'
         run: if docker inspect server > /dev/null 2>&1; then docker logs --tail 100 server; fi

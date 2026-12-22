@@ -1,6 +1,7 @@
 """Fixtures for tests that need a real database."""
 
 import os
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -27,8 +28,13 @@ REDIS_VARIABLE = "FAIRLANE_TEST_REDIS_URL"
 
 
 def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
-    """Skip folders of other engines, whose drivers may not be installed."""
+    """Skip folders of other engines, whose drivers may not be installed.
+
+    The benchmarks read what macOS and Linux count, so Windows skips theirs too.
+    """
     name = collection_path.name
+    if sys.platform == "win32" and name == "benchmarks":
+        return True
     return True if name in ENGINES and name != config.getoption("--engine") else None
 
 

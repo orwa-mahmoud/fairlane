@@ -2,7 +2,6 @@
 
 import os
 import re
-import signal
 import subprocess
 import sys
 from dataclasses import fields
@@ -11,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from fairlane import Settings
+from support.processes import OWN_GROUP, STOP_SIGNAL
 
 ROOT = Path(__file__).parents[2]
 DOCUMENTS = sorted([*ROOT.glob("*.md"), *ROOT.glob("docs/**/*.md")])
@@ -19,14 +19,14 @@ LINK = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
 
 def anchors(document: Path) -> set[str]:
     """Return the anchors that a Markdown viewer gives to a document's headings."""
-    headings = re.findall(r"^#+ (.+)$", document.read_text(), flags=re.MULTILINE)
+    headings = re.findall(r"^#+ (.+)$", document.read_text(encoding="utf-8"), flags=re.MULTILINE)
     return {re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-") for heading in headings}
 
 
 @pytest.mark.parametrize("document", DOCUMENTS, ids=lambda path: path.name)
 def test_internal_links_lead_somewhere(document: Path) -> None:
     broken = []
-    for target in LINK.findall(document.read_text()):
+    for target in LINK.findall(document.read_text(encoding="utf-8")):
         if target.startswith(("http://", "https://", "mailto:")):
             continue
         name, _, anchor = target.partition("#")
@@ -37,7 +37,9 @@ def test_internal_links_lead_somewhere(document: Path) -> None:
 
 
 def code_block(document: str, language: str, containing: str) -> str:
-    blocks = re.findall(rf"```{language}\n(.*?)```", (ROOT / document).read_text(), re.DOTALL)
+    blocks = re.findall(
+        rf"```{language}\n(.*?)```", (ROOT / document).read_text(encoding="utf-8"), re.DOTALL
+    )
     (block,) = [block for block in blocks if containing in block]
     return str(block)
 
@@ -71,6 +73,7 @@ def test_readme_quickstart_works_as_written(tmp_path: Path) -> None:
         env=os.environ | variables,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        creationflags=OWN_GROUP,
     )
     try:
         run(
@@ -85,7 +88,7 @@ def test_readme_quickstart_works_as_written(tmp_path: Path) -> None:
             variables=variables,
         )
     finally:
-        worker.send_signal(signal.SIGINT)
+        worker.send_signal(STOP_SIGNAL)
         worker.communicate(timeout=30)
     assert worker.returncode == 0
 
@@ -122,6 +125,9 @@ def test_example_shows_what_it_promises(example: str, expected: list[str], tmp_p
 
 
 def test_settings_table_matches_the_settings() -> None:
-    rows = re.findall(r"\| `FAIRLANE_(\w+)` \| ([\d.]+) \|", (ROOT / "docs/workers.md").read_text())
+    rows = re.findall(
+        r"\| `FAIRLANE_(\w+)` \| ([\d.]+) \|",
+        (ROOT / "docs/workers.md").read_text(encoding="utf-8"),
+    )
     documented = {name.lower(): float(value) for name, value in rows}
     assert documented == {field.name: field.default for field in fields(Settings)}

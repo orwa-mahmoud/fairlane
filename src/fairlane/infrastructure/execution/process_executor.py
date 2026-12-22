@@ -7,7 +7,6 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
-from multiprocessing.connection import Connection
 from multiprocessing.context import SpawnProcess
 from typing import Any
 
@@ -23,6 +22,7 @@ from fairlane.infrastructure.execution.messages import (
     Call,
     Done,
     Message,
+    Pipe,
     Run,
     receive,
     send,
@@ -37,7 +37,7 @@ REUSABLE_GROWTH_MIB = 64
 @dataclass(frozen=True, slots=True)
 class _Child:
     process: SpawnProcess
-    connection: Connection
+    connection: Pipe
 
 
 class ProcessExecutor:

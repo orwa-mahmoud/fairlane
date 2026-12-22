@@ -5,8 +5,7 @@ Each message is measured before it is sent and carries plain data only.
 
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
-from multiprocessing.connection import Connection
-from typing import Final
+from typing import Final, Protocol
 
 from fairlane.domain.jobs.failures import Failure
 from fairlane.domain.jobs.operations import Access
@@ -62,7 +61,17 @@ type Message = Run | Call | Answer | Done
 _KINDS: Final = {kind.__name__: kind for kind in (Run, Call, Answer, Done)}
 
 
-def send(connection: Connection, message: Message, *, max_bytes: int) -> None:
+class Pipe(Protocol):
+    """One end of a pipe between two processes, whose class depends on the operating system."""
+
+    def send_bytes(self, buf: bytes, /) -> None: ...
+
+    def recv_bytes(self, maxlength: int | None = None, /) -> bytes: ...
+
+    def close(self) -> None: ...
+
+
+def send(connection: Pipe, message: Message, *, max_bytes: int) -> None:
     content = {field.name: getattr(message, field.name) for field in fields(message)}
     if isinstance(message, Call):
         content["access"] = message.access.value
@@ -72,7 +81,7 @@ def send(connection: Connection, message: Message, *, max_bytes: int) -> None:
     connection.send_bytes(data)
 
 
-def receive(connection: Connection, *, max_bytes: int) -> Message:
+def receive(connection: Pipe, *, max_bytes: int) -> Message:
     name, content = wire.loads(connection.recv_bytes(max_bytes + ENVELOPE_BYTES))
     if name == Done.__name__ and content["failure"] is not None:
         content["failure"] = Failure(**content["failure"])

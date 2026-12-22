@@ -143,8 +143,8 @@ await client.schedule(
 The rule has five fields: minute, hour, day of month, month and day of week. Call `schedule` on
 every start of your application if you like: an unchanged rule keeps its next run.
 
-Zones other than `UTC` need the operating system's time zone data, which small container images often
-leave out. Install the system's `tzdata` package or the one from PyPI.
+Zones other than `UTC` need the operating system's time zone data. Windows has none, and small
+container images often leave it out. Install the `tzdata` package from PyPI or your system's.
 
 - **When clocks change**, a fixed time still runs once: at the change if the clocks skip it, and the
   first time if it comes twice. A rule with `*` as its hour follows elapsed time.

@@ -3,7 +3,6 @@
 import asyncio
 import json
 import os
-import signal
 import sys
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -16,6 +15,7 @@ import pytest_asyncio
 from fairlane import Client
 from support.databases import Database
 from support.jobs import Message, export, reply
+from support.processes import OWN_GROUP, STOP_SIGNAL
 from support.workers import DEADLINE_SECONDS, until
 
 TESTS = Path(__file__).parents[1]
@@ -54,6 +54,7 @@ class Operator:
             env=self._environment,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            creationflags=OWN_GROUP,
         )
 
     async def run(self, *arguments: str) -> Result:
@@ -151,10 +152,10 @@ async def test_worker_is_listed_and_stops_on_a_signal(
     await until(is_listed)
     (shown,) = listed
     assert (shown["name"], shown["role"], shown["health"]) == ("worker-1", "shared", "running")
-    worker.send_signal(signal.SIGTERM)
+    worker.send_signal(STOP_SIGNAL)
     async with asyncio.timeout(DEADLINE_SECONDS):
         out, _ = await worker.communicate()
-    assert (worker.returncode, out) == (0, b"Worker worker-1 stopped.\n")
+    assert (worker.returncode, out.decode().split()) == (0, ["Worker", "worker-1", "stopped."])
     assert (await operator.ok("workers"))["workers"] == []
 
 

@@ -1,5 +1,6 @@
 """When recurring work runs, including across clock changes."""
 
+import sys
 import zoneinfo
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -45,7 +46,8 @@ def test_leap_day_is_found_across_a_century_without_one() -> None:
 
 
 @pytest.fixture
-def no_time_zone_data() -> Iterator[None]:
+def no_time_zone_data(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setitem(sys.modules, "tzdata", None)
     zoneinfo.reset_tzpath(to=())
     ZoneInfo.clear_cache()
     yield

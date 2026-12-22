@@ -9,7 +9,6 @@ import asyncio
 import logging
 import os
 import random
-import signal
 import sys
 import time
 from collections.abc import AsyncIterator
@@ -22,6 +21,7 @@ import pytest
 from fairlane import Client, Job, JobState, Resolution, Retention
 from support.databases import Database
 from support.fault_jobs import Work, read_trace, repeatable, send_once
+from support.processes import pause, resume
 from support.reconcile import reconcile
 from support.workers import until
 
@@ -80,9 +80,9 @@ class Fleet:
         """Pause a worker past its lease. It wakes up believing that it still owns its jobs."""
         process = self._processes[name]
         self.interruptions.setdefault(process.pid, time.monotonic())
-        process.send_signal(signal.SIGSTOP)
+        pause(process.pid)
         await asyncio.sleep(seconds)
-        process.send_signal(signal.SIGCONT)
+        resume(process.pid)
         await asyncio.sleep(0.3)  # Let it try to finish what it no longer owns.
         await self.kill_and_replace(name)
 

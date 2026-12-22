@@ -70,14 +70,29 @@ async def work(client: Client, arguments: Namespace) -> Answer:
             running.cancel()
         worker.stop()
 
-    loop = asyncio.get_running_loop()
-    for name in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(name, stop)
+    _on_stop_signal(stop)
     print(f"Worker {worker.name} is running.", file=sys.stderr, flush=True)
     await asyncio.wait([running])
     if not running.cancelled():
         running.result()
     return Answer({"worker": worker.name, "stopped": True}, f"Worker {worker.name} stopped.")
+
+
+def _on_stop_signal(stop: Callable[[], None]) -> None:
+    """Call ``stop`` for each signal that asks this process to end."""
+    loop = asyncio.get_running_loop()
+    if sys.platform == "win32":
+
+        def pass_on(*_: object) -> None:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(stop)
+
+        # Windows never delivers SIGTERM, and Ctrl+Break arrives as SIGBREAK.
+        for number in (signal.SIGINT, signal.SIGBREAK):
+            signal.signal(number, pass_on)
+    else:
+        for number in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(number, stop)
 
 
 async def enqueue(client: Client, arguments: Namespace) -> Answer:

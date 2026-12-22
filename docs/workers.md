@@ -67,6 +67,8 @@ effect in another system cannot be recalled.
 Jobs still running then are given back without using up an attempt. A second signal stops at once.
 Give the container a grace period longer than `FAIRLANE_DRAIN_SECONDS`.
 
+Windows has no SIGTERM. Send Ctrl-Break to a worker's process group instead.
+
 ## Settings
 
 Each can be passed to `Settings(...)` or set as a variable. A value in code wins.
