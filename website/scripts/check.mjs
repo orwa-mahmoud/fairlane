@@ -67,8 +67,11 @@ for (const [, address] of readme.matchAll(/\]\(([^)\s]+)\)/g)) {
 }
 
 const sitemap = await readFile(new URL("sitemap.xml", DIST), "utf8");
+const llms = await readFile(new URL("llms.txt", DIST), "utf8");
 for (const route of routes.keys()) {
-  if (route !== "/404.html" && !sitemap.includes(`<loc>${ORIGIN}${route}</loc>`)) problems.push(`The sitemap lacks ${route}.`);
+  if (route === "/404.html") continue;
+  if (!sitemap.includes(`<loc>${ORIGIN}${route}</loc>`)) problems.push(`The sitemap lacks ${route}.`);
+  if (!llms.includes(`](${ORIGIN}${route})`)) problems.push(`llms.txt lacks ${route}.`);
 }
 await indexNowKey().catch((error) => problems.push(error.message));
 if (!(await stat(new URL("pagefind/pagefind.js", DIST)).catch(() => null))) problems.push("The search index is missing.");

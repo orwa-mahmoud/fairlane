@@ -1,13 +1,11 @@
 ---
 import Base from "../layouts/Base.astro";
+import { inlineHtml } from "../lib/markdown";
 import { FAQ_PAGE } from "../lib/pages";
 import { QUESTIONS } from "../lib/questions";
 import { trail } from "../lib/schema";
 
-/** Turn links and code into HTML. Answers use no other Markdown. */
-const html = (text: string) =>
-  text.replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
-const answers = QUESTIONS.map(({ question, answer }) => ({ question, html: `<p>${html(answer)}</p>` }));
+const answers = QUESTIONS.map(({ question, answer }) => ({ question, html: `<p>${inlineHtml(answer)}</p>` }));
 const schema = [
   {
     "@context": "https://schema.org",

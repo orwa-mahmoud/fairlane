@@ -2,7 +2,8 @@
 import { getCollection, render } from "astro:content";
 
 import Article from "../../layouts/Article.astro";
-import { allPages, FEATURES_HUB } from "../../lib/pages";
+import { inlineHtml } from "../../lib/markdown";
+import { allPages, FEATURES_HUB, inOtherQueues } from "../../lib/pages";
 
 export async function getStaticPaths() {
   const pages = await allPages();
@@ -15,19 +16,17 @@ export async function getStaticPaths() {
 const { entry, page } = Astro.props;
 const { answer, elsewhere } = entry.data;
 const { Content, headings } = await render(entry);
-const contents = elsewhere ? [...headings, { depth: 2, slug: "in-other-queues", text: "In other queues" }] : headings;
+const closing = elsewhere ? inOtherQueues(elsewhere) : undefined;
+const contents = closing ? [...headings, { depth: 2, slug: closing.slug, text: closing.heading }] : headings;
 ---
 
 <Article page={page} parent={FEATURES_HUB} headings={contents} answer={answer}>
   <Content />
   {
-    elsewhere && (
+    closing && (
       <>
-        <h2 id="in-other-queues">In other queues</h2>
-        <p>
-          {elsewhere} The <a href="/guides/choose-a-job-queue/">comparison</a> names the queues, their versions and the
-          day they were checked.
-        </p>
+        <h2 id={closing.slug}>{closing.heading}</h2>
+        <p set:html={inlineHtml(closing.text)} />
       </>
     )
   }

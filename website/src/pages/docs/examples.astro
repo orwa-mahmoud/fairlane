@@ -2,33 +2,15 @@
 import { Code } from "astro:components";
 
 import Article from "../../layouts/Article.astro";
-import { EXAMPLES } from "../../lib/documents";
+import { examplePrograms, EXAMPLES_INTRO } from "../../lib/documents";
 import { DOCS_HUB, EXAMPLES_PAGE } from "../../lib/pages";
-import { repositoryText } from "../../lib/repository";
 
-/** The program's own docstring introduces it, so the text exists once. */
-const programs = await Promise.all(
-  EXAMPLES.map(async ({ file, title }) => {
-    const source = await repositoryText(file);
-    const docstring = /^"""([\s\S]*?)"""\n+/.exec(source);
-    if (!docstring?.[1]) throw new Error(`${file} does not start with a docstring.`);
-    const [about = "", command = ""] = docstring[1].trim().split("\n\n");
-    return {
-      id: file.replace(/^.*\/|\.py$/g, ""),
-      title,
-      about,
-      command: command.replace("examples/", ""),
-      code: source.slice(docstring[0].length).trimEnd(),
-    };
-  }),
-);
+const programs = await examplePrograms();
 const headings = programs.map(({ id, title }) => ({ depth: 2, slug: id, text: title }));
 ---
 
 <Article page={EXAMPLES_PAGE} parent={DOCS_HUB} headings={headings}>
-  <p>
-    Each program is complete. Install Fairlane, save the file and run it. It uses SQLite, so it needs no server.
-  </p>
+  <p>{EXAMPLES_INTRO}</p>
   {
     programs.map(({ id, title, about, command, code }) => (
       <>
