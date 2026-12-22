@@ -1,0 +1,19 @@
+---
+import { getCollection, render } from "astro:content";
+
+import Article from "../../layouts/Article.astro";
+import { allPages, GUIDES_HUB } from "../../lib/pages";
+
+export async function getStaticPaths() {
+  const pages = await allPages();
+  return (await getCollection("guides")).map((entry) => ({
+    params: { id: entry.id },
+    props: { entry, page: pages.find(({ route }) => route === `/guides/${entry.id}/`)! },
+  }));
+}
+
+const { entry, page } = Astro.props;
+const { Content, headings } = await render(entry);
+---
+
+<Article page={page} parent={GUIDES_HUB} headings={headings} answer={entry.data.answer}><Content /></Article>

@@ -1,0 +1,51 @@
+---
+order: 1
+topic: operation
+label: Explain a waiting job
+title: Find out why a background job is not running
+description: One command says whether a job is delayed, blocked by another, waiting for capacity, too large for every worker or without a handler, and what to do.
+answer: Run fairlane explain with the job's id. It names one reason, such as no_worker or ordering, and each reason has one next step.
+elsewhere: "A command that names why one job is waiting was not found in the documentation of the ten queues in the comparison."
+---
+
+## Ask for the reason
+
+```sh
+fairlane explain JOB_ID --tenant acme
+```
+
+```text
+state    waiting
+reason   no_worker
+summary  No worker is running.
+```
+
+## Reasons that need nothing from you
+
+- **`delayed`**: the job is not due yet. `starts_after` says when it is.
+- **`queued`**: other work goes first.
+- **`busy`** and **`protected`**: every slot the job may use is taken. Wait, or add workers. `short_of` names
+  the scarce resource.
+
+## Reasons that need a change
+
+- **`no_worker`** and **`unserved_lane`**: start a worker for the job's lane.
+- **`no_handler`**: no running worker knows this kind and payload version. Deploy one that does.
+- **`unschedulable`**: the job needs more than any worker has. Start a larger worker, or cancel the job.
+- **`ordering`**: an earlier job with the same ordering key comes first. Look at the job in `blocked_by`. If
+  that one is `uncertain`, [resolve it](/features/uncertain-jobs/#say-what-happened).
+- **`tenant_limit`**: the tenant has as many running jobs as it may have. Wait, or raise its limit.
+
+## The job says running, and nothing happens
+
+If its worker died, the job is taken over when the lease ends, at most `FAIRLANE_LEASE_SECONDS` after the last
+renewal. If no worker is running, nothing takes it over. `fairlane workers` lists them, and `lost` means that a
+worker stopped reporting.
+
+## The same from Python
+
+```python
+explanation = await client.explain(job_id, tenant="acme")
+```
+
+Put `--json` before the command to read the answer in another program.

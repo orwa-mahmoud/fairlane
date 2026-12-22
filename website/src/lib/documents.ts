@@ -1,0 +1,108 @@
+/** The repository's own documents and the pages they become. */
+
+export interface DocumentPage {
+  id: string;
+  /** The path of the source below the repository's root. */
+  file: string;
+  /** Only these second-level sections. All of them when omitted. */
+  sections?: string[];
+  label: string;
+  title: string;
+  description: string;
+}
+
+export const DOCUMENTS: DocumentPage[] = [
+  {
+    id: "quickstart",
+    file: "README.md",
+    sections: ["Quickstart"],
+    label: "Quickstart",
+    title: "Quickstart: run your first background job",
+    description:
+      "Install Fairlane, submit a job from an asyncio program, run a worker and read the result from your own database. SQLite needs nothing else.",
+  },
+  {
+    id: "jobs",
+    file: "docs/jobs.md",
+    label: "Writing jobs",
+    title: "Writing jobs: transactions, retries and schedules",
+    description:
+      "Register and submit jobs, enqueue inside your own transaction, set retries, protect steps that must not repeat, run CPU work and schedule recurring jobs.",
+  },
+  {
+    id: "workers",
+    file: "docs/workers.md",
+    label: "Running workers",
+    title: "Running workers: lanes, budgets and shutdown",
+    description:
+      "Give a worker CPU, memory and slot budgets, reserve capacity for each lane, share it fairly between tenants, and stop without losing work.",
+  },
+  {
+    id: "operations",
+    file: "docs/operations.md",
+    label: "Operating a queue",
+    title: "Operating a queue: find and repair failed jobs",
+    description:
+      "Find out why a job is waiting, retry failed work, resolve uncertain effects, clean up old rows and upgrade, with the fairlane command.",
+  },
+  {
+    id: "databases",
+    file: "docs/databases.md",
+    label: "Databases and Redis",
+    title: "Databases and Redis: connections and transactions",
+    description:
+      "How Fairlane uses connections, pools and your transactions on SQLite, PostgreSQL, MySQL and SQL Server, and what optional Redis wake-ups add.",
+  },
+  {
+    id: "performance",
+    file: "docs/performance.md",
+    label: "Performance",
+    title: "Performance: measured latency and throughput",
+    description:
+      "Measured start delays, throughput, deep queues and mixed load on SQLite, PostgreSQL, MySQL and SQL Server, and how to repeat the measurements.",
+  },
+  {
+    id: "compatibility",
+    file: "docs/releasing.md",
+    sections: ["What a version promises", "Tables"],
+    label: "Compatibility",
+    title: "Compatibility: what a Fairlane version promises",
+    description:
+      "What semantic versioning covers in Fairlane, which parts are public, how table upgrades work and how to go back to an earlier release.",
+  },
+  {
+    id: "changelog",
+    file: "CHANGELOG.md",
+    label: "Changelog",
+    title: "Changelog: what each Fairlane release contains",
+    description:
+      "Every release of Fairlane with the features, fixes and verified databases and Python versions that it brings.",
+  },
+];
+
+export interface ExampleProgram {
+  file: string;
+  title: string;
+}
+
+export const EXAMPLES: ExampleProgram[] = [
+  { file: "examples/transaction.py", title: "Store an order and its job together" },
+  { file: "examples/reports.py", title: "Keep replies fast while reports run" },
+  { file: "examples/recovery.py", title: "Repair failed and uncertain jobs" },
+];
+
+/** Where a link inside the repository leads on the site. */
+export function siteAddress(target: string): string | undefined {
+  const [path = "", anchor] = target.split("#");
+  const name = path.replace(/^(\.\.\/|\.\/)+/, "");
+  const below = (id: string) => `/docs/${id}/${anchor ? `#${anchor}` : ""}`;
+  if (name === "README.md") return "/";
+  if (name === "examples" || name.startsWith("examples/")) {
+    const program = name.split("/")[1]?.replace(".py", "");
+    return `/docs/examples/${program ? `#${program}` : ""}`;
+  }
+  const page = DOCUMENTS.find(
+    ({ file, sections }) => !sections && (file === name || file === `docs/${name}`),
+  );
+  return page && below(page.id);
+}

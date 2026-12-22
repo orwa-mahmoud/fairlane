@@ -1,0 +1,19 @@
+---
+import { getCollection, render } from "astro:content";
+
+import Article from "../../layouts/Article.astro";
+import { allPages, DOCS_HUB } from "../../lib/pages";
+
+export async function getStaticPaths() {
+  const pages = await allPages();
+  return (await getCollection("docs")).map((entry) => ({
+    params: { id: entry.id },
+    props: { entry, page: pages.find(({ route }) => route === `/docs/${entry.id}/`)! },
+  }));
+}
+
+const { entry, page } = Astro.props;
+const { Content, headings } = await render(entry);
+---
+
+<Article page={page} parent={DOCS_HUB} headings={headings}><Content /></Article>

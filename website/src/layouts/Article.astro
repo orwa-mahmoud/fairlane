@@ -1,0 +1,294 @@
+---
+import { article, trail } from "../lib/schema";
+import { allPages, modified, topicsOf, type Page } from "../lib/pages";
+import { TOPICS, type Section } from "../lib/topics";
+import { REPOSITORY } from "../site.mjs";
+import Base from "./Base.astro";
+
+interface Props {
+  page: Page;
+  /** The page above this one. */
+  parent?: Page;
+  headings?: { depth: number; slug: string; text: string }[];
+  answer?: string;
+}
+
+const { page, parent, headings = [], answer } = Astro.props;
+const pages = await allPages();
+const siblings = pages.filter(({ group, route }) => group === page.group && route !== parent?.route);
+const topics = page.group in TOPICS ? await topicsOf(page.group as Section) : [];
+const related = siblings.filter(({ topic, route }) => page.topic && topic === page.topic && route !== page.route);
+const place = siblings.findIndex(({ route }) => route === page.route);
+const [before, after] = [siblings[place - 1], siblings[place + 1]];
+const contents = headings.filter(({ depth }) => depth === 2);
+const day = new Date(modified(page)).toLocaleDateString("en-GB", { dateStyle: "long", timeZone: "UTC" });
+const source = `${REPOSITORY}/blob/main/${page.sources[0]}`;
+---
+
+<Base page={page} schema={[article(page), trail(...(parent ? [parent] : []), page)]}>
+  <div class="wrap frame">
+    <aside class="pages" data-pagefind-ignore>
+      <nav aria-label={page.group}>
+        <p>{parent ? <a href={parent.route}>{parent.label}</a> : page.group}</p>
+        {
+          topics.map(({ id, name, pages }) => (
+            <details open={id === page.topic} name="topics">
+              <summary>{name}</summary>
+              <ul>
+                {pages.map(({ route, label }) => (
+                  <li>
+                    <a href={route} aria-current={route === page.route ? "page" : undefined}>{label}</a>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))
+        }
+        {
+          !topics.length && (
+            <ul>
+              {siblings.map(({ route, label }) => (
+                <li>
+                  <a href={route} aria-current={route === page.route ? "page" : undefined}>{label}</a>
+                </li>
+              ))}
+            </ul>
+          )
+        }
+      </nav>
+    </aside>
+    <article data-pagefind-body>
+      <h1 data-pagefind-meta="title">{page.title}</h1>
+      {answer && <p class="lead answer">{answer}</p>}
+      <div class="prose"><slot /></div>
+      {
+        related.length > 0 && (
+          <section class="related" aria-labelledby="related" data-pagefind-ignore>
+            <h2 id="related">Related</h2>
+            <ul>
+              {related.slice(0, 4).map(({ route, title }) => <li><a href={route}>{title}</a></li>)}
+            </ul>
+          </section>
+        )
+      }
+      <footer data-pagefind-ignore>
+        <p>Last changed on <time datetime={modified(page)}>{day}</time>. <a href={source}>Improve this page on GitHub</a></p>
+        <nav aria-label="Neighbouring pages">
+          {before && <a href={before.route} rel="prev"><span>Previous</span>{before.label}</a>}
+          {after && <a href={after.route} rel="next"><span>Next</span>{after.label}</a>}
+        </nav>
+      </footer>
+    </article>
+    {
+      contents.length > 1 && (
+        <aside class="contents" data-pagefind-ignore>
+          <nav aria-label="On this page">
+            <p>On this page</p>
+            <ul>
+              {contents.map(({ slug, text }) => (
+                <li><a href={`#${slug}`}>{text}</a></li>
+              ))}
+            </ul>
+          </nav>
+        </aside>
+      )
+    }
+  </div>
+</Base>
+
+<style>
+  .frame {
+    display: grid;
+    grid-template-columns: 12rem minmax(0, 1fr) 12rem;
+    gap: 3.5rem;
+    align-items: start;
+    padding-top: 3rem;
+  }
+
+  h1 {
+    max-width: 44rem;
+    margin-bottom: 1.5rem;
+    font-size: clamp(1.875rem, 1.5rem + 1.7vw, 2.75rem);
+  }
+
+  .answer {
+    max-width: 44rem;
+    margin-bottom: 2.5rem;
+    color: var(--ink);
+  }
+
+  aside {
+    position: sticky;
+    top: 6rem;
+    max-height: calc(100vh - 7rem);
+    margin-left: -0.75rem;
+    padding-left: 0.75rem;
+    overflow-y: auto;
+    font-size: 0.9375rem;
+  }
+
+  aside p {
+    margin-bottom: 0.5rem;
+    font-weight: 600;
+  }
+
+  summary {
+    display: flex;
+    justify-content: space-between;
+    padding-block: 0.35rem;
+    list-style: none;
+    cursor: pointer;
+  }
+
+  summary::-webkit-details-marker {
+    display: none;
+  }
+
+  summary::after {
+    width: 0.4rem;
+    height: 0.4rem;
+    margin: 0.4rem 0.35rem 0 0.5rem;
+    border: solid var(--quiet);
+    border-width: 0 1.5px 1.5px 0;
+    content: "";
+    rotate: 45deg;
+  }
+
+  details[open] > summary {
+    font-weight: 600;
+  }
+
+  details[open] > summary::after {
+    margin-top: 0.65rem;
+    rotate: 225deg;
+  }
+
+  summary:hover {
+    color: var(--link);
+  }
+
+  details[open] {
+    margin-bottom: 0.75rem;
+  }
+
+  .related {
+    max-width: 44rem;
+    margin-top: 3.5rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--line);
+  }
+
+  .related h2 {
+    font-size: 1.125rem;
+    letter-spacing: -0.012em;
+  }
+
+  .related ul {
+    margin-top: 0.75rem;
+    padding: 0;
+    list-style: none;
+  }
+
+  .related li {
+    padding-block: 0.25rem;
+  }
+
+  aside p a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  aside ul {
+    padding: 0;
+    list-style: none;
+  }
+
+  aside li a {
+    display: block;
+    padding: 0.3rem 0.75rem;
+    margin-left: -0.75rem;
+    border-radius: 7px;
+    color: var(--quiet);
+    line-height: 1.4;
+    text-decoration: none;
+  }
+
+  aside li a:hover {
+    color: var(--ink);
+    text-decoration: underline;
+  }
+
+  aside li a[aria-current] {
+    background: var(--surface);
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  article > footer {
+    max-width: 44rem;
+    margin-top: 4rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--line);
+    color: var(--quiet);
+    font-size: 0.9375rem;
+  }
+
+  article > footer nav {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+    margin-top: 1.5rem;
+  }
+
+  article > footer nav a {
+    padding: 0.9rem 1.1rem;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    color: var(--ink);
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  article > footer nav a:hover {
+    background: var(--surface);
+  }
+
+  article > footer nav [rel="next"] {
+    grid-column: 2;
+    text-align: right;
+  }
+
+  article > footer nav span {
+    display: block;
+    color: var(--quiet);
+    font-weight: 400;
+  }
+
+  @media (max-width: 72rem) {
+    .frame {
+      grid-template-columns: 12rem minmax(0, 1fr);
+    }
+
+    .contents {
+      display: none;
+    }
+  }
+
+  @media (max-width: 56rem) {
+    .frame {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 2.5rem;
+      padding-top: 2rem;
+    }
+
+    .pages {
+      position: static;
+      order: 2;
+      max-height: none;
+    }
+
+    .pages li a {
+      padding-block: 0.6rem;
+    }
+  }
+</style>

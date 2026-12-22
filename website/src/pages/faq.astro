@@ -1,0 +1,67 @@
+---
+import Base from "../layouts/Base.astro";
+import { FAQ_PAGE } from "../lib/pages";
+import { QUESTIONS } from "../lib/questions";
+import { trail } from "../lib/schema";
+
+/** Turn links and code into HTML. Answers use no other Markdown. */
+const html = (text: string) =>
+  text.replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+const answers = QUESTIONS.map(({ question, answer }) => ({ question, html: `<p>${html(answer)}</p>` }));
+const schema = [
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: answers.map(({ question, html }) => ({
+      "@type": "Question",
+      name: question,
+      acceptedAnswer: { "@type": "Answer", text: html },
+    })),
+  },
+  trail(FAQ_PAGE),
+];
+---
+
+<Base page={FAQ_PAGE} schema={schema}>
+  <div class="wrap page" data-pagefind-body>
+    <h1 data-pagefind-meta="title">{FAQ_PAGE.title}</h1>
+    {
+      answers.map(({ question, html }) => (
+        <section>
+          <h2>{question}</h2>
+          <div class="prose" set:html={html} />
+        </section>
+      ))
+    }
+  </div>
+</Base>
+
+<style>
+  .page {
+    padding-top: clamp(2.5rem, 6vw, 4.5rem);
+  }
+
+  section {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: 0.75rem 4rem;
+    margin-top: 2.25rem;
+    padding-top: 2.25rem;
+    border-top: 1px solid var(--line);
+  }
+
+  h1 + section {
+    margin-top: 3rem;
+  }
+
+  h2 {
+    font-size: 1.375rem;
+    line-height: 1.25;
+  }
+
+  @media (max-width: 48rem) {
+    section {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

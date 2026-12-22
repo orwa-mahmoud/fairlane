@@ -1,0 +1,534 @@
+---
+import { Code } from "astro:components";
+import { getCollection } from "astro:content";
+
+import Trace from "../components/Trace.astro";
+import Base from "../layouts/Base.astro";
+import { measured } from "../lib/measurements";
+import { HOME } from "../lib/pages";
+import { repositoryText } from "../lib/repository";
+import { software } from "../lib/schema";
+import { REPOSITORY } from "../site.mjs";
+
+const databases = (await getCollection("databases")).sort((a, b) => a.data.order - b.data.order);
+const COLUMNS = ["sqlite", "postgresql", "mysql", "sql-server"];
+const starts = measured("Start of a job submitted in the worker's process");
+const startOn = (id: string) => starts[COLUMNS.indexOf(id)]?.split(" / ")[0];
+
+/** What goes wrong with background jobs, and the page that deals with it. */
+const PROBLEMS = [
+  ["A job ran, but the order was rolled back", "Write the job in the same transaction as the order.", "/features/transactional-enqueue/"],
+  ["One customer blocks everyone else", "Tenants take turns, however long one backlog is.", "/features/tenant-fairness/"],
+  ["The email went out twice", "Mark a step that must not be repeated blindly.", "/features/uncertain-jobs/"],
+  ["The server restarted and the jobs are gone", "Jobs are rows in your database, so a restart loses none.", "/guides/fastapi-background-jobs/"],
+  ["A worker died in the middle of a job", "Another worker takes the job over.", "/features/crash-recovery/"],
+  ["A heavy report freezes the application", "Run it in a child process with a budget.", "/guides/cpu-bound-jobs/"],
+  ["The cron job ran on every server", "Each run is created once for all workers.", "/guides/cron-once-across-servers/"],
+  ["The worker is killed for using too much memory", "Say what a job needs, and it waits for room.", "/features/resource-budgets/"],
+  ["Jobs are stuck and nobody knows why", "One command names the reason.", "/features/explain/"],
+] as const;
+
+const REASONS = [
+  ["delayed", "It is not due yet"],
+  ["ordering", "An earlier job with its key comes first"],
+  ["busy", "Every slot it may use is taken"],
+  ["tenant_limit", "Its tenant runs as many as it may"],
+  ["unschedulable", "It needs more than any worker has"],
+  ["no_worker", "No worker is running"],
+] as const;
+
+const INSTALL = "pip install fairlane";
+const TRANSACTION = `async with connection.transaction():
+    await connection.execute("INSERT INTO orders ...")
+    await client.enqueue(
+        confirm_order,
+        Order(number=7),
+        tenant="acme",
+        connection=connection,
+    )`;
+const STEP = `await context.step(
+    "send",
+    lambda: mail.send(message),
+    repeatable=False,
+)`;
+const RESOLVE = `$ fairlane show JOB_ID --tenant acme
+state       uncertain
+error       Outcome unknown during step 'send'. ConnectionResetError
+
+$ fairlane resolve JOB_ID continue --tenant acme \\
+    --generation 1 --actor orla
+Job JOB_ID is waiting.`;
+const EXPLAIN = `$ fairlane explain JOB_ID --tenant acme
+state    waiting
+reason   no_worker
+summary  No worker is running.`;
+
+/** The program of the quickstart, from the README. */
+const program = /```python\n([\s\S]*?)```/.exec(await repositoryText("README.md"))?.[1];
+if (!program) throw new Error("README.md has no Python program.");
+---
+
+<Base page={HOME} schema={software()}>
+  <section class="hero">
+    <div class="wrap">
+      <div class="pitch">
+        <h1>Background jobs where one customer can’t block the rest</h1>
+        <p class="lead">
+          Fairlane is a job queue for Python and asyncio. Customers take turns, urgent work keeps room of its own, and a
+          heavy job starts only when its CPU and memory are free. It runs on PostgreSQL, MySQL, SQL Server or SQLite,
+          without a broker.
+        </p>
+        <div class="start">
+          <a class="button" href="/docs/quickstart/" data-event="quickstart">Get started</a>
+          <a class="button plain" href={REPOSITORY} data-event="github">View on GitHub</a>
+        </div>
+        <Code code={INSTALL} lang="sh" theme="css-variables" />
+      </div>
+      <Trace />
+    </div>
+  </section>
+
+  <section class="wrap databases" aria-label="Supported databases">
+    {
+      databases.map(({ id, data }) => (
+        <a href={`/databases/${id}/`}>
+          <strong>{data.label}</strong>
+          <code>pip install "{data.install}"</code>
+          <span>A job starts after {startOn(id)}&nbsp;ms*</span>
+        </a>
+      ))
+    }
+    <p>
+      * Median in the worker's own process, measured on an Apple M1 Max. SQL Server ran under processor emulation.
+      <a href="/docs/performance/">See all measurements</a>
+    </p>
+  </section>
+
+  <section class="wrap">
+    <header>
+      <h2>What goes wrong with background jobs, and what to do</h2>
+      <p class="lead">Each of these has a page with the cause, the code and what to watch for.</p>
+    </header>
+    <ul class="problems">
+      {
+        PROBLEMS.map(([problem, answer, page]) => (
+          <li>
+            <a href={page}>
+              <h3>{problem}</h3>
+              <p>{answer}</p>
+            </a>
+          </li>
+        ))
+      }
+    </ul>
+    <p class="more"><a href="/features/">See all features</a> <a href="/guides/">Browse the guides</a></p>
+  </section>
+
+  <section class="band">
+    <div class="wrap pair">
+      <div>
+        <h2>The order and its job, or neither</h2>
+        <p>
+          Pass your open connection. Fairlane writes the job through it and leaves the commit to you, so there is never a
+          job for an order that does not exist, or an order that nobody confirms.
+        </p>
+        <table class="outcome">
+          <thead>
+            <tr><th scope="col">Your transaction</th><th scope="col">Order</th><th scope="col">Job</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Commits</th><td>stored</td><td>starts at once on PostgreSQL</td></tr>
+            <tr><th scope="row">Rolls back</th><td>gone</td><td>gone</td></tr>
+          </tbody>
+        </table>
+        <p><a href="/features/transactional-enqueue/">Enqueue a job in a transaction</a></p>
+      </div>
+      <Code code={TRANSACTION} lang="python" theme="css-variables" />
+    </div>
+  </section>
+
+  <section class="wrap pair turned">
+    <div>
+      <h2>When nobody can know whether it happened, it says so</h2>
+      <p>
+        The worker sent an email, and the connection broke before the answer came. A queue that retries might send it
+        twice. Fairlane marks the job <em>uncertain</em> and leaves it alone until a person has checked.
+      </p>
+      <p>The history keeps what was decided, when and by whom.</p>
+      <p><a href="/features/uncertain-jobs/">How uncertain jobs work</a></p>
+    </div>
+    <div class="stack">
+      <Code code={STEP} lang="python" theme="css-variables" />
+      <Code code={RESOLVE} lang="console" theme="css-variables" />
+    </div>
+  </section>
+
+  <section class="wrap pair">
+    <div>
+      <h2>Ask a waiting job what it is waiting for</h2>
+      <p>One command names the reason. Most of them need nothing from you, and the others have one next step.</p>
+      <p><a href="/features/explain/">Find out why a job is not running</a></p>
+    </div>
+    <div class="stack">
+      <Code code={EXPLAIN} lang="console" theme="css-variables" />
+      <dl class="reasons">
+        {
+          REASONS.map(([reason, meaning]) => (
+            <div>
+              <dt><code>{reason}</code></dt>
+              <dd>{meaning}</dd>
+            </div>
+          ))
+        }
+      </dl>
+    </div>
+  </section>
+
+  <section class="band">
+    <div class="wrap pair program">
+      <div class="steps">
+        <h2>Running in three steps</h2>
+        <ol>
+          <li>
+            <h3>Install it and name your database</h3>
+            <Code
+              code={`${INSTALL}\nexport FAIRLANE_DATABASE_URL=sqlite:///jobs.sqlite3`}
+              lang="sh"
+              theme="css-variables"
+            />
+          </li>
+          <li>
+            <h3>Save the program as app.py and submit the job</h3>
+            <Code code="python app.py" lang="sh" theme="css-variables" />
+          </li>
+          <li>
+            <h3>Start a worker</h3>
+            <Code code="fairlane worker app:jobs" lang="sh" theme="css-variables" />
+          </li>
+        </ol>
+        <p><a href="/docs/quickstart/">Read the whole quickstart</a></p>
+      </div>
+      <Code code={program.trimEnd()} lang="python" theme="css-variables" />
+    </div>
+  </section>
+
+  <section class="wrap pair">
+    <div>
+      <h2>What it does not do for you</h2>
+      <p>Better to know before you build on it.</p>
+    </div>
+    <ul class="limits">
+      <li>A handler can run more than once. Fairlane cannot undo what it did in another system.</li>
+      <li>CPU and memory amounts are used for planning. Your container has to enforce them.</li>
+      <li>Every start and end of a job is stored durably, so your database limits the throughput.</li>
+      <li>Tenants separate data by name. Code that reaches the database can reach all of them.</li>
+    </ul>
+  </section>
+</Base>
+
+<style>
+  .hero {
+    padding-block: clamp(2.5rem, 5vw, 4.5rem) clamp(3rem, 6vw, 5rem);
+    background: linear-gradient(var(--surface), var(--page));
+  }
+
+  .hero .wrap {
+    display: grid;
+    grid-template-columns: minmax(0, 11fr) minmax(0, 14fr);
+    gap: 3rem 4rem;
+    align-items: center;
+  }
+
+  .hero .lead {
+    margin-top: 1.4rem;
+  }
+
+  .start {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 2rem;
+  }
+
+  .pitch :global(.copyable) {
+    max-width: 21rem;
+    margin-top: 1rem;
+  }
+
+  .pitch :global(pre) {
+    padding: 0.7rem 1rem;
+    border-color: var(--line);
+    background: var(--raised) !important;
+    color: var(--ink);
+    --astro-code-foreground: var(--ink);
+    --astro-code-token-function: var(--ink);
+    --astro-code-token-string: var(--ink);
+  }
+
+  .pitch :global(.copy) {
+    display: block;
+    top: 50%;
+    right: 0.45rem;
+    border-color: var(--line);
+    background: var(--surface);
+    color: var(--quiet);
+    translate: 0 -50%;
+  }
+
+  section.wrap,
+  .band {
+    margin-top: clamp(4rem, 8vw, 6.5rem);
+  }
+
+  .band {
+    padding-block: clamp(3.5rem, 7vw, 5.5rem);
+    border-block: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  header h2 {
+    max-width: 32ch;
+  }
+
+  header .lead {
+    margin-top: 1rem;
+  }
+
+  .databases.wrap {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    margin-top: 0;
+    border-block: 1px solid var(--line);
+  }
+
+  .databases > a {
+    display: grid;
+    gap: 0.45rem;
+    padding: 1.4rem 1.25rem 1.5rem;
+    color: var(--quiet);
+    font-size: 0.875rem;
+    text-decoration: none;
+  }
+
+  .databases > a:first-child {
+    padding-left: 0;
+  }
+
+  .databases > a:not(:first-child) {
+    border-left: 1px solid var(--line);
+  }
+
+  .databases strong {
+    color: var(--ink);
+    font-size: 1.25rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+
+  .databases > a:hover strong {
+    color: var(--link);
+  }
+
+  .databases code {
+    padding: 0;
+    background: none;
+    box-shadow: none;
+    font-size: 0.8125rem;
+  }
+
+  .databases p {
+    grid-column: 1 / -1;
+    padding-block: 0.8rem;
+    border-top: 1px solid var(--line);
+    color: var(--quiet);
+    font-size: 0.875rem;
+  }
+
+  .problems {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    margin-top: 2.75rem;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--line);
+    gap: 1px;
+    list-style: none;
+  }
+
+  .problems a {
+    display: block;
+    height: 100%;
+    padding: 1.5rem 1.5rem 1.7rem;
+    background: var(--raised);
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .problems a:hover {
+    background: var(--surface);
+  }
+
+  .problems a:hover h3 {
+    color: var(--link);
+  }
+
+  .problems a:focus-visible {
+    outline-offset: -3px;
+  }
+
+  .problems p {
+    margin-top: 0.4rem;
+    color: var(--quiet);
+    font-size: 1rem;
+  }
+
+  .more {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 2rem;
+    margin-top: 1.5rem;
+  }
+
+  .pair {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    gap: 2.5rem 5rem;
+    align-items: center;
+  }
+
+  .program {
+    grid-template-columns: minmax(0, 13fr) minmax(0, 18fr);
+    gap: 2.5rem;
+  }
+
+  .program :global(pre) {
+    font-size: 0.8125rem;
+  }
+
+  .turned > :first-child {
+    order: 2;
+  }
+
+  .pair > div > p {
+    margin-top: 1.1rem;
+    color: var(--quiet);
+  }
+
+  .stack {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.9rem;
+  }
+
+  .outcome {
+    margin-top: 1.6rem;
+    font-size: 0.9375rem;
+  }
+
+  .outcome thead th {
+    color: var(--quiet);
+    font-weight: 450;
+  }
+
+  .reasons {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0 2rem;
+  }
+
+  .reasons div {
+    padding-block: 0.7rem;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .reasons code {
+    padding: 0;
+    background: none;
+    box-shadow: none;
+    color: var(--ink);
+  }
+
+  .reasons dd {
+    margin: 0;
+    color: var(--quiet);
+    font-size: 0.9375rem;
+  }
+
+  .steps ol {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.5rem;
+    margin-top: 2rem;
+    padding: 0;
+    list-style: none;
+  }
+
+  .steps h3 {
+    margin-bottom: 0.6rem;
+    font-size: 1rem;
+  }
+
+  .limits {
+    display: grid;
+    padding: 0;
+    list-style: none;
+  }
+
+  .limits li {
+    padding-block: 1rem;
+    border-top: 1px solid var(--line);
+  }
+
+  .limits li:last-child {
+    border-bottom: 1px solid var(--line);
+  }
+
+  @media (max-width: 68rem) {
+    .hero .wrap,
+    .pair,
+    .program {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .turned > :first-child {
+      order: 0;
+    }
+
+    .problems {
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+
+  @media (max-width: 48rem) {
+    .problems {
+      grid-template-columns: 1fr;
+    }
+
+    .databases.wrap {
+      grid-template-columns: 1fr 1fr;
+    }
+
+    .databases > a {
+      padding-inline: 1rem;
+    }
+
+    .databases > a:nth-child(odd) {
+      padding-left: 0;
+      border-left: 0;
+    }
+
+    .databases > a:nth-child(n + 3) {
+      border-top: 1px solid var(--line);
+    }
+
+    .databases code {
+      display: none;
+    }
+
+    .reasons {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

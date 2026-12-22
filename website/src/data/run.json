@@ -1,0 +1,590 @@
+{
+ "version": "0.1.0",
+ "database": "SQLite",
+ "seconds": 8.0,
+ "slots": 12,
+ "backlog": 1500,
+ "runs": [
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 0.005,
+   "ended": 0.505
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 0.006,
+   "ended": 0.857
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 0.007,
+   "ended": 0.658
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 0.008,
+   "ended": 0.809
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 0.008,
+   "ended": 1.008
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 0.009,
+   "ended": 0.61
+  },
+  {
+   "tenant": "globex",
+   "lane": "interactive",
+   "submitted": 0.301,
+   "started": 0.306,
+   "ended": 0.557
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 0.509,
+   "ended": 1.46
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 0.615,
+   "ended": 1.366
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 0.662,
+   "ended": 1.213
+  },
+  {
+   "tenant": "initech",
+   "lane": "interactive",
+   "submitted": 0.761,
+   "started": 0.77,
+   "ended": 1.27
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 0.814,
+   "ended": 1.715
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 0.861,
+   "ended": 1.561
+  },
+  {
+   "tenant": "initech",
+   "lane": "heavy",
+   "submitted": 1.001,
+   "started": 1.006,
+   "ended": 5.206
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 1.011,
+   "ended": 1.512
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 1.216,
+   "ended": 2.067
+  },
+  {
+   "tenant": "acme",
+   "lane": "interactive",
+   "submitted": 1.22,
+   "started": 1.224,
+   "ended": 1.575
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 1.37,
+   "ended": 2.021
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 1.464,
+   "ended": 2.465
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 1.515,
+   "ended": 2.316
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 1.565,
+   "ended": 2.166
+  },
+  {
+   "tenant": "globex",
+   "lane": "interactive",
+   "submitted": 1.681,
+   "started": 1.686,
+   "ended": 2.286
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 1.718,
+   "ended": 2.669
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 2.025,
+   "ended": 2.776
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 2.071,
+   "ended": 2.622
+  },
+  {
+   "tenant": "initech",
+   "lane": "interactive",
+   "submitted": 2.141,
+   "started": 2.158,
+   "ended": 2.608
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 2.17,
+   "ended": 3.07
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 2.319,
+   "ended": 3.019
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 2.468,
+   "ended": 2.969
+  },
+  {
+   "tenant": "acme",
+   "lane": "interactive",
+   "submitted": 2.601,
+   "started": 2.606,
+   "ended": 2.907
+  },
+  {
+   "tenant": "globex",
+   "lane": "standard",
+   "submitted": 2.501,
+   "started": 2.626,
+   "ended": 3.127
+  },
+  {
+   "tenant": "globex",
+   "lane": "standard",
+   "submitted": 2.501,
+   "started": 2.672,
+   "ended": 3.522
+  },
+  {
+   "tenant": "globex",
+   "lane": "standard",
+   "submitted": 2.501,
+   "started": 2.78,
+   "ended": 3.431
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 2.973,
+   "ended": 3.824
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 3.023,
+   "ended": 3.673
+  },
+  {
+   "tenant": "globex",
+   "lane": "interactive",
+   "submitted": 3.061,
+   "started": 3.065,
+   "ended": 3.616
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 3.073,
+   "ended": 4.073
+  },
+  {
+   "tenant": "globex",
+   "lane": "standard",
+   "submitted": 2.501,
+   "started": 3.131,
+   "ended": 4.131
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 3.435,
+   "ended": 4.235
+  },
+  {
+   "tenant": "initech",
+   "lane": "interactive",
+   "submitted": 3.521,
+   "started": 3.525,
+   "ended": 3.927
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 3.526,
+   "ended": 4.127
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 3.677,
+   "ended": 4.627
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 3.828,
+   "ended": 4.579
+  },
+  {
+   "tenant": "acme",
+   "lane": "interactive",
+   "submitted": 3.981,
+   "started": 3.984,
+   "ended": 4.235
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 4.078,
+   "ended": 4.628
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 4.132,
+   "ended": 5.033
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 4.136,
+   "ended": 4.836
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 4.24,
+   "ended": 4.741
+  },
+  {
+   "tenant": "globex",
+   "lane": "interactive",
+   "submitted": 4.442,
+   "started": 4.451,
+   "ended": 4.951
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 4.586,
+   "ended": 5.437
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 4.634,
+   "ended": 5.285
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 4.635,
+   "ended": 5.636
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 4.744,
+   "ended": 5.545
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 4.84,
+   "ended": 5.44
+  },
+  {
+   "tenant": "initech",
+   "lane": "interactive",
+   "submitted": 4.901,
+   "started": 4.906,
+   "ended": 5.257
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 5.037,
+   "ended": 5.988
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 5.289,
+   "ended": 6.039
+  },
+  {
+   "tenant": "acme",
+   "lane": "interactive",
+   "submitted": 5.361,
+   "started": 5.366,
+   "ended": 5.967
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 5.441,
+   "ended": 5.991
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 5.444,
+   "ended": 6.345
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 5.549,
+   "ended": 6.25
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 5.643,
+   "ended": 6.145
+  },
+  {
+   "tenant": "globex",
+   "lane": "interactive",
+   "submitted": 5.821,
+   "started": 5.829,
+   "ended": 6.279
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 5.996,
+   "ended": 6.847
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 5.997,
+   "ended": 6.648
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 6.045,
+   "ended": 7.046
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 6.149,
+   "ended": 6.95
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 6.253,
+   "ended": 6.854
+  },
+  {
+   "tenant": "initech",
+   "lane": "interactive",
+   "submitted": 6.28,
+   "started": 6.286,
+   "ended": 6.587
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 6.349,
+   "ended": 7.299
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 6.652,
+   "ended": 7.402
+  },
+  {
+   "tenant": "acme",
+   "lane": "interactive",
+   "submitted": 6.741,
+   "started": 6.748,
+   "ended": 7.299
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 6.851,
+   "ended": 7.402
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 6.857,
+   "ended": 7.758
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 6.954,
+   "ended": 7.655
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 7.054,
+   "ended": 7.555
+  },
+  {
+   "tenant": "globex",
+   "lane": "interactive",
+   "submitted": 7.201,
+   "started": 7.206,
+   "ended": 7.606
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 7.303,
+   "ended": 8.154
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 7.406,
+   "ended": 8.058
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 7.408,
+   "ended": 8.408
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 7.562,
+   "ended": 8.363
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 7.661,
+   "ended": 8.262
+  },
+  {
+   "tenant": "acme",
+   "lane": "standard",
+   "submitted": 0.0,
+   "started": 7.763,
+   "ended": 8.713
+  }
+ ]
+}

@@ -1,0 +1,65 @@
+---
+order: 3
+topic: operation
+label: Metrics
+title: "Monitor Python background jobs with Prometheus"
+description: "The metrics a Fairlane worker offers, how to serve them, and four alerts that tell you about a stuck queue before your customers do."
+answer: "Give the worker a Metrics observer and serve metrics.prometheus() from an endpoint of your own. Alert on the oldest wait and on failures and not on the length of the queue."
+---
+
+## Collect and serve
+
+```python
+from fairlane import Metrics, Worker
+
+metrics = Metrics()
+worker = Worker(client, jobs, observers=[metrics])
+```
+
+`metrics.prometheus()` returns the text that Prometheus reads. Serve it from the process that runs the worker, for example with a small route in the same event
+loop:
+
+```python
+import asyncio
+
+
+async def serve(reader, writer):
+    await reader.readuntil(b"\r\n\r\n")
+    body = metrics.prometheus().encode()
+    writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n")
+    writer.write(b"Connection: close\r\n\r\n" + body)
+    await writer.drain()
+    writer.close()
+
+
+server = await asyncio.start_server(serve, "127.0.0.1", 9100)
+```
+
+## What to watch
+
+| Metric | What it tells you |
+| --- | --- |
+| `fairlane_oldest_wait_seconds` | How long the oldest waiting job has waited |
+| `fairlane_waiting_jobs` | How many wait |
+| `fairlane_start_delay_seconds` | How long jobs waited before they started |
+| `fairlane_attempts_total` | Attempts by kind, lane and outcome |
+| `fairlane_attempt_duration_seconds` | How long attempts take |
+| `fairlane_reserved`, `fairlane_capacity` | How full each worker is |
+| `fairlane_pool_waiting` | Requests that wait for a database connection |
+| `fairlane_wakeups_degraded` | 1 while Redis is unreachable |
+
+Labels are kinds, lanes, outcomes and workers. Tenants and ids are never labels, because each would add a new series.
+
+## Four useful alerts
+
+1. The oldest interactive job has waited longer than your customers should.
+2. The share of failed attempts of a kind is much higher than usual.
+3. No attempt has ended for some minutes although jobs are waiting.
+4. Any job is `uncertain`. Ask `fairlane list --state uncertain --all-tenants` on a schedule, since somebody has to decide.
+
+A long queue alone is no alarm. Fifty thousand waiting exports are fine as long as replies start at once.
+
+## Your own events
+
+An observer can be any function that receives typed events. Use it for traces, with the `correlation_id` you gave when you submitted. Observers run in the background, so
+a slow one loses events and never delays a job.

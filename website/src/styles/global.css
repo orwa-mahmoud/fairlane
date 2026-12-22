@@ -1,0 +1,382 @@
+@import "@fontsource-variable/mona-sans/wght.css";
+@import "@fontsource/commit-mono/400.css";
+
+/* A quiet page around one instrument. Green means that work gets through, gold that someone waits. */
+:root {
+  color-scheme: light;
+  --page: #fbfcfa;
+  --surface: #f1f5f1;
+  --raised: #ffffff;
+  --ink: #0f1f18;
+  --quiet: #4c5f55;
+  --line: #dde5df;
+  --link: #0a6848;
+  --action: #10291f;
+  --on-action: #ffffff;
+  --action-hover: #0a6848;
+
+  /* The instrument and the code are dark in both themes. */
+  --panel: #0d1c16;
+  --panel-raised: #14281f;
+  --panel-line: #21392e;
+  --panel-ink: #e6f0ea;
+  --panel-quiet: #93aca0;
+  --go: #62d8a7;
+  --wait: #e6c274;
+  --backlog: #3a5c4e;
+  --shadow: 0 1px 2px rgb(13 28 22 / 12%), 0 24px 60px -20px rgb(13 28 22 / 45%);
+
+  --body: "Mona Sans Variable", system-ui, sans-serif;
+  --mono: "Commit Mono", ui-monospace, monospace;
+  --edge: clamp(1.25rem, 4vw, 3rem);
+  --wide: 80rem;
+
+  --astro-code-foreground: var(--panel-ink);
+  --astro-code-background: var(--panel);
+  --astro-code-token-comment: #7f988c;
+  --astro-code-token-keyword: #8fd0ff;
+  --astro-code-token-string: #e6c274;
+  --astro-code-token-string-expression: #e6c274;
+  --astro-code-token-constant: #e6c274;
+  --astro-code-token-function: #7fe0b6;
+  --astro-code-token-parameter: var(--panel-ink);
+  --astro-code-token-punctuation: #a9beb4;
+  --astro-code-token-link: #8fd0ff;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0a1410;
+  --surface: #0f1d17;
+  --raised: #12231b;
+  --ink: #e8f0eb;
+  --quiet: #9fb5aa;
+  --line: #1f342a;
+  --link: #74dbb0;
+  --action: #74dbb0;
+  --on-action: #08130e;
+  --action-hover: #93e7c4;
+  --panel: #0e1d17;
+  --shadow: 0 0 0 1px #1f342a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0a1410;
+    --surface: #0f1d17;
+    --raised: #12231b;
+    --ink: #e8f0eb;
+    --quiet: #9fb5aa;
+    --line: #1f342a;
+    --link: #74dbb0;
+    --action: #74dbb0;
+    --on-action: #08130e;
+    --action-hover: #93e7c4;
+    --panel: #0e1d17;
+    --shadow: 0 0 0 1px #1f342a;
+  }
+}
+
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-padding-top: 5rem;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 400 1.0625rem/1.6 var(--body);
+  overflow-wrap: break-word;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: -0.024em;
+  text-wrap: balance;
+}
+
+h1 {
+  font-size: clamp(2.125rem, 1.5rem + 2.4vw, 3.25rem);
+}
+
+h2 {
+  font-size: clamp(1.625rem, 1.25rem + 1.5vw, 2.375rem);
+}
+
+h3 {
+  font-size: 1.125rem;
+  line-height: 1.35;
+  letter-spacing: -0.012em;
+}
+
+p,
+ul,
+ol,
+dl,
+table,
+pre,
+figure {
+  margin: 0;
+}
+
+a {
+  color: var(--link);
+  text-underline-offset: 0.18em;
+  text-decoration-thickness: 1px;
+}
+
+a:hover {
+  text-decoration-thickness: 2px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+:where(a):focus-visible {
+  border-radius: 4px;
+}
+
+/* What has a border of its own gets the ring on that border and not a second frame around it. */
+:is(button, .button.plain, pre):focus-visible {
+  outline-offset: -1px;
+}
+
+/* The link colour is too dark on a dark panel. */
+:is(.copy, [data-replay], pre):focus-visible {
+  outline-color: var(--go);
+}
+
+code,
+pre,
+kbd {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  font-feature-settings: normal;
+}
+
+:not(pre) > code {
+  padding: 0.1em 0.32em;
+  border-radius: 4px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+pre {
+  overflow-x: auto;
+  padding: 1.1rem 1.25rem;
+  border: 1px solid var(--panel-line);
+  border-radius: 10px;
+  background: var(--panel) !important;
+  color: var(--panel-ink);
+  font-size: 0.875rem;
+  line-height: 1.6;
+  tab-size: 4;
+}
+
+pre code {
+  font-size: inherit;
+}
+
+/* Room to scroll the end of a line out from under the button. */
+.copyable pre code {
+  display: inline-block;
+  padding-right: 4.5rem;
+}
+
+table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+th,
+td {
+  padding: 0.6rem 1.25rem 0.6rem 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+th {
+  font-weight: 600;
+}
+
+:is(th, td) code {
+  white-space: nowrap;
+}
+
+.wrap {
+  width: min(100% - 2 * var(--edge), var(--wide));
+  margin-inline: auto;
+}
+
+.lead {
+  max-width: 38rem;
+  color: var(--quiet);
+  font-size: 1.1875rem;
+  line-height: 1.55;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.875rem;
+  padding: 0 1.15rem;
+  border: 1px solid var(--action);
+  border-radius: 9px;
+  background: var(--action);
+  color: var(--on-action);
+  font: 550 1rem/1 var(--body);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.button:hover {
+  border-color: var(--action-hover);
+  background: var(--action-hover);
+}
+
+.button.plain {
+  border-color: var(--line);
+  background: var(--raised);
+  color: var(--ink);
+}
+
+.button.plain:hover {
+  border-color: var(--quiet);
+}
+
+/* Output has no line breaks worth keeping apart, so it never needs scrolling. */
+pre[data-language="console"] {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.copyable {
+  position: relative;
+}
+
+.copy {
+  position: absolute;
+  top: 0.6rem;
+  right: 0.6rem;
+  min-height: 1.875rem;
+  padding: 0 0.65rem;
+  border: 1px solid var(--panel-line);
+  border-radius: 7px;
+  background: var(--panel-raised);
+  color: var(--panel-quiet);
+  font: 500 0.8125rem/1 var(--body);
+  cursor: pointer;
+}
+
+.copy:hover {
+  color: var(--panel-ink);
+}
+
+@media (max-width: 48rem) {
+  th,
+  td {
+    min-width: 7rem;
+  }
+
+  /* The button would cover the code on a narrow screen. */
+  .copy {
+    display: none;
+  }
+}
+
+.hidden-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.skip {
+  position: absolute;
+  left: var(--edge);
+  top: -4rem;
+  z-index: 20;
+  padding: 0.7rem 1rem;
+  background: var(--action);
+  color: var(--on-action);
+}
+
+.skip:focus {
+  top: 0.5rem;
+}
+
+/* Text that was written in Markdown. */
+.prose {
+  max-width: 44rem;
+}
+
+.prose > * + * {
+  margin-top: 1.1rem;
+}
+
+.prose > h2 {
+  margin-top: 3rem;
+  font-size: 1.625rem;
+}
+
+.prose > h3 {
+  margin-top: 2rem;
+}
+
+.prose > h2:first-child {
+  margin-top: 0;
+}
+
+.prose :is(ul, ol) {
+  padding-left: 1.25rem;
+}
+
+.prose li + li {
+  margin-top: 0.45rem;
+}
+
+.prose table {
+  font-size: 0.9375rem;
+}
+
+.prose blockquote {
+  margin-inline: 0;
+  padding: 0.9rem 1.2rem;
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+@media print {
+  header,
+  footer,
+  aside,
+  .copy {
+    display: none !important;
+  }
+}

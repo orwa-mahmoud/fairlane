@@ -168,11 +168,11 @@ def affected(paths: Sequence[str]) -> list[str]:
     """Choose the groups that a set of changed files calls for.
 
     Workflows call for none: the host of the repository checks their syntax when they run, and the
-    ``workflows`` group does so before that.
+    ``workflows`` group does so before that. The website has checks of its own.
     """
-    documents = [path for path in paths if _is_document(path)]
-    workflows = [path for path in paths if path.startswith(".github/")]
-    code = set(paths) - set(documents) - set(workflows)
+    documents = [path for path in paths if _is_document(path) and not path.startswith("website/")]
+    elsewhere = [path for path in paths if path.startswith((".github/", "website/"))]
+    code = set(paths) - set(documents) - set(elsewhere)
     return [
         name
         for name, wanted in (

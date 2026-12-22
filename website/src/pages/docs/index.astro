@@ -1,0 +1,8 @@
+---
+import Hub from "../../layouts/Hub.astro";
+import { allPages, DOCS_HUB } from "../../lib/pages";
+
+const parts = (await allPages()).filter(({ group, route }) => group === "Documentation" && route !== DOCS_HUB.route);
+---
+
+<Hub page={DOCS_HUB} parts={parts} lead="New to Fairlane? Start with the quickstart. It runs a job in a few minutes and needs no server." />

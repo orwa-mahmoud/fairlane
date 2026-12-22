@@ -1,0 +1,39 @@
+---
+import { getCollection } from "astro:content";
+
+import Hub from "../../layouts/Hub.astro";
+import { allPages, DATABASES_HUB } from "../../lib/pages";
+
+const parts = (await allPages()).filter(({ group, route }) => group === "Databases" && route !== DATABASES_HUB.route);
+const databases = (await getCollection("databases")).sort((a, b) => a.data.order - b.data.order);
+---
+
+<Hub
+  page={DATABASES_HUB}
+  parts={parts}
+  lead="Use the database your application already has. Job code is the same on all four, and Redis is optional on each."
+>
+  <table>
+    <thead>
+      <tr><th scope="col">Database</th><th scope="col">Install</th><th scope="col">Address</th><th scope="col">Idle workers wake by</th></tr>
+    </thead>
+    <tbody>
+      {
+        databases.map(({ data }) => (
+          <tr>
+            <th scope="row">{data.label}</th>
+            <td><code>{data.install}</code></td>
+            <td><code>{data.url}</code></td>
+            <td>{data.wake}</td>
+          </tr>
+        ))
+      }
+    </tbody>
+  </table>
+</Hub>
+
+<style>
+  table {
+    margin-top: 2.5rem;
+  }
+</style>

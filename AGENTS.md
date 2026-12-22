@@ -55,6 +55,12 @@ src/fairlane/
 - **Infrastructure** owns SQL, migrations, transaction mechanics, driver error translation, execution and wake-ups. Prefer one cohesive adapter per database. A new backend implements the same contracts without adding driver branches to the picker or use cases.
 - **Configuration** defines typed settings, units, validation and defaults. **Bootstrap** selects adapters and the scheduler, wires dependencies and manages resource ownership. **SDK** exposes typed public operations. Keep CLI parsing and presentation at the boundary. Importing the package must work without unused drivers or network access.
 
+## Website
+
+- `website/` is a static Astro site. Its documentation, changelog and examples pages are built from `README.md`, `docs/`, `CHANGELOG.md` and `examples/`, so change the text there. Pages of their own live in `website/src/`, and addresses and identifiers in `website/src/site.mjs`.
+- Run `npm ci`, `npm run check` and `npm run build` in `website/`. The build checks titles, links, anchors, structured data and the sharing cards. After a change to a page title run `npm run cards`.
+- The home page plays back a recorded run. Record it again with `uv run --locked python -m tools.site_run website/src/data/run.json` when scheduling changes.
+
 ## Reliability and isolation
 
 - Commit durable intent before acknowledging work. Preserve caller-owned transaction boundaries. Treat notifications as hints. A dropped or repeated wake-up must leave the database authoritative.

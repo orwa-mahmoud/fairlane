@@ -1,0 +1,62 @@
+---
+import "../styles/global.css";
+
+import font from "@fontsource-variable/mona-sans/files/mona-sans-latin-wght-normal.woff2?url";
+
+import Footer from "../components/Footer.astro";
+import Header from "../components/Header.astro";
+import Search from "../components/Search.astro";
+import type { Page } from "../lib/pages";
+import { cardOf } from "../lib/schema";
+import { ORIGIN } from "../site.mjs";
+
+interface Props {
+  page: Pick<Page, "title" | "description" | "route">;
+  schema?: object | object[];
+  listed?: boolean;
+}
+
+const { page, schema, listed = true } = Astro.props;
+const canonical = new URL(page.route, ORIGIN).href;
+const card = new URL(cardOf(page.route), ORIGIN).href;
+const title = page.title.includes("Fairlane") ? page.title : `${page.title} | Fairlane`;
+const data = JSON.stringify(schema ?? []).replaceAll("<", "\\u003c");
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={page.description} />
+    <meta name="robots" content={listed ? "index, follow, max-image-preview:large, max-snippet:-1" : "noindex"} />
+    {listed && <link rel="canonical" href={canonical} />}
+    <link rel="preload" href={font} as="font" type="font/woff2" crossorigin />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta name="theme-color" content="#fbfcfa" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0a1410" media="(prefers-color-scheme: dark)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Fairlane" />
+    <meta property="og:title" content={page.title} />
+    <meta property="og:description" content={page.description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={card} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={page.title} />
+    <meta name="twitter:card" content="summary_large_image" />
+    {schema && <script is:inline type="application/ld+json" set:html={data} />}
+    <script is:inline src="/theme.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#content">Skip to the content</a>
+    <Header />
+    <main id="content"><slot /></main>
+    <Footer />
+    <Search />
+    <script>
+      import "../scripts/site";
+    </script>
+  </body>
+</html>

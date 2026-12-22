@@ -1,0 +1,13 @@
+// The published site: static files served by a Cloudflare Worker at the address in src/site.mjs.
+{
+  "name": "fairlane-site",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "fairlane.orwamahmoud.com", "custom_domain": true }],
+  "assets": {
+    "directory": "./dist",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page",
+  },
+}

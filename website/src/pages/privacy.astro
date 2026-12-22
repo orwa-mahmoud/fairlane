@@ -1,0 +1,42 @@
+---
+import Article from "../layouts/Article.astro";
+import { PRIVACY_PAGE } from "../lib/pages";
+import { AUTHOR, REPOSITORY } from "../site.mjs";
+---
+
+<Article page={PRIVACY_PAGE}>
+  <h2 id="library">The library</h2>
+  <p>
+    Fairlane sends nothing to its author or to anyone else. It talks to the database you name, and to Redis if you
+    configure it.
+  </p>
+  <h2 id="website">This website</h2>
+  <p>
+    You can read every page without an account, and there is no form to fill in. The site counts visits to learn which
+    pages help. It uses these services:
+  </p>
+  <ul>
+    <li>
+      <strong>Cloudflare</strong> delivers the pages and measures visits and loading times without cookies.
+      <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's privacy policy</a>
+    </li>
+    <li>
+      <strong>Google Analytics</strong> records page views and actions, such as copying a command or searching the
+      documentation, including the words you search for. It sets cookies.
+      <a href="https://policies.google.com/privacy">Google's privacy policy</a>
+    </li>
+    <li>
+      <strong>Microsoft Clarity</strong> records how a page is used, such as clicks and scrolling, and sets cookies.
+      <a href="https://privacy.microsoft.com/privacystatement">Microsoft's privacy statement</a>
+    </li>
+  </ul>
+  <p>
+    You can block these services in your browser, and every page still works. Your choice between the light and the dark
+    theme is stored in your browser and is not sent anywhere.
+  </p>
+  <h2 id="questions">Questions</h2>
+  <p>
+    <a href={AUTHOR.url}>{AUTHOR.name}</a> runs this site. Ask in the <a href={`${REPOSITORY}/issues`}>project's issues</a>,
+    which are public.
+  </p>
+</Article>

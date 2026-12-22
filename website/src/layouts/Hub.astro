@@ -1,0 +1,80 @@
+---
+import type { Page } from "../lib/pages";
+import { collection, trail } from "../lib/schema";
+import Base from "./Base.astro";
+
+interface Props {
+  page: Page;
+  parts: Page[];
+  lead: string;
+}
+
+const { page, parts, lead } = Astro.props;
+---
+
+<Base page={page} schema={[collection(page, parts), trail(page)]}>
+  <div class="wrap" data-pagefind-body>
+    <h1 data-pagefind-meta="title">{page.title}</h1>
+    <p class="lead">{lead}</p>
+    <slot />
+    <ul>
+      {
+        parts.map(({ route, title, description }) => (
+          <li>
+            <h2><a href={route}>{title}</a></h2>
+            <p>{description}</p>
+          </li>
+        ))
+      }
+    </ul>
+  </div>
+</Base>
+
+<style>
+  .wrap {
+    padding-top: clamp(2.5rem, 6vw, 4.5rem);
+  }
+
+  .lead {
+    margin-top: 1.25rem;
+  }
+
+  ul {
+    margin-top: 3rem;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0.5rem 4rem;
+    padding-block: 1.6rem;
+    border-top: 1px solid var(--line);
+  }
+
+  h2 {
+    font-size: 1.3125rem;
+    line-height: 1.25;
+  }
+
+  h2 a {
+    color: var(--ink);
+    text-decoration: none;
+  }
+
+  h2 a:hover {
+    text-decoration: underline;
+    text-decoration-color: var(--link);
+  }
+
+  li p {
+    color: var(--quiet);
+  }
+
+  @media (max-width: 48rem) {
+    li {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

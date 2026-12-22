@@ -1,0 +1,9 @@
+---
+import TopicHub from "../../layouts/TopicHub.astro";
+import { GUIDES_HUB } from "../../lib/pages";
+---
+
+<TopicHub
+  page={{ ...GUIDES_HUB, group: "Guides" }}
+  lead="Each guide starts with the answer, then shows code you can run and what to watch for."
+/>

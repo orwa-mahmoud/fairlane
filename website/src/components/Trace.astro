@@ -1,0 +1,312 @@
+---
+import { backlog, database, facts, lanes, seconds, slots, version } from "../lib/run";
+
+const share = (value: number) => `${((Math.min(value, seconds) / seconds) * 100).toFixed(2)}%`;
+const number = new Intl.NumberFormat("en");
+const reserved = slots / 4;
+const summary =
+  `Timeline of ${seconds} seconds with all ${slots} slots of the worker. Exports of the tenant acme fill the ` +
+  `standard lane. Replies in the interactive lane and a long report in the heavy lane run beside them.`;
+---
+
+<figure>
+  <div class="bar">
+    <p>One worker, {slots} slots, {database}</p>
+    <button type="button" data-replay>Replay</button>
+  </div>
+
+  <div class="plot live" data-trace role="img" aria-label={summary}>
+    {
+      lanes.map((lane) => (
+        <div class="lane">
+          <p>{lane.label}</p>
+          <div class="slots">
+            {Array.from({ length: Math.max(lane.rows.length, reserved) }, (_, index) => (
+              <div class="slot">
+                <div class="jobs">
+                  {(lane.rows[index] ?? []).map((run) => (
+                    <i
+                      class={run.tenant}
+                      style={`left:${share(run.started)};width:calc(${share(run.ended)} - ${share(run.started)} - 2px)`}
+                    />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))
+    }
+    <div class="now"></div>
+  </div>
+  <div class="time" aria-hidden="true">
+    {Array.from({ length: seconds / 2 + 1 }, (_, index) => <span>{index * 2} s</span>)}
+  </div>
+
+  <ul class="legend" aria-label="Tenants">
+    <li><i class="acme"></i>acme, {number.format(backlog)} exports waiting</li>
+    <li><i class="globex"></i>globex</li>
+    <li><i class="initech"></i>initech</li>
+  </ul>
+
+  <figcaption>
+    <dl>
+      <div>
+        <dt>{facts.replies.fastest} to {facts.replies.slowest} ms</dt>
+        <dd>until each of {facts.replies.count} replies started</dd>
+      </div>
+      <div>
+        <dt>{facts.export.waited} ms</dt>
+        <dd>until {facts.export.tenant}'s export started, ahead of {number.format(facts.export.ahead)} from acme</dd>
+      </div>
+      <div>
+        <dt>{facts.report.waited} ms</dt>
+        <dd>until a {facts.report.seconds} second report started</dd>
+      </div>
+    </dl>
+    <p>Recorded with Fairlane {version} and played at its real speed. Each lane keeps {reserved} slots that others cannot take.</p>
+  </figcaption>
+</figure>
+
+<style>
+  figure {
+    --label: 6.5rem;
+    border: 1px solid var(--panel-line);
+    border-radius: 14px;
+    background: var(--panel);
+    box-shadow: var(--shadow);
+    color: var(--panel-ink);
+    font-size: 0.875rem;
+    line-height: 1.45;
+  }
+
+  .bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.7rem 0.8rem 0.7rem 1.25rem;
+    border-bottom: 1px solid var(--panel-line);
+  }
+
+  .bar p {
+    font-weight: 550;
+  }
+
+  .bar button {
+    min-height: 2rem;
+    padding: 0 0.75rem;
+    border: 1px solid var(--panel-line);
+    border-radius: 7px;
+    background: var(--panel-raised);
+    color: var(--panel-ink);
+    font: 500 0.8125rem/1 var(--body);
+    cursor: pointer;
+  }
+
+  .bar button:hover {
+    border-color: var(--panel-quiet);
+  }
+
+  .plot {
+    position: relative;
+    margin: 1.1rem 1.25rem 0;
+  }
+
+  .lane {
+    display: grid;
+    grid-template-columns: var(--label) minmax(0, 1fr);
+  }
+
+  .lane + .lane {
+    margin-top: 0.75rem;
+  }
+
+  .lane p {
+    color: var(--panel-quiet);
+    line-height: 1;
+  }
+
+  .slot {
+    position: relative;
+    height: 13px;
+    border-radius: 3px;
+    background: rgb(255 255 255 / 4%);
+  }
+
+  .slot + .slot {
+    margin-top: 3px;
+  }
+
+  .jobs {
+    position: absolute;
+    inset: 0;
+  }
+
+  .jobs i {
+    position: absolute;
+    inset-block: 0;
+    border-radius: 3px;
+  }
+
+  .acme {
+    background: var(--backlog);
+  }
+
+  .globex {
+    background: var(--go);
+  }
+
+  .initech {
+    background: var(--wait);
+  }
+
+  .now {
+    position: absolute;
+    inset-block: -6px;
+    left: 100%;
+    width: 1px;
+    background: var(--panel-ink);
+    opacity: 0;
+  }
+
+  /* The page opens a little into the run, so that there is something to see. */
+  @media (prefers-reduced-motion: no-preference) {
+    .live {
+      --begin: -2.2s;
+    }
+
+    .live .jobs {
+      animation: reveal 8s linear var(--begin);
+    }
+
+    .live .now {
+      animation: move 8s linear var(--begin);
+    }
+
+    .live.again {
+      --begin: 0s;
+    }
+  }
+
+  @keyframes reveal {
+    from {
+      clip-path: inset(0 100% 0 0);
+    }
+
+    to {
+      clip-path: inset(0);
+    }
+  }
+
+  @keyframes move {
+    from {
+      left: var(--label);
+      opacity: 0.8;
+    }
+
+    99% {
+      opacity: 0.8;
+    }
+
+    to {
+      left: 100%;
+      opacity: 0;
+    }
+  }
+
+  .time {
+    display: flex;
+    justify-content: space-between;
+    margin: 0.6rem 1.25rem 0 calc(1.25rem + var(--label));
+    color: var(--panel-quiet);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 1.25rem;
+    margin: 0.9rem 1.25rem 1.1rem;
+    padding: 0;
+    color: var(--panel-quiet);
+    font-size: 0.8125rem;
+    list-style: none;
+  }
+
+  .legend i {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    margin-right: 0.45rem;
+    border-radius: 3px;
+  }
+
+  dl {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    border-block: 1px solid var(--panel-line);
+  }
+
+  dl div {
+    padding: 0.9rem 1.25rem 1rem;
+  }
+
+  dl div + div {
+    border-left: 1px solid var(--panel-line);
+  }
+
+  dt {
+    font-size: 1.25rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+  }
+
+  dd {
+    margin: 0.15rem 0 0;
+    color: var(--panel-quiet);
+    font-size: 0.8125rem;
+  }
+
+  figcaption > p {
+    padding: 0.75rem 1.25rem 0.85rem;
+    color: var(--panel-quiet);
+    font-size: 0.8125rem;
+  }
+
+  @media (max-width: 40rem) {
+    figure {
+      --label: 0rem;
+    }
+
+    .lane {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.45rem;
+    }
+
+    .slot {
+      height: 9px;
+    }
+
+    dl {
+      grid-template-columns: 1fr;
+    }
+
+    dl div {
+      display: grid;
+      grid-template-columns: 6.5rem 1fr;
+      align-items: baseline;
+      padding-block: 0.6rem;
+    }
+
+    dl div + div {
+      border-top: 1px solid var(--panel-line);
+      border-left: 0;
+    }
+
+    dt {
+      font-size: 1rem;
+    }
+  }
+</style>

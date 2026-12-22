@@ -1,0 +1,93 @@
+import { report } from "./analytics";
+
+interface Found {
+  url: string;
+  excerpt: string;
+  meta: { title?: string };
+}
+
+interface Index {
+  debouncedSearch(words: string): Promise<{ results: { data(): Promise<Found> }[] } | null>;
+}
+
+const MOST = 8;
+
+export function prepareSearch(): void {
+  const dialog = document.querySelector<HTMLDialogElement>("#search");
+  const input = dialog?.querySelector("input");
+  const status = dialog?.querySelector("[role=status]");
+  const list = dialog?.querySelector("ol");
+  const start = dialog?.querySelector<HTMLElement>("[data-start]");
+  if (!dialog || !input || !status || !list || !start) return;
+
+  let index: Promise<Index> | undefined;
+  const open = () => {
+    // The index is built from the finished pages, so it is no module of this program.
+    index ??= import(/* @vite-ignore */ new URL("/pagefind/pagefind.js", location.origin).href);
+    dialog.showModal();
+    input.select();
+  };
+  document.querySelector("[data-search]")?.addEventListener("click", open);
+  document.addEventListener("keydown", (event) => {
+    const typing = event.target instanceof Element && event.target.closest("input, textarea");
+    const asked = event.key === "/" || (event.key === "k" && (event.metaKey || event.ctrlKey));
+    if (asked && !typing && !dialog.open) {
+      event.preventDefault();
+      open();
+    }
+  });
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+  dialog.querySelector("button")?.addEventListener("click", () => dialog.close());
+
+  const links = () => [...dialog.querySelectorAll("a")].filter((link) => link.checkVisibility());
+  dialog.querySelector("form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (input.value.trim()) links()[0]?.click();
+  });
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const stops: HTMLElement[] = [input, ...links()];
+    const place = stops.findIndex((stop) => stop === document.activeElement);
+    const next = Math.max(place, 0) + (event.key === "ArrowDown" ? 1 : -1);
+    stops[(next + stops.length) % stops.length]?.focus();
+  });
+
+  input.addEventListener("input", async () => {
+    const words = input.value.trim();
+    start.hidden = Boolean(words);
+    if (!words) {
+      status.textContent = "";
+      list.replaceChildren();
+      return;
+    }
+    try {
+      const answer = await (await index)?.debouncedSearch(words);
+      if (!answer) return; // More was typed in the meantime.
+      const found = await Promise.all(answer.results.slice(0, MOST).map((result) => result.data()));
+      status.textContent = found.length
+        ? `${answer.results.length} ${answer.results.length === 1 ? "page" : "pages"} found`
+        : `Nothing found for “${words}”. Try a single word, such as “retry”.`;
+      list.replaceChildren(...found.map(asItem));
+      report("docs_search", words);
+    } catch (error) {
+      console.error("The search index could not be loaded.", error);
+      status.textContent = "Search is unavailable. The documentation page lists every topic.";
+    }
+  });
+}
+
+function asItem({ url, excerpt, meta }: Found): HTMLLIElement {
+  const link = document.createElement("a");
+  link.href = url;
+  const title = document.createElement("strong");
+  title.textContent = meta.title ?? url;
+  const text = document.createElement("span");
+  text.innerHTML = excerpt; // Pagefind escapes the page's text and adds only <mark>.
+  link.append(title, text);
+  const item = document.createElement("li");
+  item.append(link);
+  return item;
+}

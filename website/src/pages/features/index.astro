@@ -1,0 +1,9 @@
+---
+import TopicHub from "../../layouts/TopicHub.astro";
+import { FEATURES_HUB } from "../../lib/pages";
+---
+
+<TopicHub
+  page={{ ...FEATURES_HUB, group: "Features" }}
+  lead="Everything Fairlane does, one page for each part. All of it works on PostgreSQL, MySQL, SQL Server and SQLite."
+/>

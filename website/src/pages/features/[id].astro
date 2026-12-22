@@ -1,0 +1,34 @@
+---
+import { getCollection, render } from "astro:content";
+
+import Article from "../../layouts/Article.astro";
+import { allPages, FEATURES_HUB } from "../../lib/pages";
+
+export async function getStaticPaths() {
+  const pages = await allPages();
+  return (await getCollection("features")).map((entry) => ({
+    params: { id: entry.id },
+    props: { entry, page: pages.find(({ route }) => route === `/features/${entry.id}/`)! },
+  }));
+}
+
+const { entry, page } = Astro.props;
+const { answer, elsewhere } = entry.data;
+const { Content, headings } = await render(entry);
+const contents = elsewhere ? [...headings, { depth: 2, slug: "in-other-queues", text: "In other queues" }] : headings;
+---
+
+<Article page={page} parent={FEATURES_HUB} headings={contents} answer={answer}>
+  <Content />
+  {
+    elsewhere && (
+      <>
+        <h2 id="in-other-queues">In other queues</h2>
+        <p>
+          {elsewhere} The <a href="/guides/choose-a-job-queue/">comparison</a> names the queues, their versions and the
+          day they were checked.
+        </p>
+      </>
+    )
+  }
+</Article>

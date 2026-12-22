@@ -1,0 +1,126 @@
+---
+import { getCollection } from "astro:content";
+
+import { topicsOf } from "../lib/pages";
+import { AUTHOR, PACKAGE, REPOSITORY } from "../site.mjs";
+import Logo from "./Logo.astro";
+
+const byOrder = (a: { data: { order: number } }, b: { data: { order: number } }) => a.data.order - b.data.order;
+const features = await topicsOf("Features");
+const guides = await topicsOf("Guides");
+const direct = guides.filter(({ id }) => id === "choosing" || id === "frameworks");
+const databases = (await getCollection("databases")).sort(byOrder);
+---
+
+<footer data-pagefind-ignore>
+  <div class="wrap">
+    <div class="about">
+      <p class="name"><Logo />Fairlane</p>
+      <p>Background jobs for asyncio that are fair to every customer.</p>
+      <p>Apache License 2.0. Made by <a href={AUTHOR.url}>{AUTHOR.name}</a>.</p>
+    </div>
+    <nav aria-label="Documentation">
+      <h2>Documentation</h2>
+      <a href="/docs/quickstart/">Quickstart</a>
+      <a href="/docs/">All documentation</a>
+      <a href="/docs/examples/">Examples</a>
+      <a href="/docs/changelog/">Changelog</a>
+      <a href="/faq/">Questions</a>
+    </nav>
+    <nav aria-label="Features and guides">
+      <h2>Features</h2>
+      {features.map(({ id, name }) => <a href={`/features/#${id}`}>{name}</a>)}
+      <h2>Guides</h2>
+      {guides.map(({ id, name }) => <a href={`/guides/#${id}`}>{name}</a>)}
+    </nav>
+    <nav aria-label="Start from what you have">
+      {
+        direct.map(({ name, pages }) => (
+          <>
+            <h2>{name}</h2>
+            {pages.map(({ route, label }) => <a href={route}>{label}</a>)}
+          </>
+        ))
+      }
+    </nav>
+    <nav aria-label="Databases and project">
+      <h2>Databases</h2>
+      {databases.map(({ id, data }) => <a href={`/databases/${id}/`}>{data.label}</a>)}
+      <h2>Project</h2>
+      <a href={REPOSITORY} data-event="github">GitHub</a>
+      <a href={PACKAGE} data-event="pypi">PyPI</a>
+      <a href="/privacy/">Privacy</a>
+    </nav>
+  </div>
+</footer>
+
+<style>
+  footer {
+    margin-top: 6rem;
+    padding-block: 3.5rem;
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  .wrap {
+    display: grid;
+    grid-template-columns: 1.4fr repeat(4, 1fr);
+    gap: 2.5rem;
+  }
+
+  .about {
+    display: grid;
+    align-content: start;
+    gap: 0.75rem;
+    max-width: 20rem;
+  }
+
+  .name {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    font-size: 1.1875rem;
+    font-weight: 650;
+  }
+
+  h2 {
+    margin-bottom: 0.5rem;
+    font-size: 0.9375rem;
+    letter-spacing: 0;
+  }
+
+  h2:not(:first-child) {
+    margin-top: 1.5rem;
+  }
+
+  nav a {
+    display: block;
+    padding-block: 0.3rem;
+    color: var(--quiet);
+    text-decoration: none;
+  }
+
+  nav a:hover {
+    text-decoration: underline;
+  }
+
+  @media (max-width: 56rem) {
+    .wrap {
+      grid-template-columns: 1fr 1fr;
+    }
+
+    .about {
+      grid-column: 1 / -1;
+    }
+
+    nav a {
+      padding-block: 0.6rem;
+    }
+  }
+
+  @media (max-width: 30rem) {
+    .wrap {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

@@ -65,6 +65,7 @@ def test_first_push_checks_everything() -> None:
         (["src/fairlane/errors.py"], ["fast", "docs"]),
         (["uv.lock"], ["fast", "docs"]),
         ([".github/workflows/checks.yml"], []),
+        (["website/src/site.mjs", "website/src/content/features/schedules.md"], []),
         ([], []),
     ],
 )
