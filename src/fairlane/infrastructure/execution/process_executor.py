@@ -12,7 +12,7 @@ from typing import Any
 
 from fairlane._finish import finish
 from fairlane.domain.jobs.context import JobContext
-from fairlane.domain.jobs.entities import Job, Profile
+from fairlane.domain.jobs.entities import Job, Profile, Progress
 from fairlane.domain.jobs.operations import Access
 from fairlane.domain.jobs.registration import JobDefinition, JobRegistry
 from fairlane.errors import FairlaneError, HandlerFailedError, HandlerProcessLostError
@@ -97,7 +97,7 @@ class ProcessExecutor:
             payload=submission.payload,
         )
         while True:
-            reply = await self._blocking(partial(self._exchange, child, message))
+            reply = await self._blocking(partial(self._exchange, child, message, context))
             if isinstance(reply, Done):
                 return reply
             if not isinstance(reply, Call):
@@ -114,9 +114,12 @@ class ProcessExecutor:
             logger.exception("Operation %r failed for job %s", call.operation, context.job_id)
             return Answer(failed=True)
 
-    def _exchange(self, child: _Child, message: Run | Answer) -> Message:
+    def _exchange(self, child: _Child, message: Run | Answer, context: JobContext) -> Message:
+        """Send a message and wait for the reply, passing on the progress that comes before it."""
         send(child.connection, message, max_bytes=self._max_bytes)
-        return receive(child.connection, max_bytes=self._max_bytes)
+        while isinstance(reply := receive(child.connection, max_bytes=self._max_bytes), Progress):
+            context.progress(reply.percent, reply.text)
+        return reply
 
     def _start(self) -> _Child:
         ours, theirs = self._spawn.Pipe()

@@ -2,8 +2,9 @@
 
 import asyncio
 import logging
+import math
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import cast
@@ -11,14 +12,26 @@ from typing import cast
 import pytest
 import pytest_asyncio
 
-from fairlane import Client, JobContext, JobRegistry, JobState, Resources, Settings, Worker
+from fairlane import (
+    Client,
+    Job,
+    JobContext,
+    JobRegistry,
+    JobState,
+    Progress,
+    Resources,
+    Settings,
+    Worker,
+)
+from fairlane.application import progress
 from fairlane.domain.jobs.entities import Lane
 from fairlane.domain.scheduling.budget import WorkerBudget
 from fairlane.domain.scheduling.roles import WorkerRole
+from fairlane.errors import InvalidJobError, StoreBusyError
 from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 from support.databases import SqliteDatabase
 from support.jobs import Message
-from support.workers import DEADLINE_SECONDS, eventually, finished, role, running
+from support.workers import DEADLINE_SECONDS, eventually, finished, role, running, until
 
 BLOCKED = 20
 
@@ -161,6 +174,66 @@ async def test_handler_sees_whose_job_it_is(shared: Client) -> None:
         submitted = await shared.enqueue(whose, Order(1), owner="user-7")
         job = await shared.wait(submitted.job_id, timeout_seconds=DEADLINE_SECONDS)
     assert (job.state, job.outcome.result) == (JobState.SUCCEEDED, '[null,"user-7"]')
+
+
+async def test_progress_of_many_jobs_is_saved_together_through_an_outage(
+    shared: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = JobRegistry()
+    release = asyncio.Event()
+    writes: list[int] = []
+    save = shared.store.save_progress
+
+    async def save_after_an_outage(reports: Sequence[tuple[Job, Progress]]) -> None:
+        writes.append(len(reports))
+        if len(writes) == 1:
+            raise StoreBusyError("The database is away.")
+        await save(reports)
+
+    monkeypatch.setattr(shared.store, "save_progress", save_after_an_outage)
+    monkeypatch.setattr(progress, "SECONDS_BETWEEN_SAVES", 0.05)
+
+    @jobs.job("read", Order)
+    async def read(context: JobContext, order: Order) -> None:
+        for page in range(1000):
+            context.progress(page / 10, f"Reading page {page}")
+        await release.wait()
+        await asyncio.to_thread(context.progress, 100)
+
+    async def percents() -> set[int | None]:
+        return {job.progress.percent for job in await shared.jobs() if job.progress is not None}
+
+    async def all_saved() -> bool:
+        return await percents() == {99}
+
+    async with running(shared, jobs):
+        submitted = [await shared.enqueue(read, Order(n)) for n in range(BLOCKED)]
+        await until(all_saved)
+        release.set()
+        for job in submitted:
+            ended = await shared.wait(job.job_id, timeout_seconds=DEADLINE_SECONDS)
+            assert (ended.state, ended.attempts) == (JobState.SUCCEEDED, 1)
+    assert await percents() == {100}
+    assert len(writes) < BLOCKED, "Jobs that report together must share a write."
+
+
+@pytest.mark.parametrize(
+    ("percent", "text"), [(-1, None), (101, None), (math.nan, None), (None, None), (5, "a" * 201)]
+)
+async def test_progress_that_cannot_be_shown_is_refused(
+    shared: Client, percent: float | None, text: str | None
+) -> None:
+    jobs = JobRegistry()
+
+    @jobs.job("report", Order)
+    async def report(context: JobContext, order: Order) -> None:
+        with pytest.raises(InvalidJobError):
+            context.progress(percent, text)
+
+    async with running(shared, jobs):
+        submitted = await shared.enqueue(report, Order(1))
+        job = await shared.wait(submitted.job_id, timeout_seconds=DEADLINE_SECONDS)
+    assert (job.state, job.progress) == (JobState.SUCCEEDED, None)
 
 
 async def test_delayed_job_wakes_the_worker_when_due(shared: Client) -> None:

@@ -68,6 +68,15 @@ def total(context: ComputeContext, order: Order) -> str:
     return f"{quote['amount']} at {quote['at']} for {quote['number']}"
 
 
+@jobs.job("count", Order, profile=Profile.COMPUTE)
+def count(context: ComputeContext, order: Order) -> str:
+    for number in range(order.number):
+        context.progress(100 * number // order.number, f"Counted {number}")
+    quote = context.read(price, order.number)
+    context.progress(100)
+    return str(quote["amount"])
+
+
 @jobs.job("spin", Order, profile=Profile.COMPUTE)
 def spin(context: ComputeContext, order: Order) -> int:
     """Keep one core busy without ever letting go of the interpreter lock for long."""

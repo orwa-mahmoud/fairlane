@@ -6,7 +6,7 @@ from contextlib import AbstractAsyncContextManager
 from typing import Any, Protocol, cast
 
 from fairlane.domain.jobs.codec import JsonInput
-from fairlane.domain.jobs.entities import Job, validate_name
+from fairlane.domain.jobs.entities import Job, Progress, validate_name
 from fairlane.domain.jobs.operations import Access, Operation, require_plain
 from fairlane.domain.jobs.ports import Step
 from fairlane.errors import (
@@ -38,6 +38,8 @@ class WorkerServices(Protocol):
     async def finish_step(self, job: Job, name: str, result: str) -> None: ...
 
     async def clear_step(self, job: Job, name: str) -> None: ...
+
+    def report_progress(self, job: Job, progress: Progress) -> None: ...
 
 
 class JobContext:
@@ -72,6 +74,14 @@ class JobContext:
     ) -> ResultT:
         """Run a write operation in its own transaction, committed when this returns."""
         return await self._operate(operation, Access.WRITE, arguments, keywords)
+
+    def progress(self, percent: float | None = None, text: str | None = None) -> None:
+        """Say how far the job is: a percent from 0 to 100, a short text, or both.
+
+        Call it as often as you like, from the handler or from a thread it uses. The worker saves
+        the newest value about once a second. Everyone who may see the job can read the text.
+        """
+        self._services.report_progress(self._job, Progress.reported(percent, text))
 
     def waiting(self) -> AbstractAsyncContextManager[None]:
         """Hand this job's CPU to others for a block that only waits.
@@ -156,6 +166,7 @@ class ComputeContext:
         owner: str | None,
         attempt: int,
         operate: Callable[[Operation[..., Any], Sequence[object], Mapping[str, object]], Any],
+        report: Callable[[Progress], None],
     ) -> None:
         self.job_id = job_id
         """The job's id."""
@@ -166,6 +177,19 @@ class ComputeContext:
         self.attempt = attempt
         """This attempt's number, counted from 1."""
         self._operate = operate
+        self._report = report
+        self._reported: Progress | None = None
+
+    def progress(self, percent: float | None = None, text: str | None = None) -> None:
+        """Say how far the job is: a percent from 0 to 100, a short text, or both.
+
+        Call it as often as you like. The worker saves the newest value about once a second.
+        Everyone who may see the job can read the text.
+        """
+        progress = Progress.reported(percent, text)
+        if progress != self._reported:
+            self._report(progress)
+            self._reported = progress
 
     def operation_key(self, name: str) -> str:
         """Return a key that stays the same in every attempt of this job."""

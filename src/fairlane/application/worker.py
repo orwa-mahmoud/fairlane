@@ -5,7 +5,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from enum import Enum, auto
 
@@ -13,6 +13,7 @@ from fairlane import _jitter
 from fairlane.application.claim import Intake
 from fairlane.application.execute import Executor, run_attempt, unconfirmed
 from fairlane.application.observe import EventStream
+from fairlane.application.progress import ProgressKeeper
 from fairlane.application.recover import RECLAIMED_PER_ROUND, LeaseKeeper
 from fairlane.application.wakeup import WakeSignal, WakeTransport
 from fairlane.domain.events import (
@@ -23,7 +24,7 @@ from fairlane.domain.events import (
     WorkerSampled,
 )
 from fairlane.domain.jobs.context import JobContext
-from fairlane.domain.jobs.entities import Job, JobEvent, JobState, Profile
+from fairlane.domain.jobs.entities import Job, JobEvent, JobState, Profile, Progress
 from fairlane.domain.jobs.operations import Operation
 from fairlane.domain.jobs.policies import EVENT_OF_STATE
 from fairlane.domain.jobs.ports import JobStore, Settlement, Step, WorkFilter
@@ -96,6 +97,7 @@ class WorkerRunner:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._stop_reasons: dict[str, StopReason] = {}
         self._leases = LeaseKeeper(store, lease_seconds=timing.lease_seconds, on_lost=self._abandon)
+        self._progress = ProgressKeeper(store)
         self._intake = Intake(
             store=store,
             scheduler=WeightedPicker(role, policy),
@@ -127,6 +129,7 @@ class WorkerRunner:
         background = [
             asyncio.create_task(self._keep_reporting()),
             asyncio.create_task(self._leases.run()),
+            asyncio.create_task(self._progress.run()),
             asyncio.create_task(self._store.listen(self._signal.wake)),
         ]
         if self._transport is not None:
@@ -229,6 +232,7 @@ class WorkerRunner:
 
     def _start(self, job: Job, claimed_at: float) -> None:
         self._leases.hold(job, claimed_at=claimed_at)
+        self._progress.hold(job)
         waited = job.started_at - job.due_at if job.started_at else timedelta()
         self._events.emit(
             AttemptStarted(job=_reference(job), waited_seconds=max(0.0, waited.total_seconds()))
@@ -256,6 +260,7 @@ class WorkerRunner:
         finally:
             self._stop_reasons.pop(job.id, None)
             self._leases.drop(job.id)
+            self._progress.drop(job.id)
             self._ledger.release(job.id)
             del self._tasks[job.id]
             duration = time.monotonic() - started
@@ -266,6 +271,7 @@ class WorkerRunner:
 
     async def _settle(self, job: Job, settlement: Settlement) -> bool:
         """Store an outcome. Return False when the job was lost before that worked."""
+        settlement = replace(settlement, progress=self._progress.newest(job.id))
         try:
             await self._while_leased(job, lambda: self._store.settle(job, settlement))
         except LeaseLostError:
@@ -326,6 +332,9 @@ class WorkerRunner:
 
     async def clear_step(self, job: Job, name: str) -> None:
         await self._while_leased(job, lambda: self._store.clear_step(job, name))
+
+    def report_progress(self, job: Job, progress: Progress) -> None:
+        self._progress.report(job, progress)
 
     @asynccontextmanager
     async def without_cpu(self, job_id: str) -> AsyncIterator[None]:

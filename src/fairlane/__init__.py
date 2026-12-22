@@ -11,6 +11,7 @@ from fairlane.domain.jobs.entities import (
     JobState,
     Lane,
     Profile,
+    Progress,
     Resolution,
 )
 from fairlane.domain.jobs.policies import RetryPolicy
@@ -47,6 +48,7 @@ __all__ = [
     "Metrics",
     "Missed",
     "Profile",
+    "Progress",
     "Recurrence",
     "Resolution",
     "Resources",

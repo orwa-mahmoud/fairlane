@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, StrEnum
-from typing import Final
+from typing import Final, Self
 
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import InvalidJobError
@@ -11,6 +11,8 @@ from fairlane.errors import InvalidJobError
 MAX_NAME_LENGTH: Final = 100
 MAX_KEY_LENGTH: Final = 200
 MAX_PRIORITY: Final = 100
+MAX_PERCENT: Final = 100
+MAX_PROGRESS_LENGTH: Final = 200
 
 
 class All(Enum):
@@ -174,6 +176,36 @@ class Lease:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Progress:
+    """How far a running job says it has come."""
+
+    percent: int | None = None
+    """From 0 to 100, rounded down. None when the size of the work is not known."""
+    text: str | None = None
+    """What the job is doing now, for everyone who may see the job."""
+
+    @classmethod
+    def reported(cls, percent: float | None, text: str | None) -> Self:
+        """Check what a handler reported."""
+        if percent is None and text is None:
+            raise InvalidJobError("Progress needs a percent, a text or both.")
+        if percent is not None and not (
+            type(percent) in (int, float) and 0 <= percent <= MAX_PERCENT
+        ):
+            raise InvalidJobError(
+                f"The percent of progress must be a number from 0 to {MAX_PERCENT}."
+            )
+        if text is not None and not isinstance(text, str):
+            raise InvalidJobError("The text of progress must be text.")
+        if text is not None and len(text) > MAX_PROGRESS_LENGTH:
+            raise InvalidJobError(
+                f"The text of progress is {len(text)} characters long. "
+                f"The limit is {MAX_PROGRESS_LENGTH}."
+            )
+        return cls(percent=None if percent is None else int(percent), text=text)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Outcome:
     """How a job ended, or why its latest attempt did not finish."""
 
@@ -213,6 +245,8 @@ class Job:
     """When the latest attempt started."""
     finished_at: datetime | None = None
     """When the job ended, or None."""
+    progress: Progress | None = None
+    """The newest progress its handler reported in the latest attempt."""
     outcome: Outcome = Outcome()
     """The result or the latest error."""
 

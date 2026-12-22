@@ -4,10 +4,13 @@ Statements use ``?`` for values. An adapter supplies sessions, its clock and the
 that databases write differently.
 """
 
+import json
 from abc import abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from functools import partial
+from itertools import batched
 from typing import ClassVar, Final
 from uuid import uuid4
 
@@ -21,6 +24,7 @@ from fairlane.domain.jobs.entities import (
     Lane,
     Lease,
     Outcome,
+    Progress,
     Resolution,
 )
 from fairlane.domain.jobs.operations import Operation
@@ -86,6 +90,8 @@ _ITS_TURN: Final = (
 TENANTS_PER_ROUND: Final = 50
 """Tenants considered per lane and round, longest without a start first."""
 LARGEST_SEQUENCE: Final = 2**63 - 1
+JOBS_PER_PROGRESS_WRITE: Final = 400
+"""Five values are bound for each job, and SQL Server accepts 2,100 in one statement."""
 DUE_PER_ROUND: Final = 500
 """Delayed jobs made ready per round."""
 
@@ -225,6 +231,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
                 event=event,
                 note=settlement.error,
                 result=settlement.result,
+                progress=settlement.progress,
                 due_at=now + micros(settlement.retry_after_seconds),
                 # A stopping worker gives the job back as if this attempt had not begun.
                 attempts=job.attempts - (event is JobEvent.RELEASED),
@@ -232,6 +239,10 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
             await self._end_attempt(session, current, ended, now)
 
         await self._transact(work)
+
+    async def save_progress(self, reports: Sequence[tuple[Job, Progress]]) -> None:
+        for batch in batched(reports, JOBS_PER_PROGRESS_WRITE):
+            await self._transact(partial(_save_progress, reports=batch))
 
     async def reclaim(self, *, limit: int) -> Sequence[str]:
         async with self._read_queue() as session:
@@ -610,7 +621,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         claimed = await session.run(
             "UPDATE fairlane_jobs SET state = 'running', attempts = attempts + 1,"
             " generation = generation + 1, active_key = ordering_key, lease_owner = ?,"
-            " lease_expires_at = ?, started_at = ?"
+            " lease_expires_at = ?, started_at = ?, progress = NULL"
             " WHERE id = ? AND state = 'waiting' AND generation = ?",
             owner,
             now + micros(lease_seconds),
@@ -688,7 +699,8 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         due_at = ended.due_at if ended.state is JobState.RETRYING else to_micros(job.due_at)
         await session.run(
             "UPDATE fairlane_jobs SET state = ?, result = ?, error = ?, due_at = ?, attempts = ?,"
-            " finished_at = ?, active_key = ?, lease_owner = NULL, lease_expires_at = NULL"
+            " finished_at = ?, active_key = ?, lease_owner = NULL, lease_expires_at = NULL,"
+            " progress = COALESCE(?, progress)"
             " WHERE id = ?",
             ended.state.value,
             ended.result,
@@ -697,6 +709,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
             ended.attempts,
             now if finished else None,
             None if finished else job.submission.ordering_key,
+            None if ended.progress is None else _text(ended.progress),
             job.id,
         )
         owner = job.lease.owner if job.lease else ""
@@ -815,6 +828,7 @@ class _Ended:
     due_at: int
     note: str | None = None
     result: str | None = None
+    progress: Progress | None = None
 
 
 class _NotClaimableError(Exception):
@@ -826,6 +840,29 @@ def _fence(job: Job) -> tuple[str, str, int]:
     if job.lease is None:
         raise LeaseLostError(job.id)
     return job.id, job.lease.owner, job.lease.generation
+
+
+async def _save_progress(session: Session, *, reports: Sequence[tuple[Job, Progress]]) -> None:
+    """Store many values in one statement, each only while its attempt is still running."""
+    statement = "".join(
+        (
+            "UPDATE fairlane_jobs SET progress = CASE id",
+            " WHEN ? THEN ?" * len(reports),
+            " END WHERE state = 'running' AND (",
+            " OR ".join(["(id = ? AND lease_owner = ? AND generation = ?)"] * len(reports)),
+            ")",
+        )
+    )
+    values: list[object] = []
+    for job, progress in reports:
+        values += [job.id, _text(progress)]
+    for job, _ in reports:
+        values += _fence(job)
+    await session.run(statement, *values)
+
+
+def _text(progress: Progress) -> str:
+    return json.dumps({"percent": progress.percent, "text": progress.text})
 
 
 def _job(row: Row) -> Job:
@@ -865,5 +902,6 @@ def _job(row: Row) -> Job:
         cancel_requested=bool(row["cancel_requested"]),
         started_at=instant(row["started_at"]),
         finished_at=instant(row["finished_at"]),
+        progress=None if row["progress"] is None else Progress(**json.loads(row["progress"])),
         outcome=Outcome(result=row["result"], error=row["error"]),
     )

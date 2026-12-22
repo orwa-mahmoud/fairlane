@@ -12,6 +12,7 @@ from fairlane.domain.jobs.entities import (
     JobState,
     JobSubmission,
     Lane,
+    Progress,
     Resolution,
     validate_name,
     validate_owner,
@@ -69,6 +70,8 @@ class Settlement:
     state: JobState
     result: str | None = field(default=None, repr=False)
     error: str | None = None
+    progress: Progress | None = None
+    """The last progress of the attempt. None keeps what is stored."""
     retry_after_seconds: float = 0.0
     """The wait before the next attempt of a job that becomes retrying."""
 
@@ -189,6 +192,10 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
 
     async def settle(self, job: Job, settlement: Settlement) -> None:
         """Record how an attempt ended, or raise ``LeaseLostError`` and change nothing."""
+        ...
+
+    async def save_progress(self, reports: Sequence[tuple[Job, Progress]]) -> None:
+        """Store the progress of jobs one worker runs, in one write. Lost jobs are passed over."""
         ...
 
     async def reclaim(self, *, limit: int) -> Sequence[str]:

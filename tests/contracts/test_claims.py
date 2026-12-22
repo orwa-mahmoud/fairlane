@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from fairlane.domain.jobs.entities import Job, JobState, JobSubmission, Lane
+from fairlane.domain.jobs.entities import Job, JobState, JobSubmission, Lane, Progress
 from fairlane.domain.jobs.ports import JobStore, Settlement, WorkFilter
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import InvalidTransitionError, LeaseLostError
@@ -142,6 +142,32 @@ async def test_stale_worker_cannot_touch_the_current_attempt(
     assert await state(store, job_id) is JobState.RUNNING
     await other_store.settle(current, DONE)
     assert await state(store, job_id) is JobState.SUCCEEDED
+
+
+async def test_progress_belongs_to_the_attempt_that_reported_it(
+    store: JobStore, clock: ManualClock
+) -> None:
+    ids = [await add(store) for _ in range(2)]
+
+    async def stored() -> list[Progress | None]:
+        jobs = [await store.get(job_id, tenant="acme") for job_id in ids]
+        return [job.progress for job in jobs if job is not None]
+
+    first, other = [await claim(store, job_id) for job_id in ids]
+    page = Progress(percent=40, text="Reading page 4: “Übersicht”")
+    await store.save_progress([(first, page), (other, Progress(text="Waiting"))])
+    assert await stored() == [page, Progress(text="Waiting")]
+
+    clock.advance(LEASE + 1)
+    await store.reclaim(limit=10)
+    second = await claim(store, ids[0], owner="another worker")
+    await store.save_progress([(first, Progress(percent=90))])
+    assert (await stored())[0] is None, "A lost attempt still wrote its progress."
+
+    last = Progress(percent=100)
+    await store.settle(second, Settlement(state=JobState.SUCCEEDED, progress=last))
+    await store.save_progress([(second, Progress(percent=50))])
+    assert (await stored())[0] == last
 
 
 async def test_expired_lease_cannot_settle_before_anyone_reclaims_it(

@@ -90,6 +90,25 @@ raise JobFailedError("rate limited", retry_after_seconds=60)
 The text of a `JobFailedError` is stored for operators. Other exceptions are stored by type only,
 because their text may be private. The worker's log has the full error.
 
+## Show how far a job is
+
+```python
+@jobs.job("read-document", Document)
+async def read_document(context: JobContext, document: Document) -> None:
+    for number, page in enumerate(document.pages, start=1):
+        await read_page(page)
+        context.progress(100 * number / len(document.pages), f"Reading page {number}")
+```
+
+- Give a percent from 0 to 100, a text of at most 200 characters, or both. Give only the text when
+  the size of the work is not known.
+- `client.get(...)`, `client.jobs(...)` and `fairlane show` have the newest value as `progress`.
+- Call it as often as you like, also from a thread and in a compute job. The worker saves the
+  progress of all its running jobs in one write, at most once a second, and the last value with the
+  outcome of the job.
+- A new attempt starts without progress. Progress that cannot be saved never fails the job.
+- Everyone who may see the job can read the text. Keep private data out of it.
+
 ## Work that must not happen twice
 
 **A handler can run more than once.** A worker may die after acting and before recording it. There

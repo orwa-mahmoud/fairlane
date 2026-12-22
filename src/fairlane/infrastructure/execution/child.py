@@ -6,6 +6,7 @@ import sys
 import threading
 import traceback
 from collections.abc import Mapping, Sequence
+from functools import partial
 from importlib import import_module
 from multiprocessing import parent_process
 from multiprocessing.connection import wait
@@ -95,6 +96,7 @@ def _run(connection: Pipe, definition: JobDefinition[Any, Any], job: Run, max_by
         owner=job.owner,
         attempt=job.attempt,
         operate=operate,
+        report=partial(send, connection, max_bytes=max_bytes),
     )
     try:
         payload = definition.payloads.decode(job.payload)

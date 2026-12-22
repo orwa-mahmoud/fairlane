@@ -39,6 +39,7 @@ def job_document(job: Job, *, content: bool = False) -> Document:
         "due_at": _time(job.due_at),
         "started_at": _time(job.started_at),
         "finished_at": _time(job.finished_at),
+        "progress": None if job.progress is None else asdict(job.progress),
         "error": job.outcome.error,
     }
     if content:

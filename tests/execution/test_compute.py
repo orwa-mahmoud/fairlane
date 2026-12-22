@@ -16,6 +16,7 @@ from fairlane import (
     JobState,
     Lane,
     Profile,
+    Progress,
     Resources,
     Settings,
     Worker,
@@ -26,6 +27,7 @@ from fairlane.errors import ConfigurationError
 from support.compute_jobs import (
     Order,
     answer,
+    count,
     crash,
     hang,
     hoard,
@@ -80,6 +82,13 @@ async def test_child_reads_through_the_worker(client: Client) -> None:
     assert (
         total.results.decode(job.outcome.result or "") == "9.99 at 2026-01-01 00:00:00+00:00 for 7"
     )
+
+
+async def test_child_reports_progress_between_its_other_messages(client: Client) -> None:
+    async with running(client, jobs, role=ONE_CHILD):
+        submitted = await client.enqueue(count, Order(500), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.outcome.result, job.progress) == ('"9.99"', Progress(percent=100))
 
 
 async def test_event_loop_stays_responsive_during_cpu_work(client: Client) -> None:

@@ -177,6 +177,7 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
         "CREATE INDEX fairlane_jobs_owned"
         " ON fairlane_jobs (tenant, owner, state, sequence) {where_owned}",
         "ALTER TABLE fairlane_schedules ADD owner {name} NULL",
+        "ALTER TABLE fairlane_jobs ADD progress {text} NULL",
     ),
 }
 

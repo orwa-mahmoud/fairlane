@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
 from typing import Final, Protocol
 
+from fairlane.domain.jobs.entities import Progress
 from fairlane.domain.jobs.failures import Failure
 from fairlane.domain.jobs.operations import Access
 from fairlane.infrastructure.execution import wire
@@ -57,9 +58,9 @@ class Done:
     """How far the child's peak memory rose above what it needed to start."""
 
 
-type Message = Run | Call | Answer | Done
+type Message = Run | Call | Answer | Done | Progress
 
-_KINDS: Final = {kind.__name__: kind for kind in (Run, Call, Answer, Done)}
+_KINDS: Final = {kind.__name__: kind for kind in (Run, Call, Answer, Done, Progress)}
 
 
 class Pipe(Protocol):

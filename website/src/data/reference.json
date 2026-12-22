@@ -301,6 +301,14 @@
    ],
    "methods": [
     {
+     "name": "progress",
+     "text": [
+      "Say how far the job is: a percent from 0 to 100, a short text, or both.",
+      "Call it as often as you like. The worker saves the newest value about once a second. Everyone who may see the job can read the text."
+     ],
+     "signature": "progress(percent: float | None = None, text: str | None = None) -> None"
+    },
+    {
      "name": "operation_key",
      "text": [
       "Return a key that stays the same in every attempt of this job."
@@ -518,6 +526,12 @@
      "default": "None"
     },
     {
+     "name": "progress",
+     "type": "Progress | None",
+     "text": "The newest progress its handler reported in the latest attempt.",
+     "default": "None"
+    },
+    {
      "name": "outcome",
      "type": "Outcome",
      "text": "The result or the latest error.",
@@ -575,6 +589,14 @@
       "Run a write operation in its own transaction, committed when this returns."
      ],
      "signature": "await write(\n    operation: Operation[P, ResultT],\n    *arguments: P.args,\n    **keywords: P.kwargs,\n) -> ResultT"
+    },
+    {
+     "name": "progress",
+     "text": [
+      "Say how far the job is: a percent from 0 to 100, a short text, or both.",
+      "Call it as often as you like, from the handler or from a thread it uses. The worker saves the newest value about once a second. Everyone who may see the job can read the text."
+     ],
+     "signature": "progress(percent: float | None = None, text: str | None = None) -> None"
     },
     {
      "name": "waiting",
@@ -900,6 +922,35 @@
      "name": "COMPUTE",
      "value": "compute",
      "text": "A plain function in a child process."
+    }
+   ]
+  },
+  {
+   "name": "Progress",
+   "text": [
+    "How far a running job says it has come."
+   ],
+   "fields": [
+    {
+     "name": "percent",
+     "type": "int | None",
+     "text": "From 0 to 100, rounded down. None when the size of the work is not known.",
+     "default": "None"
+    },
+    {
+     "name": "text",
+     "type": "str | None",
+     "text": "What the job is doing now, for everyone who may see the job.",
+     "default": "None"
+    }
+   ],
+   "methods": [
+    {
+     "name": "reported",
+     "text": [
+      "Check what a handler reported."
+     ],
+     "signature": "Progress.reported(percent: float | None, text: str | None) -> Self"
     }
    ]
   },
