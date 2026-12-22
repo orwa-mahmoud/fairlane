@@ -46,6 +46,29 @@ export function duration(milliseconds) {
     .join(" ");
 }
 
-/** A time that shows its exact value on demand. @param {string} time @param {unknown} text */
-export const at = (time, text) =>
-  html`<time datetime="${time}" title="${exact(time)}">${text}</time>`;
+/** How a time is said. Whole seconds only, so that the text of a running job does not flicker. */
+const SAYS = {
+  ago,
+  exact,
+  starts: (/** @type {string} */ time, /** @type {number} */ now) => `starts ${ago(time, now)}`,
+  again: (/** @type {string} */ time, /** @type {number} */ now) => `again ${ago(time, now)}`,
+  for: (/** @type {string} */ time, /** @type {number} */ now) =>
+    `for ${duration(Math.floor((now - Date.parse(time)) / 1000) * 1000)}`,
+};
+
+/** @typedef {keyof typeof SAYS} Say */
+
+/** A time that shows its exact value on demand. @param {string} time @param {Say} say */
+export const at = (time, say, now = Date.now()) =>
+  html`<time datetime="${time}" title="${exact(time)}" data-say="${say}"
+    >${SAYS[say](time, now)}</time
+  >`;
+
+/** Let the times on the page go on. Nothing else changes. @param {ParentNode} root */
+export function tick(root, now = Date.now()) {
+  for (const element of root.querySelectorAll("time[data-say]")) {
+    const { dateTime, dataset } = /** @type {HTMLTimeElement} */ (element);
+    const text = SAYS[/** @type {Say} */ (dataset.say)](dateTime, now);
+    if (element.textContent !== text) element.textContent = text;
+  }
+}

@@ -13,7 +13,7 @@ from fairlane import ALL, Client, Job, JobState
 from fairlane.domain.jobs.entities import All
 from fairlane.domain.jobs.ports import Settlement
 from fairlane.errors import ConfigurationError, StoreBusyError
-from fairlane.ui import Action, Guard, Request, fairlane_ui
+from fairlane.ui import Action, Guard, Request, api, fairlane_ui
 from support.jobs import Message, export, reply
 
 type Whose = str | All | None
@@ -126,6 +126,93 @@ async def test_retry_is_recorded_under_the_name_the_guard_returned(client: Clien
     assert shown["explanation"]["reason"] == "no_worker"
 
 
+async def test_many_jobs_are_retried_together_and_each_one_says_how_it_ended(
+    client: Client,
+) -> None:
+    failed = [await failed_job(client, tenant="acme") for _ in range(3)]
+    changed = await failed_job(client, tenant="acme")
+    await client.retry(changed, actor="ada")
+    waiting = await client.enqueue(reply, Message("a"), tenant="acme")
+    refused = await failed_job(client, tenant="other")
+    chosen = [
+        *({"id": job.id, "tenant": "acme", "generation": job.generation} for job in failed),
+        {"id": changed.id, "tenant": "acme", "generation": changed.generation},
+        {"id": waiting.job_id, "tenant": "acme", "generation": 0},
+        {"id": refused.id, "tenant": "other", "generation": refused.generation},
+        {"id": "gone", "tenant": "acme", "generation": 1},
+    ]
+    guard = Rules(lambda _action, tenant, _owner: tenant == "acme")
+    answer = await Browser(client, guard).post(
+        "/api/jobs/retry", {"jobs": chosen, "reason": "The mail server is back"}
+    )
+    ended = answer.document["jobs"]
+    assert [each["id"] for each in ended] == [each["id"] for each in chosen]
+    assert [each["state"] for each in ended] == ["waiting"] * 3 + [None] * 4
+    assert [bool(each["error"]) for each in ended] == [False] * 3 + [True] * 4
+    history = await client.history(failed[2].id, tenant="acme")
+    assert (history[-1].actor, history[-1].note) == ("orla", "The mail server is back")
+    assert await client.get(refused.id, tenant="other") == refused
+
+
+async def test_many_jobs_are_cancelled_together(client: Client) -> None:
+    ids = [(await client.enqueue(reply, Message("a"))).job_id for _ in range(3)]
+    chosen = [{"id": job_id, "tenant": None, "generation": 0} for job_id in ids]
+    seen = Rules(lambda action, *_: action is Action.VIEW)
+    refused = await Browser(client, seen).post("/api/jobs/cancel", {"jobs": chosen})
+    assert {each["state"] for each in refused.document["jobs"]} == {None}
+    answer = await Browser(client, Rules(everything)).post("/api/jobs/cancel", {"jobs": chosen})
+    assert {each["state"] for each in answer.document["jobs"]} == {"cancelled"}
+
+
+async def test_failed_jobs_are_put_together_by_their_reason(client: Client) -> None:
+    async def fail(error: str) -> None:
+        job = await client.store.claim(
+            (await client.enqueue(reply, Message("a"), tenant="acme")).job_id,
+            owner="worker",
+            lease_seconds=60,
+        )
+        assert job is not None
+        await client.store.settle(job, Settlement(state=JobState.FAILED, error=error))
+
+    for number in range(5):
+        await fail(f"NoSuchFile: {number}.pdf")
+    await fail("CardError: declined")
+    await fail("CardError: expired")
+    browser = Browser(client, Rules(everything))
+    found = (await browser.get("/api/reasons", tenant="acme", state="failed")).document
+    assert [(each["error"], each["jobs"]) for each in found["reasons"]] == [
+        ("NoSuchFile", 5),
+        ("CardError: declined", 1),
+        ("CardError: expired", 1),
+    ]
+    assert (found["looked_at"], found["more"]) == (7, False)
+    listed = await browser.get("/api/jobs", tenant="acme", error="NoSuchFile")
+    assert len(listed.document["jobs"]) == 5
+    activity = (await browser.get("/api/activity", tenant="acme")).document["periods"]
+    assert sum(period["failed"] for period in activity) == 7
+
+
+async def test_rare_job_in_a_long_queue_is_found_step_by_step(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rare = [await client.enqueue(export, Message("a")) for _ in range(2)]
+    for _ in range(9):
+        await client.enqueue(reply, Message("a"))
+    monkeypatch.setattr(api, "JOBS_SEARCHED_AT_ONCE", 3)
+    monkeypatch.setattr(api, "SEARCH_SECONDS", 0)
+    browser = Browser(client, Rules(everything))
+    found: list[str] = []
+    steps = 0
+    more: dict[str, int] | None = {}
+    while more is not None:
+        page = (await browser.get("/api/jobs", kind="export", limit=1, **more)).document
+        found += [job["id"] for job in page["jobs"]]
+        steps += 1
+        more = None if page["next_before"] is None else {"before": page["next_before"]}
+    assert found == [rare[1].job_id, rare[0].job_id]
+    assert steps > 3
+
+
 async def test_uncertain_job_is_resolved_as_the_user_says(client: Client) -> None:
     job = await failed_job(client, state=JobState.UNCERTAIN)
     browser = Browser(client, Rules(everything))
@@ -160,6 +247,8 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
         ("GET", "/api/schedules", None, {}),
         ("GET", "/api/workers", None, {}),
         ("GET", "/api/actions", None, {}),
+        ("GET", "/api/reasons", None, {"tenant": "acme"}),
+        ("GET", "/api/activity", None, {"tenant": "acme"}),
     ]
     for method, path, body, query in requests:
         answer = await refused.send(method, path, body, **query)
@@ -175,7 +264,7 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
     async def read(*_: object, **__: object) -> None:
         raise AssertionError("The database was read before the guard allowed it.")
 
-    for name in ("jobs", "counts", "schedules", "workers", "clean_up"):
+    for name in ("jobs", "counts", "schedules", "workers", "clean_up", "activity"):
         monkeypatch.setattr(client.store, name, read)
     for method, path, body, query in requests[5:]:
         assert (await refused.send(method, path, body, **query)).status == 403
@@ -342,8 +431,13 @@ async def test_cleanup_without_a_tenant_leaves_the_jobs_of_every_tenant(client: 
         ("/api/jobs", None, {"limit": "501"}),
         ("/api/jobs", None, {"state": "lost"}),
         ("/api/jobs", None, {"kind": "a\0b"}),
+        ("/api/activity", None, {"stop_at": "0"}),
         ("/api/job", None, {}),
         ("/api/job/retry", {}, {"id": "a"}),
+        ("/api/jobs/retry", {"jobs": []}, {}),
+        ("/api/jobs/retry", {"jobs": [{"id": "a", "tenant": None, "generation": "1"}]}, {}),
+        ("/api/jobs/retry", {"jobs": [{"id": "a", "tenat": "acme", "generation": 1}]}, {}),
+        ("/api/jobs/cancel", {"jobs": [{"id": "a", "generation": 1}] * 101}, {}),
         ("/api/job/resolve", {"generation": 1, "outcome": ["repeat"]}, {"id": "a"}),
         ("/api/job/cancel", ["a"], {"id": "a"}),
         ("/api/clean-up", {"failed_days": 1e300}, {}),

@@ -1,7 +1,9 @@
 /** The list of jobs: counts that filter, search fields and the table. */
 
-import { ago, at, duration, number } from "./format.js";
+import { activityView } from "./activity.js";
+import { at, number } from "./format.js";
 import { html } from "./html.js";
+import { CHANGEABLE } from "./many.js";
 import { GROUPS, badge, capital, sign } from "./states.js";
 
 /** @typedef {import("./api.js").Job} Job */
@@ -9,9 +11,10 @@ import { GROUPS, badge, capital, sign } from "./states.js";
 
 /** @param {View} view */
 export const jobsView = (view) => html`
-  ${counts(view)} ${filters(view)}
+  <div class="overview">${counts(view)} ${activityView(view.activity, view.countsStopAt)}</div>
+  ${filters(view)} ${reasons(view)}
   <div class="split ${view.job ? "opened" : ""}">
-    <div class="list">${table(view)}</div>
+    <div class="list" aria-busy="${String(view.filtering)}">${table(view)} ${chosen(view)}</div>
     ${view.job && view.detail}
   </div>
 `;
@@ -46,42 +49,142 @@ const counts = ({ counts, countsStopAt, filters }) => html`
 `;
 
 /** @param {View} view */
-const filters = ({ filters, shows, filtered }) => html`
-  <form class="filters" role="search" data-submit="search">
-    ${field("job", "Job id", filters.job)} ${field("kind", "Kind", filters.kind)}
-    ${shows.tenant && field("tenant", "Tenant", filters.tenant)}
-    ${shows.owner && field("owner", "Owner", filters.owner)}
-    ${filtered &&
-    html`<button type="button" class="quiet" data-do="clearFilters">Clear filters</button>`}
+const filters = ({ filters, shows, filtered, known, showsFilters }) => html`
+  <form class="filters ${showsFilters ? "open" : ""}" role="search" data-submit="search">
+    ${field("id", "Job id", filters.id)} ${field("kind", "Kind", filters.kind, known.kind)}
+    ${field("error", "Error starts with", filters.error, known.error)}
+    ${shows.tenant && field("tenant", "Tenant", filters.tenant, known.tenant)}
+    ${shows.owner && field("owner", "Owner", filters.owner, known.owner)}
+    <button
+      type="button"
+      class="show-filters"
+      aria-expanded="${String(showsFilters)}"
+      data-do="toggleFilters"
+    >
+      ${showsFilters ? "Fewer filters" : "Filter"}
+    </button>
+    ${
+      filtered &&
+      html`<button type="button" class="quiet" data-do="clearFilters">Clear filters</button>`
+    }
   </form>
 `;
 
-/** @param {string} name @param {string} label @param {string} value */
-const field = (name, label, value) => html`
-  <label>
+/**
+ * @param {string} name @param {string} label @param {string} value
+ * @param {Set<string>} [known] What the page has seen so far, to choose from.
+ */
+const field = (name, label, value, known) => html`
+  <label class="${value ? "used" : ""}">
     <span>${label}</span>
     <input
       type="search"
       name="${name}"
       value="${value}"
-      maxlength="100"
+      maxlength="200"
       autocomplete="off"
       autocapitalize="off"
       spellcheck="false"
+      ${known?.size ? html`list="known-${name}"` : ""}
     />
+    ${
+      known?.size
+        ? html`<datalist id="known-${name}">
+            ${[...known].sort().map((each) => html`<option value="${each}"></option>`)}
+          </datalist>`
+        : ""
+    }
   </label>
 `;
 
+/** Which jobs fail for the same reason, so that they can be looked at and repaired together. */
+const reasons = (/** @type {View} */ { reasons, filters }) => {
+  if (!reasons || reasons.found.length < (filters.kind ? 2 : 1) || filters.error) return null;
+  return html`
+    <section class="reasons" aria-label="Reasons">
+      <h2>
+        ${
+          reasons.more
+            ? `Why the newest ${number(reasons.looked_at)} failed`
+            : reasons.looked_at === 1
+              ? "Why it failed"
+              : "Why they failed"
+        }
+      </h2>
+      <ul>
+        ${reasons.found.map(
+          ({ kind, error, jobs, newest_at: newest }) => html`
+            <li>
+              <button type="button" data-do="showReason" data-kind="${kind}" data-error="${error}">
+                <b>${number(jobs)}</b>
+                <span class="of">${kind} <span class="error">${error}</span></span>
+                ${at(newest, "ago")}
+              </button>
+            </li>
+          `,
+        )}
+      </ul>
+    </section>
+  `;
+};
+
+/** What can be done with the chosen jobs. It stays in sight while the list is scrolled. */
+const chosen = (/** @type {View} */ view) => {
+  const { chosen, everything, may, jobs = [], total } = view;
+  if (!everything && chosen.size === 0) return null;
+  const picked = jobs.filter((job) => chosen.has(job.id));
+  const fit = (/** @type {string} */ action) =>
+    everything ? view.fits(action) : picked.some(({ state }) => CHANGEABLE[action].includes(state));
+  const amount = (/** @type {string} */ action) =>
+    everything
+      ? ""
+      : ` (${number(picked.filter(({ state }) => CHANGEABLE[action].includes(state)).length)})`;
+  const offered = [
+    ["retry", "Run again", "primary"],
+    ["cancel", "Cancel", ""],
+  ].filter(([action]) => may.includes(action) && fit(action));
+  return html`
+    <div class="chosen" role="region" aria-label="Chosen jobs">
+      <p role="status">
+        ${
+          everything
+            ? `All ${total === undefined ? "" : `${total} `}jobs of this list are chosen.`
+            : `${number(chosen.size)} chosen.`
+        }
+      </p>
+      ${offered.map(
+        ([action, label, look]) => html`
+          <button type="button" class="${look}" data-do="askMany" data-action="${action}">
+            ${label}${amount(action)}…
+          </button>
+        `,
+      )}
+      ${offered.length === 0 && html`<p class="hint">They can neither run again nor be cancelled.</p>`}
+      ${
+        !everything &&
+        view.more &&
+        html`<button type="button" data-do="chooseEverything">Choose the whole list</button>`
+      }
+      <button type="button" class="quiet" data-do="chooseNone">Clear</button>
+    </div>
+  `;
+};
+
 /** @param {View} view */
 function table(view) {
-  const { jobs, shows, filtered, more, loading } = view;
+  const { jobs, shows, filtered, more, loading, may, chosen, everything } = view;
   if (jobs === undefined) return html`<p class="empty">${loading ? "Loading jobs…" : ""}</p>`;
+  if (jobs.length === 0 && more) {
+    return html`<p class="empty">Nothing found so far. ${further(view)}</p>`;
+  }
   if (jobs.length === 0) {
     return html`
       <p class="empty">
-        ${filtered
-          ? "No job fits these filters. Clear them to see all jobs."
-          : "No jobs yet. They appear here as soon as your app submits one."}
+        ${
+          filtered
+            ? "No job fits these filters. Clear them to see all jobs."
+            : "No jobs yet. They appear here as soon as your app submits one."
+        }
       </p>
     `;
   }
@@ -89,6 +192,19 @@ function table(view) {
     <table class="jobs">
       <thead>
         <tr>
+          ${
+            may.length > 0 &&
+            html`<th scope="col" class="is-choice">
+              <label class="choice">
+                <input
+                  type="checkbox"
+                  data-choose="all"
+                  aria-label="Choose all jobs shown"
+                  ${everything || jobs.every((job) => chosen.has(job.id)) ? "checked" : ""}
+                />
+              </label>
+            </th>`
+          }
           <th scope="col">State</th>
           <th scope="col">Job</th>
           ${shows.tenant && html`<th scope="col">Tenant</th>`}
@@ -101,26 +217,49 @@ function table(view) {
         ${jobs.map((job) => row(job, view))}
       </tbody>
     </table>
-    ${more &&
-    html`<button type="button" class="more" data-do="loadMore">Show older jobs</button>`}
+    ${more && html`<div class="more">${further(view)}</div>`}
   `;
 }
 
+/** A search looks through the queue in steps, and shows what it finds as it goes. */
+const further = (/** @type {View} */ { searching, searched }) =>
+  searching
+    ? html`<span role="status">Looking through older jobs…</span>
+        <button type="button" class="quiet" data-do="stopSearch">Stop</button>`
+    : html`<button type="button" data-do="loadMore">
+        ${searched ? "Search older jobs" : "Show older jobs"}
+      </button>`;
+
 /** @param {Job} job @param {View} view */
-const row = (job, { shows, job: open, now }) => html`
+const row = (job, { shows, job: open, now, may, chosen, everything }) => html`
   <tr data-key="${job.id}" data-do="openJob" data-job="${job.id}" class="${job.state}">
+    ${
+      may.length > 0 &&
+      html`<td class="is-choice">
+        <label class="choice">
+          <input
+            type="checkbox"
+            data-choose="${job.id}"
+            aria-label="Choose ${job.kind} ${job.id.slice(0, 8)}"
+            ${everything || chosen.has(job.id) ? "checked" : ""}
+          />
+        </label>
+      </td>`
+    }
     <td class="is-state">${badge(job.state)}</td>
     <td class="is-job">
-      <button
-        type="button"
-        class="kind"
-        aria-expanded="${String(open?.id === job.id)}"
-        data-do="openJob"
-        data-job="${job.id}"
-      >
-        ${job.kind}
-      </button>
-      ${note(job)}
+      <div>
+        <button
+          type="button"
+          class="kind"
+          aria-expanded="${String(open?.id === job.id)}"
+          data-do="openJob"
+          data-job="${job.id}"
+        >
+          ${job.kind}
+        </button>
+        ${note(job)}
+      </div>
     </td>
     ${shows.tenant && html`<td class="is-tenant">${job.tenant ?? html`<i>none</i>`}</td>`}
     ${shows.owner && html`<td class="is-owner">${job.owner ?? html`<i>none</i>`}</td>`}
@@ -139,29 +278,27 @@ function note(job) {
 /** @param {{ percent: number | null, text: string | null }} progress */
 export const progress = ({ percent, text }) => html`
   <span class="progress">
-    ${percent !== null &&
-    html`<progress max="100" value="${percent}" aria-label="Progress"></progress>
-      <span class="percent">${percent}%</span>`}
+    ${
+      percent !== null &&
+      html`<progress max="100" value="${percent}" aria-label="Progress"></progress>
+        <span class="percent">${percent}%</span>`
+    }
     ${text && html`<span class="step">${text}</span>`}
   </span>
 `;
 
 /** The one time that matters in this state. @param {Job} job @param {number} now */
 export function when(job, now) {
-  const since = (/** @type {string} */ time) =>
-    duration(Math.floor((now - Date.parse(time)) / 1000) * 1000);
   switch (job.state) {
     case "scheduled":
-      return at(job.due_at, html`starts ${ago(job.due_at, now)}`);
+      return at(job.due_at, "starts", now);
     case "waiting":
-      return at(job.due_at, html`for ${since(job.due_at)}`);
-    case "running": {
-      const started = job.started_at ?? job.due_at;
-      return at(started, html`for ${since(started)}`);
-    }
+      return at(job.due_at, "for", now);
+    case "running":
+      return at(job.started_at ?? job.due_at, "for", now);
     case "retrying":
-      return at(job.due_at, html`again ${ago(job.due_at, now)}`);
+      return at(job.due_at, "again", now);
     default:
-      return at(job.finished_at ?? job.due_at, ago(job.finished_at ?? job.due_at, now));
+      return at(job.finished_at ?? job.due_at, "ago", now);
   }
 }

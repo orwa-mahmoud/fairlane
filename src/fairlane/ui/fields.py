@@ -1,6 +1,7 @@
 """Reads the fields of a request, and says which one is wrong."""
 
 from collections.abc import Collection, Mapping
+from dataclasses import dataclass
 from enum import StrEnum
 from http import HTTPStatus
 from typing import Final
@@ -20,6 +21,16 @@ from fairlane.ui.web import RequestError
 LARGEST_NUMBER: Final = 2**63 - 1
 """The largest whole number that every database can compare with."""
 LONGEST_AGE_DAYS: Final = 36_500
+MOST_JOBS_AT_ONCE: Final = 100
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ChosenJob:
+    """A job as somebody saw it in a list."""
+
+    id: str
+    tenant: str | None
+    generation: int
 
 
 def _wrong(message: str) -> RequestError:
@@ -135,6 +146,12 @@ class Body:
     def member[KindT: StrEnum](self, name: str, kind: type[KindT]) -> KindT:
         return _member(kind, name, self._fields.get(name))
 
+    def jobs(self) -> list[ChosenJob]:
+        listed = self._fields.get("jobs")
+        if not isinstance(listed, list) or not 1 <= len(listed) <= MOST_JOBS_AT_ONCE:
+            raise _wrong(f"jobs must be a list of 1 to {MOST_JOBS_AT_ONCE} jobs.")
+        return [_chosen(each) for each in listed]
+
     def ages(self) -> dict[str, float | None]:
         """Read the given ages in days. Null keeps that kind of work for ever."""
         ages: dict[str, float | None] = {}
@@ -147,3 +164,14 @@ class Body:
                 raise _wrong(f"{name} must be a number of days from 0 to {LONGEST_AGE_DAYS}.")
             ages[name] = value
         return ages
+
+
+def _chosen(listed: object) -> ChosenJob:
+    if not isinstance(listed, dict):
+        raise _wrong("Each job needs an id, a tenant and a generation.")
+    fields = Body(listed, ("id", "tenant", "generation"))
+    job_id, tenant = fields.text("id"), listed.get("tenant")
+    if job_id is None:
+        raise _wrong("Each job needs an id.")
+    validate_tenant(tenant)
+    return ChosenJob(id=job_id, tenant=tenant, generation=fields.number("generation"))

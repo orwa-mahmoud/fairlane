@@ -101,7 +101,8 @@ export function connect(base, { headers, credentials }) {
     address.username = address.password = "";
     for (const [name, value] of Object.entries(query)) {
       for (const each of [value].flat()) {
-        if (each !== undefined && each !== null && each !== "") address.searchParams.append(name, String(each));
+        if (each !== undefined && each !== null && each !== "")
+          address.searchParams.append(name, String(each));
       }
     }
     const sent = new Headers(await headers());

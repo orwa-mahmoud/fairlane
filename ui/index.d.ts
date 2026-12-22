@@ -10,6 +10,10 @@ export interface FairlaneUiAttributes {
   theme?: "light" | "dark";
   /** `include` sends the login cookie to an API on another origin. */
   credentials?: "include" | "same-origin";
+  /** `off` keeps the filters and the open job out of the address of your app. */
+  address?: "off";
+  /** The page's keys work everywhere, not only while the focus is inside the element. */
+  shortcuts?: boolean | "";
 }
 
 type Headers = HeadersInit | (() => HeadersInit | Promise<HeadersInit>);

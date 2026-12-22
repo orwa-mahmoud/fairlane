@@ -23,13 +23,19 @@ export const GROUPS = /** @type {const} */ ([
   { name: "Ended", states: ["succeeded", "cancelled"] },
 ]);
 
+export const STATES = GROUPS.flatMap(({ states }) => /** @type {string[]} */ ([...states]));
+
+/** The states that have an error to look into. @type {string[]} */
+export const TROUBLE = ["failed", "uncertain", "retrying"];
+
 /** @param {string} text */
 export const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** @param {string} state */
-export const sign = (state) => html`<svg class="sign" viewBox="0 0 16 16" aria-hidden="true">
-  ${raw(SIGNS[/** @type {State} */ (state)] ?? "")}
-</svg>`;
+export const sign = (state) =>
+  html`<svg class="sign" viewBox="0 0 16 16" aria-hidden="true">
+    ${raw(SIGNS[/** @type {State} */ (state)] ?? "")}
+  </svg>`;
 
 /** @param {string} state */
 export const badge = (state) =>

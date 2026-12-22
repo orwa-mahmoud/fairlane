@@ -4,23 +4,16 @@ import logging
 from collections.abc import Collection
 from dataclasses import dataclass
 from http import HTTPStatus
-from typing import Final
 from urllib.parse import urlsplit
 
 from fairlane.errors import (
     ConfigurationError,
-    FairlaneError,
-    InvalidJobError,
-    InvalidTransitionError,
-    JobNotFoundError,
-    ScheduleNotFoundError,
-    StaleJobError,
     StoreError,
 )
 from fairlane.sdk.client import Client
 from fairlane.sdk.documents import Document
 from fairlane.ui.access import Access, Guard
-from fairlane.ui.api import ROUTES, Call, Route
+from fairlane.ui.api import ROUTES, STATUS_OF, Call, Route
 from fairlane.ui.fields import Body, Query
 from fairlane.ui.live import Live, Stream
 from fairlane.ui.page import page_files, send_file, send_to_folder
@@ -37,15 +30,6 @@ from fairlane.ui.web import (
 )
 
 logger = logging.getLogger("fairlane.ui")
-
-STATUS_OF: Final[dict[type[FairlaneError], HTTPStatus]] = {
-    InvalidJobError: HTTPStatus.BAD_REQUEST,
-    JobNotFoundError: HTTPStatus.NOT_FOUND,
-    ScheduleNotFoundError: HTTPStatus.NOT_FOUND,
-    StaleJobError: HTTPStatus.CONFLICT,
-    InvalidTransitionError: HTTPStatus.CONFLICT,
-}
-"""Errors whose own message tells the user what to do."""
 
 
 def fairlane_ui(

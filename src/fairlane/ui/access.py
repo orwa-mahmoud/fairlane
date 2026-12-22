@@ -1,7 +1,7 @@
 """Asks the application who may do what."""
 
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from http import HTTPStatus
 from typing import Final, Self
@@ -67,9 +67,16 @@ class Access:
 
     guard: Guard
     request: Request
+    answers: dict[tuple[Action, Whose], str | None] = field(default_factory=dict)
+    """What the guard has said. A request about many jobs asks once for each tenant and owner."""
 
     async def user(self, action: Action, whose: Whose) -> str | None:
         """Return the user's name when the guard allows the action, and None when it refuses."""
+        if (action, whose) not in self.answers:
+            self.answers[action, whose] = await self._ask(action, whose)
+        return self.answers[action, whose]
+
+    async def _ask(self, action: Action, whose: Whose) -> str | None:
         name = await self.guard(self.request, action, whose.tenant, whose.owner)
         if name is None:
             return None

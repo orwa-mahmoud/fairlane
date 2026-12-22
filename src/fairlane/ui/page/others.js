@@ -1,6 +1,6 @@
 /** The lists of schedules and workers. */
 
-import { ago, at } from "./format.js";
+import { at } from "./format.js";
 import { html } from "./html.js";
 import { fact, heading, moment } from "./job.js";
 import { capital } from "./states.js";
@@ -52,10 +52,14 @@ function table({ schedules, schedule: open, shows, now }) {
                 </button>
                 <span>${schedule.kind}</span>
               </td>
-              ${shows.tenant &&
-              html`<td class="is-tenant">${schedule.tenant ?? html`<i>none</i>`}</td>`}
-              ${shows.owner &&
-              html`<td class="is-owner">${schedule.owner ?? html`<i>none</i>`}</td>`}
+              ${
+                shows.tenant &&
+                html`<td class="is-tenant">${schedule.tenant ?? html`<i>none</i>`}</td>`
+              }
+              ${
+                shows.owner &&
+                html`<td class="is-owner">${schedule.owner ?? html`<i>none</i>`}</td>`
+              }
               <td><code>${schedule.rule}</code> <span class="zone">${schedule.zone}</span></td>
               <td class="is-when end">${nextRun(schedule, now)}</td>
             </tr>
@@ -71,7 +75,7 @@ export const scheduleKey = ({ tenant, name }) => JSON.stringify([tenant, name]);
 
 /** @param {Schedule} schedule @param {number} now */
 const nextRun = ({ paused, next_run_at: next }, now) =>
-  paused || next === null ? (paused ? "Paused" : "Never") : at(next, ago(next, now));
+  paused || next === null ? (paused ? "Paused" : "Never") : at(next, "ago", now);
 
 const MISSED = /** @type {Record<string, string>} */ ({
   latest: "One run for all of them",
@@ -92,14 +96,22 @@ function scheduleView({ schedule, actions, now, message }) {
     >
       ${heading(name, nextRun(schedule, now), message)}
       <div class="actions">
-        ${actions.includes("pause_schedule") &&
-        html`<button type="button" class="${paused ? "primary" : ""}" data-do="${paused ? "resume" : "pause"}">
-          ${paused ? "Resume" : "Pause"}
-        </button>`}
-        ${actions.includes("delete_schedule") &&
-        html`<button type="button" data-do="ask" data-action="delete_schedule">
-          Delete schedule…
-        </button>`}
+        ${
+          actions.includes("pause_schedule") &&
+          html`<button
+            type="button"
+            class="${paused ? "primary" : ""}"
+            data-do="${paused ? "resume" : "pause"}"
+          >
+            ${paused ? "Resume" : "Pause"}
+          </button>`
+        }
+        ${
+          actions.includes("delete_schedule") &&
+          html`<button type="button" data-do="ask" data-action="delete_schedule">
+            Delete schedule…
+          </button>`
+        }
       </div>
       <dl>
         ${fact("Job", schedule.kind)} ${fact("Tenant", schedule.tenant)}
@@ -159,7 +171,7 @@ export function workersView({ workers, now }) {
                   "GB",
                 )}
               </td>
-              <td class="end">${at(worker.seen_at, ago(worker.seen_at, now))}</td>
+              <td class="end">${at(worker.seen_at, "ago", now)}</td>
             </tr>
           `,
         )}

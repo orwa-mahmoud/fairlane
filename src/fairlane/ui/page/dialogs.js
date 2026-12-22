@@ -1,5 +1,6 @@
 /** The questions that are asked before something changes. */
 
+import { number } from "./format.js";
 import { html } from "./html.js";
 
 /** @typedef {import("./fairlane-ui.js").View} View */
@@ -21,17 +22,31 @@ const PERIODS = /** @type {const} */ ([
 /** @param {View} view */
 export function dialogView({ question, busy }) {
   if (!question) return null;
-  const { title, text, body, confirm, danger } = QUESTIONS[question.action](question);
+  const {
+    title,
+    text,
+    body,
+    confirm,
+    danger,
+    back = "Go back",
+  } = QUESTIONS[question.many ? "many" : question.action](question);
   return html`
     <form method="dialog" data-submit="answer" data-key="${question.action}">
       <h2 id="question">${title}</h2>
       ${text && html`<p>${text}</p>`} ${body}
       ${question.error && html`<p class="notice bad" role="alert">${question.error}</p>`}
       <footer>
-        <button type="button" class="quiet" data-do="closeQuestion">Go back</button>
-        <button type="submit" class="${danger ? "danger" : "primary"}" ${busy ? "disabled" : ""}>
-          ${confirm}
-        </button>
+        <button type="button" class="quiet" data-do="closeQuestion">${back}</button>
+        ${
+          confirm &&
+          html`<button
+            type="submit"
+            class="${danger ? "danger" : "primary"}"
+            ${busy ? "disabled" : ""}
+          >
+            ${confirm}
+          </button>`
+        }
       </footer>
     </form>
   `;
@@ -44,8 +59,81 @@ const reason = html`
   </label>
 `;
 
+/** @param {number} amount */
+const jobs = (amount) => (amount === 1 ? "1 job" : `${number(amount)} jobs`);
+
+/** Many jobs: the question, how far it is, and how each one ended. */
+const manyJobs = (/** @type {NonNullable<View["question"]>} */ { action, many, about = "" }) => {
+  if (!many) throw new TypeError("Nothing was chosen.");
+  const { total, done, changed, refused, running, finished } = many;
+  const again = action === "retry";
+  const outcome = again ? "will run again" : "cancelled or asked to stop";
+  if (done === 0 && !running && !finished) {
+    return {
+      title: `${again ? "Run" : "Cancel"} ${total === undefined ? "all these jobs" : jobs(total)}${again ? " again" : ""}?`,
+      text: `${about} ${again ? "Each job gets new attempts and starts when it is its turn." : "Running jobs are asked to stop. The others will not run."}`,
+      body: reason,
+      confirm: again ? "Run them again" : "Cancel them",
+      danger: !again,
+    };
+  }
+  return {
+    title: finished ? "Done" : running ? "Working…" : "Stopped",
+    body: html`
+      ${
+        total !== undefined &&
+        !finished &&
+        html`<progress
+          max="${total}"
+          value="${Math.min(done, total)}"
+          aria-label="Progress"
+        ></progress>`
+      }
+      <p role="status">
+        ${jobs(changed)} ${outcome}.
+        ${!running && refused.size > 0 && `${jobs(done - changed)} left as ${done - changed === 1 ? "it is" : "they are"}:`}
+      </p>
+      ${
+        !running &&
+        refused.size > 0 &&
+        html`<ul class="refused">
+          ${[...refused].map(([why, amount]) => html`<li><b>${number(amount)}</b> ${why}</li>`)}
+        </ul>`
+      }
+    `,
+    confirm: !finished && !running && "Go on",
+    back: running ? "Stop" : "Close",
+  };
+};
+
+/** @type {[string, string][]} */
+const KEYS = [
+  ["/", "Go to the search"],
+  ["J or ↓", "Next job"],
+  ["K or ↑", "Previous job"],
+  ["Enter", "Open the job"],
+  ["X", "Choose the job"],
+  ["Esc", "Close what is open"],
+  ["R", "Reload"],
+  ["?", "Show these keys"],
+];
+
 /** @type {Record<string, (question: NonNullable<View["question"]>) => any>} */
 const QUESTIONS = {
+  many: manyJobs,
+  keys: () => ({
+    title: "Keys",
+    body: html`<dl class="keys">
+      ${KEYS.map(
+        ([key, meaning]) =>
+          html`<div>
+            <dt><kbd>${key}</kbd></dt>
+            <dd>${meaning}</dd>
+          </div>`,
+      )}
+    </dl>`,
+    back: "Close",
+  }),
   retry: ({ job }) => ({
     title: "Run this job again?",
     text: `${job?.kind} gets new attempts and starts when it is its turn.`,

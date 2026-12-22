@@ -1,13 +1,16 @@
 /** The <fairlane-ui> element: loads what is shown, and does what is clicked. */
 
 import { RequestError, connect } from "./api.js";
+import { NO_FILTERS, read, write } from "./address.js";
 import { dialogView } from "./dialogs.js";
-import { ago, number } from "./format.js";
+import { at, number, tick } from "./format.js";
 import { html, update } from "./html.js";
 import { jobView } from "./job.js";
 import { jobsView } from "./jobs.js";
 import { Live } from "./live.js";
+import { CHANGEABLE, Many, every, these } from "./many.js";
 import { scheduleKey, schedulesView, workersView } from "./others.js";
+import { STATES, TROUBLE } from "./states.js";
 import { STYLE } from "./style.js";
 
 /** @typedef {import("./api.js").Job} Job */
@@ -21,15 +24,31 @@ import { STYLE } from "./style.js";
  * @property {Record<string, number | null>} periods
  * @property {string} [found]
  * @property {string} [error]
+ * @property {Many} [many] The jobs that are changed together.
+ * @property {string} [about] Which jobs these are.
+ * @property {string} [reason]
+ */
+
+/**
+ * @typedef {object} Reasons Why the newest jobs of the list failed.
+ * @property {{ kind: string, error: string, jobs: number, newest_at: string }[]} found
+ * @property {number} looked_at
+ * @property {boolean} more
  */
 
 /** @typedef {ReturnType<FairlaneUi["_view"]>} View */
 
 const PAGE = 50;
+/** The API takes no longer text to filter by. */
+const LONGEST_FILTER = 200;
 /** The most jobs that one request returns. */
 const LARGEST_REQUEST = 500;
 const COUNTS_STOP_AT = 10_000;
 const TYPING_PAUSE = 300;
+/** The picture of the last hour changes slowly. */
+const ACTIVITY_PAUSE = 60_000;
+/** How many names the page remembers for each field, to choose from. */
+const MOST_KNOWN = 200;
 /** How long the page waits before it asks again, while jobs run and while none do. */
 const BUSY_PAUSE = 3_000;
 const QUIET_PAUSE = 15_000;
@@ -40,7 +59,6 @@ const REFUSED = [401, 403];
 /** Answers about a job or a schedule that is no longer there for this user. */
 const GONE = [403, 404];
 /** @typedef {"jobs" | "schedules" | "workers"} Section */
-const NO_FILTERS = { states: /** @type {string[]} */ ([]), job: "", kind: "", tenant: "", owner: "" };
 
 /** A server that renders the app's pages imports this file too, and has no elements. */
 const Element = globalThis.HTMLElement ?? /** @type {typeof HTMLElement} */ (class {});
@@ -50,6 +68,11 @@ let sheet;
 
 export class FairlaneUi extends Element {
   static observedAttributes = ["api", "tenant", "owner"];
+
+  /** What the page changes in the address. The attribute ``address="off"`` leaves it alone. */
+  get _keepsAddress() {
+    return this.getAttribute("address") !== "off";
+  }
 
   /**
    * Headers for every request, for an app whose login is not a cookie.
@@ -63,7 +86,31 @@ export class FairlaneUi extends Element {
   _filters = NO_FILTERS;
   /** @type {Job[] | undefined} */
   _jobs;
-  _more = false;
+  /** Where the list goes on, or null at its end. @type {number | null} */
+  _next = null;
+  /** The search for older jobs that is running. @type {object | undefined} */
+  _search;
+  /** Somebody has stopped the search. */
+  _searchStopped = false;
+  /** The filters have changed, and the list has not yet. */
+  _filtering = false;
+  /** @type {Reasons | undefined} */
+  _reasons;
+  /** @type {import("./activity.js").Period[] | undefined} */
+  _activity;
+  _activityAt = 0;
+  /** On a narrow screen the filters are folded until they are wanted. */
+  _showsFilters = false;
+  _known = { kind: new Set(), error: new Set(), tenant: new Set(), owner: new Set() };
+  /** The jobs that were chosen, to change them together. @type {Set<string>} */
+  _chosen = new Set();
+  /** Every job of the list is chosen, those that are not shown too. */
+  _everything = false;
+  /** Where a choice of several neighbours begins. @type {string | undefined} */
+  _choseLast;
+  /** What the address wants to be open, until it is found. */
+  _wantedJob = "";
+  _wantedSchedule = "";
   /** How many jobs the list may hold. */
   _wanted = PAGE;
   /** The filters that the list was loaded with. @type {string | undefined} */
@@ -101,7 +148,8 @@ export class FairlaneUi extends Element {
   /** How the page learns about changes. The server says it. @type {"sse" | "poll" | "off"} */
   _mode = "off";
   _live = new Live({
-    load: () => this.reload(),
+    // While many jobs are changed, the list would change all the time. It is loaded at the end.
+    load: () => this._question?.many?.running || this.reload(),
     streamed: () => this._section === "jobs",
     pause: () => (this._section === "jobs" && this._counts?.running ? BUSY_PAUSE : QUIET_PAUSE),
     follow: (heard, signal) =>
@@ -134,6 +182,11 @@ export class FairlaneUi extends Element {
     this._dialog.addEventListener("close", () => {
       this._question = undefined;
     });
+    this._dialog.addEventListener("cancel", (event) => {
+      if (!this._question?.many?.running) return;
+      event.preventDefault();
+      this._closeQuestion();
+    });
   }
 
   get _main() {
@@ -145,12 +198,21 @@ export class FairlaneUi extends Element {
   }
 
   connectedCallback() {
-    this._clock = setInterval(() => this._draw(), 1000);
+    this._clock = setInterval(() => tick(this._root), 1000);
+    if (this._keepsAddress) {
+      this._restore();
+      addEventListener("popstate", this._wentBack);
+    }
+    if (this.hasAttribute("shortcuts")) document.addEventListener("keydown", this._pressedOutside);
     this._live.attach();
     this.reload();
   }
 
   disconnectedCallback() {
+    removeEventListener("popstate", this._wentBack);
+    document.removeEventListener("keydown", this._pressedOutside);
+    this._search = undefined;
+    this._question?.many?.stop();
     clearInterval(this._clock);
     clearTimeout(this._typing);
     this._loading?.abort();
@@ -161,6 +223,10 @@ export class FairlaneUi extends Element {
     this._wanted = PAGE;
     this._listed = undefined;
     this._jobs = this._counts = this._schedules = this._workers = this._askedAbout = undefined;
+    this._reasons = this._activity = this._search = undefined;
+    this._activityAt = 0;
+    this._next = null;
+    this._chooseNone();
     this._job = this._schedule = undefined;
     if (!this._sections().includes(this._section)) this._section = "jobs";
     if (this.isConnected) this.reload();
@@ -227,33 +293,82 @@ export class FairlaneUi extends Element {
       this._see(schedules);
       return;
     }
-    const { states, kind, job } = this._filters;
+    const query = this._query();
     const limit = Math.min(LARGEST_REQUEST, this._wanted);
-    const [list, counts] = await Promise.all([
-      this._request("jobs", { query: { ...scope, state: states, kind, id: job, limit }, signal }),
-      this._request("counts", { query: { ...scope, stop_at: COUNTS_STOP_AT }, signal }),
+    /** Shows each part as soon as it is there. @template T @param {Promise<T>} part @param {(answer: T) => void} keep */
+    const show = async (part, keep) => {
+      const answer = await part;
+      if (signal.aborted) return;
+      keep(answer);
+      this._draw();
+    };
+    await Promise.all([
+      show(this._request("jobs", { query: { ...query, limit }, signal }), (list) => {
+        this._list(list, JSON.stringify(query));
+        if (this._wantedJob) this._openWanted();
+      }),
+      show(
+        this._request("counts", { query: { ...scope, stop_at: COUNTS_STOP_AT }, signal }),
+        (answer) => {
+          this._counts = answer.counts;
+        },
+      ),
+      this._isTrouble()
+        ? show(this._request("reasons", { query, signal }), ({ reasons, looked_at, more }) => {
+            this._reasons = { found: reasons, looked_at, more };
+            for (const { error } of reasons) this._remember("error", error);
+          })
+        : (this._reasons = undefined),
+      Date.now() - this._activityAt > ACTIVITY_PAUSE &&
+        show(
+          this._request("activity", { query: { ...scope, stop_at: COUNTS_STOP_AT }, signal }),
+          ({ periods }) => {
+            this._activity = periods;
+            this._activityAt = Date.now();
+          },
+        ),
       this._job && this._refresh(this._loadJob(this._job, signal)),
       this._loadActions(scope, signal),
     ]);
-    this._list(list, JSON.stringify({ ...scope, states, kind, job }));
-    this._counts = counts.counts;
+    this._searchOn();
+  }
+
+  /** The filters as the API takes them. */
+  _query() {
+    const { states, id, kind, error } = this._filters;
+    return { ...this._scope(), state: states, id, kind, error };
+  }
+
+  /** Whether the list shows only jobs that have an error. */
+  _isTrouble() {
+    const { states } = this._filters;
+    return states.length > 0 && states.every((state) => TROUBLE.includes(state));
+  }
+
+  /** @param {keyof FairlaneUi["_known"]} name @param {string | null} value */
+  _remember(name, value) {
+    const known = this._known[name];
+    if (value && known.size < MOST_KNOWN) known.add(value);
   }
 
   /**
-   * Show the newest jobs. Older ones that were asked for stay below them.
+   * Show the newest jobs. Older ones that were found before stay below them.
    * @param {{ jobs: Job[], next_before: number | null }} list @param {string} filters
    */
   _list({ jobs, next_before: next }, filters) {
-    const last = jobs.at(-1);
-    const older =
-      next !== null && last && this._listed === filters
-        ? (this._jobs ?? []).filter((job) => job.sequence < last.sequence)
-        : [];
-    const kept = older.slice(0, this._wanted - jobs.length);
-    this._more = kept.length > 0 ? this._more || kept.length < older.length : next !== null;
+    const same = this._listed === filters && next !== null;
+    const older = same ? (this._jobs ?? []).filter((job) => job.sequence < next) : [];
+    const kept = older.slice(0, Math.max(0, this._wanted - jobs.length));
+    if (kept.length < older.length) this._next = (kept.at(-1) ?? { sequence: next }).sequence;
+    else if (!same || (this._next !== null && this._next > next)) this._next = next;
     this._jobs = [...jobs, ...kept];
     this._listed = filters;
+    this._filtering = false;
     this._see(jobs);
+    if (this._chosen.size > 0) {
+      const shown = new Set(this._jobs.map(({ id }) => id));
+      this._chosen = new Set([...this._chosen].filter((id) => shown.has(id)));
+    }
   }
 
   /** What is open can be deleted meanwhile. The page then goes on without it. */
@@ -325,7 +440,9 @@ export class FairlaneUi extends Element {
   _see(rows) {
     for (const name of /** @type {const} */ (["tenant", "owner"])) {
       this._shows[name] ||= rows.some((row) => row[name] !== null);
+      for (const row of rows) this._remember(name, row[name]);
     }
+    for (const { kind } of rows) this._remember("kind", kind);
   }
 
   _view() {
@@ -333,13 +450,26 @@ export class FairlaneUi extends Element {
       section: this._section,
       sections: this._sections(),
       filters: this._filters,
+      showsFilters: this._showsFilters,
       filtered: Object.values(this._filters).some((value) => value.length > 0),
       shows: {
         tenant: this._shows.tenant && !this.hasAttribute("tenant"),
         owner: this._shows.owner && !this.hasAttribute("owner"),
       },
       jobs: this._jobs,
-      more: this._more,
+      more: this._next !== null,
+      searching: this._search !== undefined,
+      searched: Boolean(this._filters.kind || this._filters.error),
+      filtering: this._filtering,
+      reasons: this._reasons,
+      activity: this._activity,
+      known: this._known,
+      chosen: this._chosen,
+      everything: this._everything,
+      may: Object.keys(CHANGEABLE).filter((action) => this._actions.includes(action)),
+      fits: (/** @type {string} */ action) => this._changeable(action).length > 0,
+      total: this._everything ? this._total(this._filters.states) : undefined,
+      link: this._keepsAddress ? location.href : undefined,
       counts: this._counts,
       countsStopAt: COUNTS_STOP_AT,
       schedules: this._schedules,
@@ -372,7 +502,14 @@ export class FairlaneUi extends Element {
 
   /** @param {Event} event */
   _clicked(event) {
-    const target = /** @type {Element} */ (event.target).closest("[data-do]");
+    const clicked = /** @type {Element} */ (event.target);
+    const box = clicked.closest("input[data-choose]");
+    if (box instanceof HTMLInputElement) {
+      const range = event instanceof MouseEvent && event.shiftKey;
+      return this._choose(box.dataset.choose ?? "", box.checked, range);
+    }
+    if (clicked.closest(".choice")) return;
+    const target = clicked.closest("[data-do]");
     if (!(target instanceof HTMLElement) || target.matches(":disabled")) return;
     const { do: name = "", ...about } = target.dataset;
     this._do(name, about);
@@ -384,6 +521,8 @@ export class FairlaneUi extends Element {
       case "openSection":
         this._section = /** @type {Section} */ (about.section);
         this._job = this._schedule = this._content = this._message = this._error = undefined;
+        this._chooseNone();
+        this._keepAddress(true);
         return this.reload();
       case "reload":
         this._error = undefined;
@@ -397,10 +536,30 @@ export class FairlaneUi extends Element {
             : [...states, state],
         });
       }
+      case "toggleFilters":
+        if (!this._showsFilters) return this._goToFilters();
+        this._showsFilters = false;
+        return this._draw();
       case "clearFilters":
         return this._filter(NO_FILTERS);
+      case "showReason":
+        return this._filter({ kind: about.kind, error: about.error?.slice(0, LONGEST_FILTER) });
       case "loadMore":
         return this._loadMore();
+      case "stopSearch":
+        this._search = undefined;
+        this._searchStopped = true;
+        return this._draw();
+      case "chooseEverything":
+        this._everything = true;
+        return this._draw();
+      case "chooseNone":
+        this._chooseNone();
+        return this._draw();
+      case "askMany":
+        return this._askMany(about.action ?? "");
+      case "copy":
+        return this._copy(about.text ?? "");
       case "openJob":
         return this._openJob(about.job);
       case "openSchedule":
@@ -424,39 +583,234 @@ export class FairlaneUi extends Element {
     this._filters = { ...this._filters, ...change };
     this._wanted = PAGE;
     this._jobs = this._jobs?.slice(0, PAGE);
+    this._reasons = this._search = undefined;
+    this._activityAt = this._scopeOf === JSON.stringify(this._scope()) ? this._activityAt : 0;
+    this._scopeOf = JSON.stringify(this._scope());
+    this._searchStopped = false;
+    this._filtering = true;
+    this._chooseNone();
+    this._keepAddress(false);
     this._draw();
     return this.reload();
   }
 
-  async _loadMore() {
-    const last = this._jobs?.at(-1);
-    const listed = this._listed;
-    if (!last) return;
+  /** The tenant and the owner that the picture of the last hour is about. @type {string | undefined} */
+  _scopeOf;
+
+  _loadMore() {
     this._wanted = (this._jobs?.length ?? 0) + PAGE;
-    await this._try(async () => {
-      const { states, kind, job } = this._filters;
-      const query = { ...this._scope(), state: states, kind, id: job };
-      const list = await this._request("jobs", {
-        query: { ...query, before: last.sequence, limit: PAGE },
+    this._searchStopped = false;
+    return this._searchOn();
+  }
+
+  /** Read older jobs until the list is as long as it may be, step by step. */
+  async _searchOn() {
+    const listed = this._listed;
+    const search = {};
+    const goesOn = () =>
+      this._search === search &&
+      this._listed === listed &&
+      this._next !== null &&
+      (this._jobs?.length ?? 0) < this._wanted;
+    if (this._search || this._searchStopped) return;
+    this._search = search;
+    if (goesOn()) this._draw();
+    while (goesOn()) {
+      const before = this._next;
+      const failed = await this._try(async () => {
+        const list = await this._request("jobs", {
+          query: { ...this._query(), before, limit: PAGE },
+        });
+        // Meanwhile the page may have loaded other jobs, or some of these.
+        if (this._listed !== listed || this._next !== before) return;
+        this._jobs = [...(this._jobs ?? []), ...list.jobs];
+        this._next = list.next_before;
+        this._see(list.jobs);
       });
-      // Meanwhile the page may have loaded other jobs, or some of these.
-      if (this._listed !== listed) return;
-      const shown = this._jobs ?? [];
-      const oldest = shown.at(-1)?.sequence ?? last.sequence;
-      const older = list.jobs.filter((/** @type {Job} */ each) => each.sequence < oldest);
-      this._jobs = [...shown, ...older];
-      this._more = list.next_before !== null;
-      this._see(list.jobs);
+      if (failed) break;
+    }
+    if (this._search !== search) return;
+    this._search = undefined;
+    this._draw();
+  }
+
+  _chooseNone() {
+    this._chosen = new Set();
+    this._everything = false;
+    this._choseLast = undefined;
+  }
+
+  /** @param {string} id The job, or "all" that are shown. @param {boolean} on @param {boolean} range */
+  _choose(id, on, range) {
+    const shown = (this._jobs ?? []).map((job) => job.id);
+    const chosen = new Set(this._everything ? shown : this._chosen);
+    const [one, other] = [shown.indexOf(id), shown.indexOf(this._choseLast ?? "")];
+    const several =
+      id === "all"
+        ? shown
+        : range && other >= 0
+          ? shown.slice(Math.min(one, other), Math.max(one, other) + 1)
+          : [id];
+    for (const each of several) {
+      if (on) chosen.add(each);
+      else chosen.delete(each);
+    }
+    this._chosen = chosen;
+    this._everything = false;
+    this._choseLast = id;
+    this._draw();
+  }
+
+  /** The states of the list in which a job can be changed this way. @param {string} action */
+  _changeable(action) {
+    const { states } = this._filters;
+    return CHANGEABLE[action].filter((state) => states.length === 0 || states.includes(state));
+  }
+
+  /** How many jobs of the list are in these states, when that is known. @param {string[]} states */
+  _total(states) {
+    const { id, kind, error } = this._filters;
+    const wanted = states.length > 0 ? states : STATES;
+    if (this._next === null) {
+      return number((this._jobs ?? []).filter(({ state }) => wanted.includes(state)).length);
+    }
+    const counts = wanted.map((state) => this._counts?.[state] ?? COUNTS_STOP_AT);
+    if (id || kind || error || counts.some((jobs) => jobs >= COUNTS_STOP_AT)) return undefined;
+    return number(counts.reduce((sum, jobs) => sum + jobs, 0));
+  }
+
+  /** @param {string} action */
+  _askMany(action) {
+    const states = this._changeable(action);
+    const picked = (this._jobs ?? []).filter(
+      (job) => this._chosen.has(job.id) && CHANGEABLE[action].includes(job.state),
+    );
+    const total = this._everything ? this._total(states)?.replaceAll(",", "") : picked.length;
+    const query = { ...this._query(), state: states };
+    /** @type {Question} */
+    const question = {
+      action,
+      periods: PERIODS,
+      about: this._everything ? "This is about the whole list, not only the jobs shown." : "",
+      many: new Many(
+        this._everything
+          ? every((place) => this._request("jobs", { query: { ...query, ...place } }))
+          : these(picked),
+        (jobs) => this._request(`jobs/${action}`, { body: { jobs, reason: question.reason } }),
+        total === undefined ? undefined : Number(total),
+      ),
+    };
+    this._question = question;
+    this._draw();
+    this._dialog.showModal();
+  }
+
+  /** @param {Question} question @param {Many} many @param {string | undefined} reason */
+  async _changeMany(question, many, reason) {
+    question.reason ??= reason;
+    question.error = undefined;
+    try {
+      const running = many.run(() => this._draw());
+      this._draw();
+      await running;
+    } catch (error) {
+      if (!(error instanceof RequestError)) throw error;
+      question.error = error.message;
+    }
+    if (many.finished) this._chooseNone();
+    this._draw();
+    await this.reload();
+  }
+
+  /** @param {string} text */
+  async _copy(text) {
+    const button = this._root.activeElement;
+    await navigator.clipboard.writeText(text);
+    if (!(button instanceof HTMLElement)) return;
+    const label = button.textContent;
+    button.textContent = "Copied";
+    setTimeout(() => (button.textContent = label), 1_500);
+  }
+
+  /** What is shown now, as the address tells it. */
+  _shown() {
+    return {
+      section: this._section,
+      filters: this._filters,
+      job: this._job?.id ?? this._wantedJob,
+      schedule: this._schedule ? scheduleKey(this._schedule) : this._wantedSchedule,
+    };
+  }
+
+  /** @param {boolean} place Whether the browser's back button returns to what was shown before. */
+  _keepAddress(place) {
+    if (!this._keepsAddress || !this.isConnected) return;
+    const { href, pathname, search, hash } = write(new URL(location.href), this._shown());
+    if (href === location.href) return;
+    // Without the origin, because a login in the page's own address makes the browser refuse it.
+    const address = pathname + search + hash;
+    // An app's router keeps its own notes in the state.
+    if (place) history.pushState(history.state, "", address);
+    else history.replaceState(history.state, "", address);
+  }
+
+  /** Show what the address says. */
+  _restore() {
+    const { section, filters, job, schedule } = read(new URL(location.href));
+    this._section = this._sections().find((each) => each === section) ?? "jobs";
+    this._filters = filters;
+    this._wanted = PAGE;
+    this._wantedJob = this._job?.id === job ? "" : job;
+    this._wantedSchedule =
+      this._schedule && scheduleKey(this._schedule) === schedule ? "" : schedule;
+    if (!job || this._wantedJob) this._job = this._content = undefined;
+    if (!schedule || this._wantedSchedule) this._schedule = undefined;
+    this._reasons = this._search = this._message = undefined;
+    this._activityAt = 0;
+    this._searchStopped = false;
+    this._chooseNone();
+  }
+
+  _wentBack = () => {
+    const shown = write(new URL(location.href), this._shown()).href;
+    if (shown === location.href) return;
+    this._restore();
+    this.reload();
+  };
+
+  /** Open the job that the address names. It may be older than the list. */
+  async _openWanted() {
+    const id = this._wantedJob;
+    const shown = this._jobs?.find((job) => job.id === id);
+    this._wantedJob = "";
+    if (shown) return this._open(shown);
+    await this._try(async () => {
+      const { jobs } = await this._request("jobs", { query: { ...this._scope(), id } });
+      if (this._job) return;
+      if (jobs.length === 0) {
+        throw new RequestError(
+          404,
+          "The job in the address does not exist, or you may not see it.",
+        );
+      }
+      this._open(jobs[0]);
     });
+    this._keepAddress(false);
   }
 
   /** @param {string | undefined} id */
   async _openJob(id) {
     const job = this._jobs?.find((each) => each.id === id);
-    if (!job) return;
+    if (job) await this._open(job);
+  }
+
+  /** @param {Job} job */
+  async _open(job) {
+    const place = !this._job;
     this._job = job;
     this._history = this._content = this._message = undefined;
     this._explanation = null;
+    this._keepAddress(place);
     this._showDetail();
     await this._try(() => this._loadJob(job));
   }
@@ -465,8 +819,10 @@ export class FairlaneUi extends Element {
   async _openSchedule(key) {
     const schedule = this._schedules?.find((each) => scheduleKey(each) === key);
     if (!schedule) return;
+    const place = !this._schedule;
     this._schedule = schedule;
     this._message = undefined;
+    this._keepAddress(place);
     this._showDetail();
     await this._try(() => this._loadSchedule(schedule));
   }
@@ -484,6 +840,7 @@ export class FairlaneUi extends Element {
   _close() {
     const opener = this._root.querySelector("button.kind[aria-expanded=true]");
     this._job = this._schedule = this._content = this._message = undefined;
+    this._keepAddress(false);
     this._draw();
     if (opener instanceof HTMLElement) opener.focus();
   }
@@ -507,6 +864,7 @@ export class FairlaneUi extends Element {
   }
 
   _closeQuestion() {
+    if (this._question?.many?.running) return this._question.many.stop();
     this._question = undefined;
     this._dialog.close();
   }
@@ -518,6 +876,7 @@ export class FairlaneUi extends Element {
     if (form.dataset.submit !== "answer" || !this._question) return;
     const question = this._question;
     const said = Object.fromEntries(new FormData(form));
+    if (question.many) return this._changeMany(question, question.many, said.reason?.toString());
     this._busy = true;
     question.error = undefined;
     this._draw();
@@ -599,7 +958,10 @@ export class FairlaneUi extends Element {
     await this.reload();
   }
 
-  /** Do something that can fail, and say so on the page. @param {() => Promise<unknown>} work */
+  /**
+   * Do something that can fail, and say so on the page. Returns whether it failed.
+   * @param {() => Promise<unknown>} work
+   */
   async _try(work) {
     try {
       await work();
@@ -609,6 +971,7 @@ export class FairlaneUi extends Element {
       this._error = error.message;
     }
     this._draw();
+    return this._error !== undefined;
   }
 
   /** @param {Event} event */
@@ -620,6 +983,7 @@ export class FairlaneUi extends Element {
       if (this._question.action === "clean_up") this._question.found = undefined;
       return;
     }
+    if (!(input.name in NO_FILTERS)) return;
     clearTimeout(this._typing);
     this._filters = { ...this._filters, [input.name]: input.value.trim() };
     this._typing = setTimeout(() => this._filter({}), TYPING_PAUSE);
@@ -633,11 +997,61 @@ export class FairlaneUi extends Element {
       this._close();
       return;
     }
-    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (!step || !target.matches("button.kind")) return;
-    const kinds = /** @type {HTMLElement[]} */ ([...this._root.querySelectorAll("button.kind")]);
-    kinds[kinds.indexOf(target) + step]?.focus();
+    if (target.matches("button.kind") && this._move({ ArrowDown: 1, ArrowUp: -1 }[event.key])) {
+      event.preventDefault();
+      return;
+    }
+    if (!target.matches("input, pre") && !this._question) this._shortcut(event);
+  }
+
+  _goToFilters() {
+    this._showsFilters = true;
+    this._draw();
+    /** @type {HTMLElement | null} */ (this._root.querySelector(".filters input"))?.focus();
+  }
+
+  /** On a page of its own the keys work wherever the focus is. */
+  _pressedOutside = (/** @type {KeyboardEvent} */ event) => {
+    if (event.target === document.body) this._shortcut(event);
+  };
+
+  /** @param {KeyboardEvent} event */
+  _shortcut(event) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const focused = this._root.activeElement?.closest("tr")?.querySelector("[data-choose]");
+    switch (event.key) {
+      case "/":
+        this._goToFilters();
+        break;
+      case "j":
+      case "k":
+        this._move(event.key === "j" ? 1 : -1);
+        break;
+      case "x":
+        if (focused instanceof HTMLElement) focused.click();
+        break;
+      case "r":
+        this._do("reload", {});
+        break;
+      case "?":
+        this._ask({ action: "keys" });
+        break;
+      default:
+        return;
+    }
     event.preventDefault();
+  }
+
+  /** Go to the next or the previous row, from the open one when none has the focus. */
+  _move(/** @type {number | undefined} */ step) {
+    if (!step) return false;
+    const rows = /** @type {HTMLElement[]} */ ([...this._root.querySelectorAll("button.kind")]);
+    const row = this._root.activeElement?.closest("tr")?.querySelector("button.kind");
+    const from = rows.findIndex((each) => (row ? each === row : each.ariaExpanded === "true"));
+    const next = from < 0 ? rows[0] : rows[from + step];
+    next?.focus();
+    next?.scrollIntoView({ block: "nearest" });
+    return true;
   }
 }
 
@@ -659,24 +1073,39 @@ const frame = (view) => html`
       )}
     </nav>
     <p class="fresh">
-      ${view.loadedAt &&
-      html`<span class="age">Updated ${ago(new Date(view.loadedAt).toISOString(), view.now)}</span>`}
+      ${
+        view.loadedAt &&
+        html`<span class="age">Updated ${at(new Date(view.loadedAt).toISOString(), "ago")}</span>`
+      }
+      <button
+        type="button"
+        class="icon keys-help"
+        data-do="ask"
+        data-action="keys"
+        aria-label="Keys"
+      >
+        ?
+      </button>
       <button type="button" class="icon" data-do="reload" aria-label="Reload">
         <svg viewBox="0 0 16 16" aria-hidden="true">
           <path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5V5h-2.5" />
         </svg>
       </button>
-      ${view.section === "jobs" &&
-      view.canCleanUp &&
-      html`<button type="button" class="quiet" data-do="ask" data-action="clean_up">
-        Clean up…
-      </button>`}
+      ${
+        view.section === "jobs" &&
+        view.canCleanUp &&
+        html`<button type="button" class="quiet" data-do="ask" data-action="clean_up">
+          Clean up…
+        </button>`
+      }
     </p>
   </div>
   ${view.error && html`<p class="notice bad" role="alert">${view.error}</p>`}
-  ${view.message &&
-  !(view.job || view.schedule) &&
-  html`<p class="notice" role="status">${view.message}</p>`}
+  ${
+    view.message &&
+    !(view.job || view.schedule) &&
+    html`<p class="notice" role="status">${view.message}</p>`
+  }
   <div data-key="${view.section}">
     ${view.section === "jobs" && jobsView(view)}
     ${view.section === "schedules" && schedulesView(view)}

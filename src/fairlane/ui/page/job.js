@@ -1,6 +1,6 @@
 /** One job: what it is, why it waits, what can be done, its data and its history. */
 
-import { ago, at, duration, exact } from "./format.js";
+import { at, duration } from "./format.js";
 import { html } from "./html.js";
 import { progress, when } from "./jobs.js";
 import { badge, capital } from "./states.js";
@@ -9,20 +9,23 @@ import { badge, capital } from "./states.js";
 /** @typedef {import("./fairlane-ui.js").View} View */
 
 /** @param {View} view */
-export function jobView({ job, history, explanation, content, actions, now, message }) {
+export function jobView({ job, history, explanation, content, actions, now, message, link }) {
   if (!job) return null;
   return html`
     <section class="detail" data-key="${job.id}" aria-label="Job ${job.kind}" tabindex="-1">
-      ${heading(job.kind, html`${badge(job.state)} ${when(job, now)}`, message)}
+      ${heading(
+        job.kind,
+        html`${badge(job.state)} ${when(job, now)} ${link && copy("Copy link", link)}`,
+        message,
+      )}
       ${job.progress && html`<div class="big-progress">${progress(job.progress)}</div>`}
       ${job.error && html`<p class="error ${job.state}">${job.error}</p>`}
       ${explanation && html`<p>${explanation.summary}</p>`} ${buttons(job, actions)}
       <dl>
-        ${fact("Id", html`<code>${job.id}</code>`)} ${fact("Tenant", job.tenant)}
-        ${fact("Owner", job.owner)} ${fact("Lane", capital(job.lane))}
+        ${fact("Id", html`<code>${job.id}</code> ${copy("Copy id", job.id)}`)}
+        ${fact("Tenant", job.tenant)} ${fact("Owner", job.owner)} ${fact("Lane", capital(job.lane))}
         ${fact("Priority", job.priority)}
-        ${fact("Attempts", `${job.attempts} of ${job.attempt_limit}`)}
-        ${fact("Worker", job.worker)}
+        ${fact("Attempts", `${job.attempts} of ${job.attempt_limit}`)} ${fact("Worker", job.worker)}
         ${fact("Order", job.ordering_key && html`<code>${job.ordering_key}</code>`)}
         ${fact("Repeat key", job.idempotency_key && html`<code>${job.idempotency_key}</code>`)}
         ${fact("Trace", job.correlation_id && html`<code>${job.correlation_id}</code>`)}
@@ -53,6 +56,11 @@ export const heading = (name, line, message) => html`
   ${message && html`<p class="notice" role="status">${message}</p>`}
 `;
 
+/** Browsers let a page copy only where the connection is safe. @param {string} label @param {string} text */
+const copy = (label, text) =>
+  globalThis.navigator?.clipboard &&
+  html`<button type="button" class="copy" data-do="copy" data-text="${text}">${label}</button>`;
+
 /** Each action with its button and the states of a job in which it means something. */
 const ACTIONS = /** @type {[string, string, string[]][]} */ ([
   ["resolve", "Resolve…", ["uncertain"]],
@@ -63,7 +71,9 @@ const ACTIONS = /** @type {[string, string, string[]][]} */ ([
 /** @param {Job} job @param {string[]} allowed */
 const buttons = (job, allowed) => {
   if (job.cancel_requested && job.state === "running") {
-    return html`<p>The job was asked to stop. Its worker ends it as soon as the handler allows.</p>`;
+    return html`<p>
+      The job was asked to stop. Its worker ends it as soon as the handler allows.
+    </p>`;
   }
   const offered = ACTIONS.filter(
     ([action, , states]) => allowed.includes(action) && states.includes(job.state),
@@ -97,7 +107,7 @@ export const fact = (name, value) =>
     : null;
 
 /** @param {string} name @param {string | null} time */
-export const moment = (name, time) => fact(name, time && at(time, exact(time)));
+export const moment = (name, time) => fact(name, time && at(time, "exact"));
 
 /** @param {Job} job @param {View["content"]} content */
 function data(job, content) {
@@ -109,9 +119,11 @@ function data(job, content) {
   return html`
     <h3>Input</h3>
     <pre tabindex="0">${JSON.stringify(content.payload, null, 2)}</pre>
-    ${job.state === "succeeded" &&
-    html`<h3>Result</h3>
-      <pre tabindex="0">${JSON.stringify(content.result, null, 2)}</pre>`}
+    ${
+      job.state === "succeeded" &&
+      html`<h3>Result</h3>
+        <pre tabindex="0">${JSON.stringify(content.result, null, 2)}</pre>`
+    }
   `;
 }
 
@@ -134,23 +146,23 @@ function timeline(history, now) {
   if (history.length === 0) return html`<p class="empty">Nothing has happened yet.</p>`;
   return html`
     <ol class="timeline">
-      ${history
-        .toReversed()
-        .map(
-          (entry) => html`
-            <li class="${entry.event}">
-              <p>
-                <strong>${EVENTS[entry.event] ?? capital(entry.event.replaceAll("_", " "))}</strong>
-                ${at(entry.at, ago(entry.at, now))}
-              </p>
-              ${entry.note && html`<p class="note">${entry.note}</p>`}
-              <p class="by">
-                ${entry.actor}${entry.started_at &&
-                html`, after ${duration(Date.parse(entry.at) - Date.parse(entry.started_at))}`}
-              </p>
-            </li>
-          `,
-        )}
+      ${history.toReversed().map(
+        (entry) => html`
+          <li class="${entry.event}">
+            <p>
+              <strong>${EVENTS[entry.event] ?? capital(entry.event.replaceAll("_", " "))}</strong>
+              ${at(entry.at, "ago", now)}
+            </p>
+            ${entry.note && html`<p class="note">${entry.note}</p>`}
+            <p class="by">
+              ${entry.actor}${
+                entry.started_at &&
+                html`, after ${duration(Date.parse(entry.at) - Date.parse(entry.started_at))}`
+              }
+            </p>
+          </li>
+        `,
+      )}
     </ol>
   `;
 }

@@ -1,7 +1,9 @@
 """What each address of the API does, through the same client an application uses."""
 
-from collections.abc import Awaitable, Callable, Mapping
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields, replace
+from functools import partial
 from http import HTTPMethod, HTTPStatus
 from typing import Final
 
@@ -9,7 +11,14 @@ from fairlane.domain.jobs.entities import ALL, Job, JobState, Resolution
 from fairlane.domain.jobs.policies import SETTLED
 from fairlane.domain.jobs.retention import Retention
 from fairlane.domain.schedules.entities import StoredSchedule
-from fairlane.errors import JobNotFoundError, ScheduleNotFoundError, StaleJobError
+from fairlane.errors import (
+    FairlaneError,
+    InvalidJobError,
+    InvalidTransitionError,
+    JobNotFoundError,
+    ScheduleNotFoundError,
+    StaleJobError,
+)
 from fairlane.sdk.client import Client, audit_logger, whose_work
 from fairlane.sdk.documents import (
     Document,
@@ -21,13 +30,36 @@ from fairlane.sdk.documents import (
     worker_document,
 )
 from fairlane.ui.access import EVERYONE, Access, Action, Whose
-from fairlane.ui.fields import Body, Query
+from fairlane.ui.fields import Body, ChosenJob, Query
 from fairlane.ui.live import Live, Stream
+from fairlane.ui.reasons import reasons
 from fairlane.ui.web import RequestError
 
 JOB_ACTIONS: Final = (Action.VIEW_DATA, Action.RETRY, Action.CANCEL, Action.RESOLVE)
 SCHEDULE_ACTIONS: Final = (Action.PAUSE_SCHEDULE, Action.DELETE_SCHEDULE)
 JOBS_ON_A_PAGE: Final = 50
+JOBS_SEARCHED_AT_ONCE: Final = 50_000
+SEARCH_SECONDS: Final = 0.1
+"""How long one request looks for jobs that no index finds. The next request goes on."""
+JOBS_WITH_REASONS: Final = 500
+REASONS: Final = 8
+JOBS_COUNTED: Final = 10_000
+"""Of one state in one period of the last hour. The number then means at least that many."""
+
+STATUS_OF: Final[dict[type[FairlaneError], HTTPStatus]] = {
+    InvalidJobError: HTTPStatus.BAD_REQUEST,
+    JobNotFoundError: HTTPStatus.NOT_FOUND,
+    ScheduleNotFoundError: HTTPStatus.NOT_FOUND,
+    StaleJobError: HTTPStatus.CONFLICT,
+    InvalidTransitionError: HTTPStatus.CONFLICT,
+}
+"""Errors whose own message tells the user what to do."""
+REFUSALS: Final[dict[type[FairlaneError], str]] = {
+    JobNotFoundError: "They are no longer there.",
+    StaleJobError: "They changed after the list was loaded.",
+    InvalidTransitionError: "Their state does not allow it.",
+}
+"""Why some of many jobs were left as they are."""
 NOT_VISIBLE: Final = "It does not exist, or you are not allowed to see it."
 
 
@@ -69,22 +101,29 @@ async def follow_changes(call: Call) -> Stream:
 
 
 async def list_jobs(call: Call) -> Document:
-    whose, limit = call.query.whose(), call.query.number("limit") or JOBS_ON_A_PAGE
-    states, kind = call.query.members("state", JobState), call.query.text("kind")
-    job_id = call.query.text("id")
-    before = call.query.number("before")
-    await call.access.require(Action.VIEW, whose)
-    jobs = await call.client.jobs(
-        tenant=whose.tenant,
-        owner=call.query.owner(),
-        states=states,
-        kind=kind,
-        job_id=job_id,
-        before=before,
-        limit=limit,
-    )
-    more = jobs[-1].sequence if len(jobs) == limit else None
+    limit = call.query.number("limit") or JOBS_ON_A_PAGE
+    jobs, more = await _wanted_jobs(call, limit)
     return {"jobs": [job_document(job) for job in jobs], "next_before": more}
+
+
+async def show_reasons(call: Call) -> Document:
+    """Put the newest jobs of a list together by the reason why they failed."""
+    jobs, more = await _wanted_jobs(call, JOBS_WITH_REASONS)
+    found = [
+        {**asdict(reason), "newest_at": reason.newest_at.isoformat()} for reason in reasons(jobs)
+    ]
+    return {"reasons": found[:REASONS], "looked_at": len(jobs), "more": more is not None}
+
+
+async def show_activity(call: Call) -> Document:
+    whose, stop_at = call.query.whose(), call.query.number("stop_at")
+    await call.access.require(Action.VIEW, whose)
+    periods = await call.client.activity(
+        tenant=whose.tenant, owner=call.query.owner(), stop_at=stop_at or JOBS_COUNTED
+    )
+    return {
+        "periods": [{**asdict(each), "starts_at": each.starts_at.isoformat()} for each in periods]
+    }
 
 
 async def count_jobs(call: Call) -> Document:
@@ -123,6 +162,48 @@ async def retry_job(call: Call) -> Document:
     user = await call.access.require(Action.RETRY, Whose.stored(job.submission))
     _require_unchanged(job, generation)
     return {"job": job_document(await call.client.retry(job, actor=user, reason=reason))}
+
+
+async def retry_jobs(call: Call) -> Document:
+    """Retry each job that is still as it was listed, and say how each one ended."""
+    reason = call.body.text("reason")
+
+    async def retry(chosen: ChosenJob) -> Job:
+        job = await _readable_job(call, chosen.id, chosen.tenant)
+        user = await call.access.require(Action.RETRY, Whose.stored(job.submission))
+        _require_unchanged(job, chosen.generation)
+        return await call.client.retry(job, actor=user, reason=reason)
+
+    return await _each(call.body.jobs(), retry)
+
+
+async def cancel_jobs(call: Call) -> Document:
+    """Cancel each job, and say how each one ended."""
+    reason = call.body.text("reason")
+
+    async def cancel(chosen: ChosenJob) -> Job:
+        job = await _readable_job(call, chosen.id, chosen.tenant)
+        user = await call.access.require(Action.CANCEL, Whose.stored(job.submission))
+        return await call.client.cancel(job.id, tenant=chosen.tenant, actor=user, reason=reason)
+
+    return await _each(call.body.jobs(), cancel)
+
+
+async def _each(
+    chosen: Sequence[ChosenJob], change: Callable[[ChosenJob], Awaitable[Job]]
+) -> Document:
+    """Change one job after the other. One that is refused does not keep the others from it."""
+    ended: list[Document] = []
+    for each in chosen:
+        state, error = None, None
+        try:
+            state = (await change(each)).state.value
+        except RequestError as exc:
+            error = str(exc)
+        except tuple(REFUSALS) as exc:
+            error = next(text for kind, text in REFUSALS.items() if isinstance(exc, kind))
+        ended.append({"id": each.id, "state": state, "error": error})
+    return {"jobs": ended}
 
 
 async def cancel_job(call: Call) -> Document:
@@ -201,13 +282,53 @@ async def clean_up(call: Call) -> Document:
     return asdict(await call.client.clean_up(retention, tenant=tenant))
 
 
+async def _wanted_jobs(call: Call, limit: int) -> tuple[Sequence[Job], int | None]:
+    """Read the newest jobs that fit the filters, and where to go on.
+
+    No index finds a kind or an error. The queue is searched in steps, so that a rare one among
+    millions of jobs neither keeps the user waiting nor the database busy for long.
+    """
+    whose, before = call.query.whose(), call.query.number("before")
+    kind, error, job_id = (call.query.text(name) for name in ("kind", "error", "id"))
+    search = partial(
+        call.client.jobs,
+        tenant=whose.tenant,
+        owner=call.query.owner(),
+        states=call.query.members("state", JobState),
+        kind=kind,
+        error=error,
+        job_id=job_id,
+    )
+    await call.access.require(Action.VIEW, whose)
+    if job_id is not None or (kind is None and error is None):
+        jobs = await search(before=before, limit=limit)
+        return jobs, jobs[-1].sequence if len(jobs) == limit else None
+    if before is None:
+        newest = await call.client.jobs(tenant=ALL, limit=1)
+        before = newest[0].sequence + 1 if newest else 1
+    ends_at = time.monotonic() + SEARCH_SECONDS
+    found: list[Job] = []
+    while before > 1:
+        after = max(0, before - 1 - JOBS_SEARCHED_AT_ONCE)
+        found += await search(before=before, after=after, limit=limit - len(found))
+        if len(found) == limit:
+            return found, found[-1].sequence
+        before = after + 1
+        if time.monotonic() > ends_at:
+            break
+    return found, before if before > 1 else None
+
+
 async def _visible_job(call: Call) -> Job:
+    return await _readable_job(call, call.query.required("id"), call.query.tenant())
+
+
+async def _readable_job(call: Call, job_id: str, tenant: str | None) -> Job:
     """Read the job and let the guard judge its stored tenant and owner.
 
     Somebody who may not see all work of the tenant gets the same answer for a job that does not
     exist as for one that belongs to somebody else.
     """
-    job_id, tenant = call.query.required("id"), call.query.tenant()
     job = await call.client.get(job_id, tenant=tenant)
     whose = Whose(tenant, ALL) if job is None else Whose.stored(job.submission)
     await call.access.require(Action.VIEW, whose, refusal=NOT_VISIBLE)
@@ -262,6 +383,7 @@ def _require_unchanged(job: Job, generation: int) -> None:
 
 
 _WHOSE: Final = ("tenant", "all_tenants", "owner")
+_FILTERS: Final = (*_WHOSE, "state", "kind", "error", "id")
 _JOB: Final = ("id", "tenant")
 _SCHEDULE: Final = ("name", "tenant")
 _CLEANUP: Final = ("tenant", "all_tenants")
@@ -270,9 +392,11 @@ _AGES: Final = tuple(field.name for field in fields(Retention))
 ROUTES: Final[Mapping[str, Mapping[str, Route]]] = {
     "/api/actions": {HTTPMethod.GET: Route(show_actions, _WHOSE)},
     "/api/changes": {HTTPMethod.GET: Route(follow_changes, _WHOSE)},
-    "/api/jobs": {
-        HTTPMethod.GET: Route(list_jobs, (*_WHOSE, "state", "kind", "id", "before", "limit"))
-    },
+    "/api/jobs": {HTTPMethod.GET: Route(list_jobs, (*_FILTERS, "before", "limit"))},
+    "/api/jobs/retry": {HTTPMethod.POST: Route(retry_jobs, (), ("jobs", "reason"))},
+    "/api/jobs/cancel": {HTTPMethod.POST: Route(cancel_jobs, (), ("jobs", "reason"))},
+    "/api/reasons": {HTTPMethod.GET: Route(show_reasons, _FILTERS)},
+    "/api/activity": {HTTPMethod.GET: Route(show_activity, (*_WHOSE, "stop_at"))},
     "/api/counts": {HTTPMethod.GET: Route(count_jobs, (*_WHOSE, "stop_at"))},
     "/api/job": {HTTPMethod.GET: Route(show_job, _JOB)},
     "/api/job/data": {HTTPMethod.GET: Route(show_data, _JOB)},

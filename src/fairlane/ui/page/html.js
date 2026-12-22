@@ -9,6 +9,19 @@ class Markup {
   }
 }
 
+/** The fixed parts of each template without their indentation. @type {WeakMap<object, string[]>} */
+const SHORT = new WeakMap();
+
+/** @param {TemplateStringsArray} parts */
+function shortened(parts) {
+  let short = SHORT.get(parts);
+  if (!short) {
+    short = parts.map((part) => part.replace(/\s*\n\s*/g, " "));
+    SHORT.set(parts, short);
+  }
+  return short;
+}
+
 /**
  * Build markup. Every value is escaped, unless it was built by this function too.
  * Null, undefined and false leave nothing behind.
@@ -17,7 +30,7 @@ class Markup {
  */
 export function html(parts, ...values) {
   return new Markup(
-    parts.reduce((text, part, index) => text + written(values[index - 1]) + part),
+    shortened(parts).reduce((text, part, index) => text + written(values[index - 1]) + part),
   );
 }
 
@@ -61,7 +74,8 @@ function matchChildren(parent, wanted) {
     } else {
       if (place && found === place) place = place.nextSibling;
       else parent.insertBefore(found, place);
-      matchNode(found, next);
+      // A long list has many rows, and few of them have changed.
+      if (!key || !found.isEqualNode(next)) matchNode(found, next);
     }
   }
   while (place) {
@@ -85,7 +99,8 @@ function matchNode(node, wanted) {
     if (node.getAttribute(name) !== value) node.setAttribute(name, value);
   }
   matchChildren(node, wanted);
-  if (node instanceof HTMLInputElement && !node.matches(":focus")) {
-    node.value = wanted.getAttribute("value") ?? "";
+  if (node instanceof HTMLInputElement) {
+    if (node.type === "checkbox") node.checked = wanted.hasAttribute("checked");
+    else if (!node.matches(":focus")) node.value = wanted.getAttribute("value") ?? "";
   }
 }

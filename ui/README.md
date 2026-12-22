@@ -79,10 +79,14 @@ When your login is a header, set the `headers` property to an object or to a fun
 | `tenant` | Only the work of this tenant. |
 | `owner` | Only the work that was started for this user, for a "my jobs" page. |
 | `theme` | `light` or `dark`. Without it the page follows your app's `color-scheme`. |
+| `address` | `off` keeps the filters and the open job out of your app's address. |
+| `shortcuts` | The page's keys work everywhere on your page, not only while the focus is inside the element. |
 
 `tenant` and `owner` set what the page shows. Your guard still decides about every request.
 
 `element.reload()` loads the page's list again and keeps the filters and the open job.
+
+The page keeps its filters and the open job in the address, in fields that start with `fl-`. A copied address opens the same view, and the Back button closes the open job. Your app's own path and fields stay as they are.
 
 ## Live updates
 
