@@ -3,6 +3,25 @@
 Every command reads `FAIRLANE_DATABASE_URL` or `--database`. Put `--json` before the command for
 output that other programs can read. Each command is also a method of `Client`.
 
+## Use the admin page
+
+```sh
+export FAIRLANE_UI_PASSWORD='a long password of yours'
+fairlane ui
+```
+
+Open `http://127.0.0.1:8000/` and log in as `admin`. The page lists jobs, schedules and workers, shows
+the progress and the history of a job, and has a button for each repair on this page. It needs
+`fairlane[ui]`.
+
+- `FAIRLANE_UI_USER` sets another name. `--host 0.0.0.0` listens on every address, and `--port` sets
+  the port.
+- `--hide-data` keeps payloads and results out of every answer.
+- The password travels with each request, so put a proxy with HTTPS in front of a page that others
+  can reach.
+- To use your own login and rules, mount the page
+  [in your own app](https://fairlane.orwamahmoud.com/features/admin-page-in-your-app/).
+
 ## Find out why a job is not running
 
 ```sh

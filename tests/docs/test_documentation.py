@@ -120,6 +120,16 @@ def test_readme_quickstart_works_as_written(tmp_path: Path) -> None:
             ],
         ),
         ("tenants.py", ["globex: 1 job finished after 0.", "of 100 jobs still wait"]),
+        ("progress.py", ["% Read page ", 'succeeded: "Read 12 pages"']),
+        (
+            "without_tenants.py",
+            [
+                "without a tenant: clean-files\n",
+                "of acme: report\n",
+                "of user-17: report\n",
+                "asked for without its tenant: None",
+            ],
+        ),
         ("reports.py", ["reply after 0.", "report: succeeded", 'kind="reply"']),
     ],
 )

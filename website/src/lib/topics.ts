@@ -5,6 +5,7 @@ export const TOPICS = {
     safety: "Safe work",
     time: "Scheduling",
     operation: "Operations",
+    admin: "Admin page",
   },
   Guides: {
     choosing: "Choose a queue",

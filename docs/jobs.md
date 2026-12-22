@@ -112,6 +112,8 @@ async def read_document(context: JobContext, document: Document) -> None:
 - A new attempt starts without progress. Progress that cannot be saved never fails the job.
 - Everyone who may see the job can read the text. Keep private data out of it.
 
+A complete program: [progress.py](../examples/progress.py).
+
 ## Work that must not happen twice
 
 **A handler can run more than once.** A worker may die after acting and before recording it. There

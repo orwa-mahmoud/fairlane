@@ -116,9 +116,9 @@
      "name": "jobs",
      "text": [
       "List the jobs of a tenant, or those without one, newest first.",
-      "Give ``tenant=ALL`` for every tenant and the jobs without one. ``owner`` keeps only the jobs that were started for that user. Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``, and those that need a decision are ``uncertain``."
+      "Give ``tenant=ALL`` for every tenant and the jobs without one. ``owner`` keeps only the jobs that were started for that user, and ``job_id`` only that job. Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``, and those that need a decision are ``uncertain``."
      ],
-     "signature": "await jobs(\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    before: int | None = None,\n    limit: int = 50,\n) -> Sequence[Job]"
+     "signature": "await jobs(\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    job_id: str | None = None,\n    before: int | None = None,\n    limit: int = 50,\n) -> Sequence[Job]"
     },
     {
      "name": "counts",
@@ -1594,6 +1594,90 @@
    ]
   },
   {
+   "name": "Action",
+   "text": [
+    "What a user wants to do. A guard compares it with what the user may do."
+   ],
+   "members": [
+    {
+     "name": "VIEW",
+     "value": "view",
+     "text": "See jobs, their progress and history, schedules, workers and counts."
+    },
+    {
+     "name": "VIEW_DATA",
+     "value": "view_data",
+     "text": "See what a job was given and what it returned."
+    },
+    {
+     "name": "RETRY",
+     "value": "retry",
+     "text": "Give a failed job new attempts."
+    },
+    {
+     "name": "CANCEL",
+     "value": "cancel",
+     "text": "Cancel a job, or ask a running one to stop."
+    },
+    {
+     "name": "RESOLVE",
+     "value": "resolve",
+     "text": "Say what really happened to an uncertain job."
+    },
+    {
+     "name": "PAUSE_SCHEDULE",
+     "value": "pause_schedule",
+     "text": "Pause a schedule or resume it."
+    },
+    {
+     "name": "DELETE_SCHEDULE",
+     "value": "delete_schedule",
+     "text": "End a schedule."
+    },
+    {
+     "name": "CLEAN_UP",
+     "value": "clean_up",
+     "text": "Count the finished work that is old enough to delete, and delete it."
+    }
+   ]
+  },
+  {
+   "name": "Request",
+   "text": [
+    "What the browser sent, so that a guard can find out who is asking."
+   ],
+   "fields": [
+    {
+     "name": "scope",
+     "type": "Message",
+     "text": "The ASGI scope. Frameworks build their own request from it, for example ``starlette.requests.Request(request.scope)``."
+    }
+   ],
+   "methods": [
+    {
+     "name": "method",
+     "text": [
+      "The HTTP method in capital letters."
+     ],
+     "type": "str"
+    },
+    {
+     "name": "path",
+     "text": [
+      "The path below the address that the application is mounted at."
+     ],
+     "type": "str"
+    },
+    {
+     "name": "header",
+     "text": [
+      "Return a header, whatever the case of its name, or None when it was not sent."
+     ],
+     "signature": "header(name: str) -> str | None"
+    }
+   ]
+  },
+  {
    "name": "JobSubmission",
    "text": [
     "Everything a caller decides about a job. It never changes after submission."
@@ -1794,6 +1878,16 @@
     "Return the next ``count`` runs, computed exactly as the runtime does."
    ],
    "signature": "preview(\n    recurrence: Recurrence,\n    after: datetime,\n    count: int,\n) -> list[datetime]"
+  },
+  {
+   "name": "fairlane_ui",
+   "text": [
+    "Return the admin page and its API as an ASGI application, to mount at your own address.",
+    "The page is at that address, and the API is below ``api/``. The page's files hold no jobs, so they are sent to everybody. Everything about a job comes from the API.",
+    "``guard`` is asked before every action whether the user behind the request may take it. An error that it raises goes on to your framework, so it can also send a user to your login.",
+    "Requests that a page of another website sends are refused. When your own pages have another address than the API, name theirs in ``origins``, such as ``https://app.example.com``."
+   ],
+   "signature": "fairlane_ui(\n    client: Client,\n    *,\n    guard: Guard,\n    origins: Collection[str] = (),\n) -> Application"
   }
  ],
  "errors": [
@@ -2595,6 +2689,33 @@
     {
      "name": "--all-tenants",
      "text": "the rows of every tenant",
+     "required": false
+    }
+   ]
+  },
+  {
+   "name": "fairlane ui",
+   "text": [
+    "show the jobs in a browser until stopped. Set a password in FAIRLANE_UI_PASSWORD, and a name in FAIRLANE_UI_USER if it is not to be admin."
+   ],
+   "options": [
+    {
+     "name": "--host",
+     "text": "the address to listen on, 0.0.0.0 for every one",
+     "required": false,
+     "value": "HOST",
+     "default": "127.0.0.1"
+    },
+    {
+     "name": "--port",
+     "text": "the port to listen on",
+     "required": false,
+     "value": "PORT",
+     "default": "8000"
+    },
+    {
+     "name": "--hide-data",
+     "text": "never send the payload or the result of a job",
      "required": false
     }
    ]

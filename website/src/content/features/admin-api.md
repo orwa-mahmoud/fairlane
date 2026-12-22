@@ -1,0 +1,142 @@
+---
+order: 3
+topic: admin
+label: Admin API
+title: "Job queue API for your own admin frontend"
+description: "Build your own page for background jobs: list, count, retry, cancel and resolve jobs over HTTP and JSON, with your own login and rules on every request."
+answer: "Mount fairlane_ui in your app and call the addresses below its api/ path. They return JSON, and your guard is asked before each answer."
+---
+
+## A complete program
+
+Install `fairlane`, `fastapi` and `uvicorn`, and save this as `app.py`. It holds the API and a small page that uses it:
+
+```python
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
+
+from fairlane import Client
+from fairlane.ui import fairlane_ui
+
+client = Client.connect("sqlite:///jobs.sqlite3")
+
+PAGE = """<!doctype html>
+<title>Failed jobs</title>
+<h1>Failed jobs</h1>
+<ul></ul>
+<script type="module">
+  const list = document.querySelector("ul");
+
+  async function call(path, body) {
+    const options = body && { method: "POST", body: JSON.stringify(body) };
+    const answer = await fetch(`/admin/jobs/api/${path}`, options);
+    const document = await answer.json();
+    if (!answer.ok) throw new Error(document.error);
+    return document;
+  }
+
+  async function show() {
+    const { jobs } = await call("jobs?all_tenants=true&state=failed");
+    list.replaceChildren(...jobs.map(line));
+  }
+
+  function line(job) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    item.append(`${job.kind}: ${job.error} `, button);
+    button.textContent = "Retry";
+    button.onclick = async () => {
+      const which = new URLSearchParams({ id: job.id });
+      if (job.tenant !== null) which.set("tenant", job.tenant);
+      await call(`job/retry?${which}`, { generation: job.generation });
+      await show();
+    };
+    return item;
+  }
+
+  show();
+</script>"""
+
+
+async def guard(request, action, tenant, owner) -> str | None:
+    return "ada"  # Your own login goes here. This line lets everyone in.
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with client:
+        await client.migrate()
+        yield
+
+
+app = FastAPI(lifespan=lifespan)
+app.mount("/admin/jobs", fairlane_ui(client, guard=guard))
+
+
+@app.get("/", response_class=HTMLResponse)
+async def page() -> str:
+    return PAGE
+```
+
+```sh
+uvicorn app:app
+```
+
+The [guard](/features/admin-page-in-your-app/#what-does-the-guard-decide) is the same function that the ready page uses.
+
+## The addresses
+
+They are below the address of the mount, for example `/admin/jobs/api/jobs`.
+
+| Address | Method | Fields in the address | Fields in the body |
+| --- | --- | --- | --- |
+| `api/actions` | GET | whose | |
+| `api/jobs` | GET | whose, `state` (may be repeated), `kind`, `id`, `before`, `limit` | |
+| `api/counts` | GET | whose, `stop_at` | |
+| `api/job` | GET | `id`, `tenant` | |
+| `api/job/data` | GET | `id`, `tenant` | |
+| `api/job/retry` | POST | `id`, `tenant` | `generation`, `reason` |
+| `api/job/cancel` | POST | `id`, `tenant` | `reason` |
+| `api/job/resolve` | POST | `id`, `tenant` | `generation`, `outcome`, `reason` |
+| `api/schedules` | GET | whose | |
+| `api/schedule` | GET, DELETE | `name`, `tenant` | |
+| `api/schedule/pause`, `api/schedule/resume` | POST | `name`, `tenant` | |
+| `api/workers` | GET | | |
+| `api/clean-up`, `api/clean-up/preview` | POST | `tenant` or `all_tenants` | `succeeded_days`, `failed_days`, `history_days`, `key_days` |
+
+"Whose" stands for `tenant` or `all_tenants=true`, and `owner`. Leaving the tenant out means the work without a tenant, never everybody's.
+
+- A list holds 50 jobs, newest first. For the next page send the `sequence` of the last one as `before`.
+- `generation` comes from the job you showed. If the job has changed since, the answer is 409 and nothing happens.
+- `reason` is optional and goes into the [history](/features/job-history/).
+- `outcome` is `continue`, `repeat`, `succeeded` or `failed`. The [page on uncertain jobs](/features/uncertain-jobs/) says what each one means.
+
+## When something is refused
+
+The answer has a status and one sentence that you can show to the user:
+
+```json
+{"error": "You are not allowed to do this."}
+```
+
+| Status | Meaning |
+| --- | --- |
+| 400 | A field is missing, misspelled or wrong |
+| 403 | The guard said no, or the request came from another website |
+| 404 | There is no such job or schedule |
+| 409 | The job changed, or its state does not allow this |
+| 503 | The database did not answer |
+
+A user who may see only some of a tenant's jobs gets 403 for a job that does not exist too, so the answer gives nothing away.
+
+## Call it from a script
+
+[`fairlane ui`](/features/admin-page/) serves the same API with a name and a password:
+
+```sh
+curl -u "admin:$FAIRLANE_UI_PASSWORD" 'http://127.0.0.1:8000/api/counts?all_tenants=true'
+```
+
+For a script on the server itself the [`fairlane` command](/docs/reference/command-line/) with `--json` is simpler.

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import fairlane
-from fairlane import errors
+from fairlane import errors, ui
 from fairlane.cli.main import command_parser
 from fairlane.configuration.settings import ENVIRONMENT_PREFIX, Settings
 from fairlane.domain.jobs.entities import JobSubmission, Lease, Outcome
@@ -47,7 +47,7 @@ type Entry = dict[str, Any]
 
 
 def document() -> Entry:
-    public = [getattr(fairlane, name) for name in fairlane.__all__]
+    public = [getattr(module, name) for module in (fairlane, ui) for name in module.__all__]
     return {
         "types": [_type(item) for item in (*public, *REACHED) if isinstance(item, type)],
         "functions": [_function(_tree(item), item) for item in public if inspect.isfunction(item)],

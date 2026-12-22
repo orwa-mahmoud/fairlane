@@ -47,7 +47,9 @@ for (const { route, html } of pages) {
     if (cards[route] !== find(/<meta property="og:title" content="([^"]*)"/)) problem("has an outdated card. Run npm run cards.");
   }
 
-  for (const [, address] of html.matchAll(/\s(?:href|src)="([^"]+)"/g)) {
+  // Only tags, because the text of an example may hold an address of its own.
+  const tags = [...html.matchAll(/<[a-z](?:"[^"]*"|[^">])*>/g)].join(" ");
+  for (const [, address] of tags.matchAll(/\s(?:href|src)="([^"]+)"/g)) {
     const url = new URL(plain(address), ORIGIN + route);
     if (url.origin !== ORIGIN) continue;
     const anchor = decodeURIComponent(url.hash.slice(1));
