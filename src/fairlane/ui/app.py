@@ -1,0 +1,116 @@
+"""The application that a web framework mounts."""
+
+import logging
+from collections.abc import Collection
+from dataclasses import dataclass
+from http import HTTPStatus
+from typing import Final
+from urllib.parse import urlsplit
+
+from fairlane.errors import (
+    ConfigurationError,
+    FairlaneError,
+    InvalidJobError,
+    InvalidTransitionError,
+    JobNotFoundError,
+    ScheduleNotFoundError,
+    StaleJobError,
+    StoreError,
+)
+from fairlane.sdk.client import Client
+from fairlane.sdk.documents import Document
+from fairlane.ui.access import Access, Guard
+from fairlane.ui.api import ROUTES, Call, Route
+from fairlane.ui.fields import Body, Query
+from fairlane.ui.web import (
+    Application,
+    Message,
+    Receive,
+    Request,
+    RequestError,
+    Send,
+    read_body,
+    refuse_other_websites,
+    respond,
+)
+
+logger = logging.getLogger("fairlane.ui")
+
+STATUS_OF: Final[dict[type[FairlaneError], HTTPStatus]] = {
+    InvalidJobError: HTTPStatus.BAD_REQUEST,
+    JobNotFoundError: HTTPStatus.NOT_FOUND,
+    ScheduleNotFoundError: HTTPStatus.NOT_FOUND,
+    StaleJobError: HTTPStatus.CONFLICT,
+    InvalidTransitionError: HTTPStatus.CONFLICT,
+}
+"""Errors whose own message tells the user what to do."""
+
+
+def fairlane_ui(client: Client, *, guard: Guard, origins: Collection[str] = ()) -> Application:
+    """Return the admin API as an ASGI application, to mount at an address of your choice.
+
+    ``guard`` is asked before every action whether the user behind the request may take it. An
+    error that it raises goes on to your framework, so it can also send a user to your login.
+
+    Requests that a page of another website sends are refused. When your own pages have another
+    address than the API, name theirs in ``origins``, such as ``https://app.example.com``.
+    """
+    for origin in origins:
+        parts = urlsplit(origin)
+        if origin != f"{parts.scheme}://{parts.netloc}" or not parts.scheme or not parts.netloc:
+            raise ConfigurationError(
+                f"{origin!r} is not an origin. Write it like https://app.example.com."
+            )
+    return _AdminApi(client, guard, frozenset(origins))
+
+
+@dataclass(frozen=True, slots=True)
+class _AdminApi:
+    client: Client
+    guard: Guard
+    origins: frozenset[str]
+
+    async def __call__(self, scope: Message, receive: Receive, send: Send) -> None:
+        if scope["type"] == "websocket":
+            await receive()
+            await send({"type": "websocket.close"})
+            return
+        if scope["type"] != "http":
+            raise ValueError(f"The admin API does not serve {scope['type']!r}.")
+        request = Request(scope)
+        try:
+            document = await self._answer(request, receive)
+        except RequestError as exc:
+            await respond(send, exc.status, {"error": str(exc)}, headers=exc.headers)
+        except tuple(STATUS_OF) as exc:
+            status = next(status for kind, status in STATUS_OF.items() if isinstance(exc, kind))
+            await respond(send, status, {"error": str(exc)})
+        except StoreError:
+            logger.exception("%s %s could not use the database", request.method, request.path)
+            message = "The jobs cannot be read or changed at the moment. Try again in a minute."
+            await respond(send, HTTPStatus.SERVICE_UNAVAILABLE, {"error": message})
+        else:
+            await respond(send, HTTPStatus.OK, document)
+
+    async def _answer(self, request: Request, receive: Receive) -> Document:
+        refuse_other_websites(request, self.origins)
+        route = _route(request)
+        query = Query(request.scope.get("query_string") or b"", route.query)
+        body = Body(await read_body(request, receive), route.body)
+        access = Access(self.guard, request)
+        return await route.answer(Call(client=self.client, access=access, query=query, body=body))
+
+
+def _route(request: Request) -> Route:
+    methods = ROUTES.get(request.path)
+    if methods is None:
+        raise RequestError(HTTPStatus.NOT_FOUND, "There is nothing at this address.")
+    route = methods.get(request.method)
+    if route is None:
+        allowed = ", ".join(methods)
+        raise RequestError(
+            HTTPStatus.METHOD_NOT_ALLOWED,
+            f"This address takes {allowed}.",
+            headers=[(b"allow", allowed.encode())],
+        )
+    return route

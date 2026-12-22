@@ -29,6 +29,7 @@ postgres = ["asyncpg>=0.32"]
 mysql = ["asyncmy>=0.3"]
 sqlserver = ["mssql-python>=1.19"]
 redis = ["redis>=8.2"]
+ui = ["uvicorn>=0.51"]
 
 [project.urls]
 Homepage = "https://fairlane.orwamahmoud.com/"

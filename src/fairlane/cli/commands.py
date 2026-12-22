@@ -20,6 +20,14 @@ from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.scheduling.roles import WorkerRole
 from fairlane.errors import ConfigurationError, JobNotFoundError, StaleJobError
 from fairlane.sdk.client import Client
+from fairlane.sdk.documents import (
+    data_document,
+    explanation_document,
+    history_document,
+    job_document,
+    schedule_document,
+    worker_document,
+)
 from fairlane.sdk.worker import Worker
 
 JOB_COLUMNS = ("id", "kind", "state", "lane", "attempts", "due_at", "error")
@@ -116,8 +124,10 @@ async def enqueue(client: Client, arguments: Namespace) -> Answer:
 async def show(client: Client, arguments: Namespace) -> Answer:
     job = await _job(client, arguments)
     history = await client.history(job.id, tenant=arguments.tenant)
-    document = output.job_document(job, content=arguments.content)
-    entries = [output.history_document(entry) for entry in history]
+    document = job_document(job)
+    if arguments.content:
+        document = {**document, **data_document(job)}
+    entries = [history_document(entry) for entry in history]
     text = output.details(document)
     if entries:
         columns = ("at", "event", "attempt", "actor", "note")
@@ -127,15 +137,7 @@ async def show(client: Client, arguments: Namespace) -> Answer:
 
 async def explain(client: Client, arguments: Namespace) -> Answer:
     explanation = await client.explain(arguments.job, tenant=arguments.tenant)
-    starts_after = explanation.starts_after
-    document = {
-        "state": explanation.state.value,
-        "reason": explanation.reason.value if explanation.reason else None,
-        "summary": explanation.summary,
-        "short_of": [dimension.value for dimension in explanation.short_of],
-        "starts_after": starts_after.isoformat() if starts_after else None,
-        "blocked_by": explanation.blocked_by,
-    }
+    document = explanation_document(explanation)
     return Answer(document, output.details(document))
 
 
@@ -148,7 +150,7 @@ async def list_jobs(client: Client, arguments: Namespace) -> Answer:
         before=arguments.before,
         limit=arguments.limit,
     )
-    documents = [output.job_document(job) for job in jobs]
+    documents = [job_document(job) for job in jobs]
     more = jobs[-1].sequence if len(jobs) == arguments.limit else None
     text = output.table(documents, _columns(arguments, JOB_COLUMNS))
     if more is not None:
@@ -184,19 +186,19 @@ async def resolve(client: Client, arguments: Namespace) -> Answer:
 
 async def list_schedules(client: Client, arguments: Namespace) -> Answer:
     stored = await client.schedules(tenant=_scope(arguments))
-    documents = [output.schedule_document(schedule) for schedule in stored]
+    documents = [schedule_document(schedule) for schedule in stored]
     text = output.table(documents, _columns(arguments, SCHEDULE_COLUMNS))
     return Answer({"schedules": documents}, text)
 
 
 async def pause_schedule(client: Client, arguments: Namespace) -> Answer:
     stored = await client.pause_schedule(arguments.name, tenant=arguments.tenant)
-    return Answer(output.schedule_document(stored), f"Paused {arguments.name}.")
+    return Answer(schedule_document(stored), f"Paused {arguments.name}.")
 
 
 async def resume_schedule(client: Client, arguments: Namespace) -> Answer:
     stored = await client.resume_schedule(arguments.name, tenant=arguments.tenant)
-    document = output.schedule_document(stored)
+    document = schedule_document(stored)
     return Answer(document, f"Resumed {arguments.name}. Next run: {document['next_run_at']}.")
 
 
@@ -207,7 +209,7 @@ async def delete_schedule(client: Client, arguments: Namespace) -> Answer:
 
 async def list_workers(client: Client, _: Namespace) -> Answer:
     workers = await client.workers()
-    documents = [output.worker_document(worker) for worker in workers]
+    documents = [worker_document(worker) for worker in workers]
     rows = [
         {**document, "load": output.load_text(worker.report.total_used, worker.report.usable)}
         for document, worker in zip(documents, workers, strict=True)
@@ -283,4 +285,4 @@ def _settled(job: Job, *, succeeded: bool = True) -> Answer:
         text = f"Job {job.id} is running and was asked to stop."
     if job.outcome.error and job.state in (JobState.FAILED, JobState.UNCERTAIN):
         text += f" {job.outcome.error}"
-    return Answer(output.job_document(job), text, succeeded)
+    return Answer(job_document(job), text, succeeded)

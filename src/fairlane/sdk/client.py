@@ -395,12 +395,18 @@ class Client:
 
 
 def _audit(what: str, job: Job, action: OperatorAction) -> None:
-    tenant = job.submission.tenant
     audit_logger.info(
         "%s by %s: job %s %s, correlation %s",
         what,
         action.actor,
         job.id,
-        "without a tenant" if tenant is None else f"of tenant {tenant}",
+        whose_work(job.submission.tenant),
         job.submission.correlation_id,
     )
+
+
+def whose_work(tenant: str | All | None) -> str:
+    """Name a tenant, no tenant or every tenant for the audit log."""
+    if tenant is None:
+        return "without a tenant"
+    return "of every tenant" if isinstance(tenant, All) else f"of tenant {tenant}"
