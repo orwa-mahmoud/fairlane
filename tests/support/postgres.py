@@ -12,7 +12,8 @@ class PostgresDatabase(Database):
         self._server_url = url
         self.schema = schema
         separator = "&" if "?" in url else "?"
-        self.url = f"{url}{separator}search_path={schema}"
+        # The name tells this test's connections from others on the same server.
+        self.url = f"{url}{separator}search_path={schema}&application_name={schema}"
 
     @override
     async def create(self) -> None:

@@ -62,7 +62,8 @@ async def test_listener_finds_work_committed_while_it_was_away(
         await finished(client, first.job_id)
         await database.rows(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
-            " WHERE query LIKE 'LISTEN %' AND usename = current_user"
+            " WHERE query LIKE 'LISTEN %'"
+            " AND application_name = current_setting('application_name')"
             " AND pid <> pg_backend_pid()"
         )
         second = await client.enqueue(reply, Message("b"), tenant="acme")
@@ -97,7 +98,8 @@ async def test_blocked_handlers_hold_no_connection(worker_client: Client, pool: 
         assert await pool.fetchval("SELECT 1", timeout=1) == 1
         idle_in_transaction = await pool.fetchval(
             "SELECT COUNT(*) FROM pg_stat_activity"
-            " WHERE usename = current_user AND state = 'idle in transaction'"
+            " WHERE application_name = current_setting('application_name')"
+            " AND state = 'idle in transaction'"
         )
         assert idle_in_transaction == 0
         release.set()
