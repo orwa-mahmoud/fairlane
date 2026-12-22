@@ -9,6 +9,7 @@ from fairlane.domain.jobs.changes import ChangeFinder
 from fairlane.domain.jobs.entities import JobState, JobSubmission, Lane, Progress
 from fairlane.domain.jobs.ports import JobStore, OperatorAction, Settlement, WorkFilter
 from fairlane.domain.scheduling.resources import Resources
+from fairlane.errors import StoreBusyError
 from support.clock import ManualClock
 from support.databases import Database
 
@@ -83,3 +84,20 @@ async def test_job_committed_after_a_later_one_is_found(
         await slow.close()
     assert await found(finder) == [(first.job_id, JobState.WAITING)]
     assert await found(finder) == []
+
+
+async def test_what_a_failed_look_missed_is_found_by_the_next(
+    store: JobStore, other_store: JobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    finder = other_store.change_finder()
+    await finder.find()
+    job_id = (await store.enqueue(submission())).job_id
+    with monkeypatch.context() as patched:
+
+        async def fail(*_: object) -> int:
+            raise StoreBusyError("The database went away in the middle of the look.")
+
+        patched.setattr(finder, "_now", fail)
+        with pytest.raises(StoreBusyError):
+            await finder.find()
+    assert await found(finder) == [(job_id, JobState.WAITING)]

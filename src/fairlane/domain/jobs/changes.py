@@ -26,7 +26,7 @@ class ChangeFinder(Protocol):
         """Return every job that changed since the last call.
 
         New jobs, starts, progress, ends, cancellations and repairs count, whichever process made
-        them. The first call finds nothing, because it only sees how the queue is. After an error
-        the finder must not be used again.
+        them. The first call finds nothing, because it only sees how the queue is. After a call
+        that failed, the next one finds what that one would have found, and what came since.
         """
         ...

@@ -8,6 +8,7 @@ soon, because one that starts to wait leaves no entry either.
 import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from typing import Final
 
 from fairlane.domain.jobs.changes import ChangeFinder, JobChange
@@ -52,6 +53,17 @@ class _Finder:
         self._due_soon: set[str] = set()
 
     async def find(self) -> Sequence[JobChange]:
+        jobs, history = self._jobs.place, self._history.place
+        running, due_soon = self._running, self._due_soon
+        try:
+            return await self._find()
+        except BaseException:
+            # What was read is not told, so the next call has to read it again.
+            self._jobs.place, self._history.place = jobs, history
+            self._running, self._due_soon = running, due_soon
+            raise
+
+    async def _find(self) -> Sequence[JobChange]:
         async with self._read() as session:
             if not self._started:
                 await self._jobs.start(session)
@@ -107,6 +119,15 @@ class _Finder:
         )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Place:
+    """How far a table was read."""
+
+    last: int
+    missing: dict[int, float]
+    """Numbers that were skipped, and until when they are looked for."""
+
+
 class _Numbered:
     """Reads the rows of a table that were added since the last time, by their growing number.
 
@@ -119,21 +140,20 @@ class _Numbered:
         select = "".join(("SELECT ", number, " AS number, ", _FIELDS, " ", source, " WHERE "))
         self._after = "".join((select, number, " > ? ORDER BY ", number, " LIMIT ?"))
         self._again = "".join((select, number, " IN (?)"))
-        self._last = 0
-        self._missing: dict[int, float] = {}
+        self.place = _Place(last=0, missing={})
 
     async def start(self, session: Session) -> None:
         """Begin a little before the end, to know which numbers are missing already."""
         newest = (await session.rows(self._newest))[0]["newest"] or 0
-        self._last = max(0, newest - NUMBERS_WATCHED)
+        self.place = _Place(last=max(0, newest - NUMBERS_WATCHED), missing={})
 
     async def newer(self, session: Session) -> list[Row]:
         found: list[Row] = []
-        if self._missing:
-            found += await session.rows(self._again, tuple(self._missing))
+        if self.place.missing:
+            found += await session.rows(self._again, tuple(self.place.missing))
             self._forget(row["number"] for row in found)
         while True:
-            rows = await session.rows(self._after, self._last, ROWS_PER_READ)
+            rows = await session.rows(self._after, self.place.last, ROWS_PER_READ)
             found += rows
             if rows:
                 self._advance([row["number"] for row in rows])
@@ -141,19 +161,23 @@ class _Numbered:
                 return found
 
     def _forget(self, appeared: Iterable[int]) -> None:
-        now = time.monotonic()
-        for number in appeared:
-            del self._missing[number]
-        self._missing = {number: until for number, until in self._missing.items() if until > now}
+        now, found = time.monotonic(), set(appeared)
+        missing = {
+            number: until
+            for number, until in self.place.missing.items()
+            if until > now and number not in found
+        }
+        self.place = _Place(last=self.place.last, missing=missing)
 
     def _advance(self, numbers: Sequence[int]) -> None:
         newest = numbers[-1]
         # A server that restarts may skip thousands of numbers that nobody will ever use.
-        expected = range(max(self._last + 1, newest - NUMBERS_WATCHED), newest)
+        expected = range(max(self.place.last + 1, newest - NUMBERS_WATCHED), newest)
         until = time.monotonic() + MISSING_SECONDS
-        self._missing |= dict.fromkeys(sorted(set(expected).difference(numbers)), until)
-        self._missing = dict(list(self._missing.items())[-NUMBERS_WATCHED:])
-        self._last = newest
+        missing = self.place.missing | dict.fromkeys(
+            sorted(set(expected).difference(numbers)), until
+        )
+        self.place = _Place(last=newest, missing=dict([*missing.items()][-NUMBERS_WATCHED:]))
 
 
 def _change(row: Row) -> JobChange:

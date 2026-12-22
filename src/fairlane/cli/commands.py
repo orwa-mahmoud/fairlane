@@ -32,6 +32,7 @@ from fairlane.sdk.documents import (
 )
 from fairlane.sdk.worker import Worker
 from fairlane.ui.alone import Admin, open_socket, protected_page, web_server
+from fairlane.ui.live import Live
 
 ADMIN_VARIABLES: Final = ("FAIRLANE_UI_USER", "FAIRLANE_UI_PASSWORD")
 """The environment variables with the name and the password for the admin page."""
@@ -99,7 +100,7 @@ async def serve_ui(client: Client, arguments: Namespace) -> Answer:
     if not password:
         raise ConfigurationError(f"Set a password for the admin page in {ADMIN_VARIABLES[1]}.")
     admin = Admin(name=name or DEFAULT_USER, password=password, sees_data=not arguments.hide_data)
-    server = web_server(protected_page(client, admin))
+    server = web_server(protected_page(client, admin, live=Live(arguments.live)))
     await client.check_schema()
     listening = open_socket(arguments.host, arguments.port)
 
@@ -107,6 +108,7 @@ async def serve_ui(client: Client, arguments: Namespace) -> Answer:
         """End open requests on the first signal and leave them on the second."""
         server.force_exit = server.should_exit
         server.should_exit = True
+        client.watch.end()  # The open pages would otherwise hold their connections.
 
     _on_stop_signal(stop)
     address = f"http://{arguments.host}:{arguments.port}/"

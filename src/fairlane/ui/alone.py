@@ -15,6 +15,7 @@ from fairlane.errors import ConfigurationError
 from fairlane.sdk.client import Client
 from fairlane.ui.access import Action
 from fairlane.ui.app import fairlane_ui
+from fairlane.ui.live import Live
 from fairlane.ui.web import Application, Message, Receive, Request, Send, respond
 
 logger = logging.getLogger("fairlane.ui")
@@ -73,9 +74,9 @@ class PasswordProtected:
         await self.inside(scope, receive, send)
 
 
-def protected_page(client: Client, admin: Admin) -> Application:
+def protected_page(client: Client, admin: Admin, *, live: Live = Live.POLL) -> Application:
     """Return the page and its API for one admin, for any server that speaks ASGI."""
-    return PasswordProtected(fairlane_ui(client, guard=admin.guard), admin)
+    return PasswordProtected(fairlane_ui(client, guard=admin.guard, live=live), admin)
 
 
 def open_socket(host: str, port: int) -> socket.socket:

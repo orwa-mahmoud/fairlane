@@ -32,6 +32,7 @@ from fairlane.errors import (
 )
 from fairlane.sdk.client import Client
 from fairlane.sdk.worker import DEFAULT_LIMIT
+from fairlane.ui.live import Live
 
 DATABASE_VARIABLE: Final = "FAIRLANE_DATABASE_URL"
 REDIS_VARIABLE: Final = "FAIRLANE_REDIS_URL"
@@ -288,6 +289,12 @@ def _add_ui(group: "Group") -> None:
     page.add_argument("--port", type=int, default=8000, help="the port to listen on")
     page.add_argument(
         "--hide-data", action="store_true", help="never send the payload or the result of a job"
+    )
+    page.add_argument(
+        "--live",
+        choices=list(Live),
+        default=Live.POLL,
+        help="how an open page learns of changes: the server tells it, it asks, or neither",
     )
 
 

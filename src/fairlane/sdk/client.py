@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from datetime import datetime
 from types import TracebackType
 from typing import Any, Self
@@ -13,6 +13,7 @@ from fairlane.bootstrap.stores import open_store
 from fairlane.bootstrap.wakeups import open_redis
 from fairlane.configuration.settings import Settings
 from fairlane.domain.jobs.activity import Activity
+from fairlane.domain.jobs.changes import JobChange
 from fairlane.domain.jobs.entities import (
     All,
     HistoryEntry,
@@ -54,6 +55,7 @@ class Client:
         self.transport = transport
         self.signals: set[WakeSignal] = set()
         self.watch = ChangeWatch(store)
+        """Notices changed jobs for the open pages and for ``changes()``."""
 
     @classmethod
     def connect(
@@ -225,6 +227,20 @@ class Client:
             workers=[w.report for w in workers if w.health is WorkerHealth.RUNNING],
             tenant_running=await self.store.running_jobs(tenant=tenant, lane=job.submission.lane),
         )
+
+    async def changes(self) -> AsyncGenerator[JobChange]:
+        """Yield every job that is submitted, starts, makes progress, ends or is changed by hand.
+
+        Use it to send news over a live connection that your application has already. It does not
+        matter which process changed the job. The database is asked once a second, however many
+        loops and open pages this process has.
+
+        A job that changes again before you have read its last change appears once, with its newest
+        state. What happened before the loop began is not told, so let a page load its list when it
+        connects.
+        """
+        async for change in self.watch.changes():
+            yield change
 
     async def workers(self) -> Sequence[StoredWorker]:
         """List every worker with its load, including ones that stopped reporting."""

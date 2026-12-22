@@ -58,7 +58,7 @@ class Stream:
         news = asyncio.Event()
 
         def hear(changes: Sequence[JobChange] | None) -> None:
-            if not news.is_set() and (changes is None or any(map(self._shows, changes))):
+            if not news.is_set() and (not changes or any(map(self._shows, changes))):
                 news.set()
 
         await send(
@@ -69,7 +69,7 @@ class Stream:
             }
         )
         with self.watch.listen(hear):
-            writing = asyncio.create_task(_write(news, send))
+            writing = asyncio.create_task(self._write(news, send))
             leaving = asyncio.create_task(until_disconnected(receive))
             try:
                 await asyncio.wait((writing, leaving), return_when=asyncio.FIRST_COMPLETED)
@@ -84,19 +84,20 @@ class Stream:
     def _shows(self, change: JobChange) -> bool:
         return self.whose.includes(change.tenant, change.owner)
 
-
-async def _write(news: asyncio.Event, send: Send) -> None:
-    """Send one message for all changes since the last one, and a sign of life when it is quiet."""
-    # Streams that a restarted server opened together do not end together.
-    ends_at = time.monotonic() + LONGEST_STREAM_SECONDS * _jitter.between(0.9, 1.0)
-    while (left := ends_at - time.monotonic()) > 0:
-        try:
-            async with asyncio.timeout(min(left, SECONDS_BETWEEN_SIGNS)):
-                await news.wait()
-        except TimeoutError:
-            text = SIGN_OF_LIFE
-        else:
-            news.clear()
-            text = CHANGED
-        await send({"type": "http.response.body", "body": text, "more_body": True})
-    await send({"type": "http.response.body", "body": b""})
+    async def _write(self, news: asyncio.Event, send: Send) -> None:
+        """Send one message for all changes since the last one, and signs of life in between."""
+        # Streams that a restarted server opened together do not end together.
+        ends_at = time.monotonic() + LONGEST_STREAM_SECONDS * _jitter.between(0.9, 1.0)
+        while (left := ends_at - time.monotonic()) > 0:
+            try:
+                async with asyncio.timeout(min(left, SECONDS_BETWEEN_SIGNS)):
+                    await news.wait()
+            except TimeoutError:
+                text = SIGN_OF_LIFE
+            else:
+                if self.watch.ended:
+                    break
+                news.clear()
+                text = CHANGED
+            await send({"type": "http.response.body", "body": text, "more_body": True})
+        await send({"type": "http.response.body", "body": b""})

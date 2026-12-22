@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 
 import pytest
 
-from fairlane import Client
+from fairlane import Client, JobState
 from fairlane.application import changes
 from fairlane.domain.jobs.changes import JobChange
 from fairlane.domain.jobs.entities import All
@@ -20,6 +20,8 @@ type Whose = str | All | None
 
 CHANGED = "data: changed"
 SECONDS_BETWEEN_LOOKS = 0.05
+LOOKS = 10
+"""As many as one watcher takes in the time that a test counts them."""
 
 
 @pytest.fixture(autouse=True)
@@ -120,11 +122,10 @@ async def test_hundred_changes_at_once_are_told_a_few_times(client: Client) -> N
 async def test_hundred_pages_need_the_connections_and_queries_of_one(client: Client) -> None:
     async def looks() -> int:
         before = client.store.pool_usage().lent
-        await asyncio.sleep(10 * SECONDS_BETWEEN_LOOKS)
+        await asyncio.sleep(LOOKS * SECONDS_BETWEEN_LOOKS)
         return client.store.pool_usage().lent - before
 
     async with opened(client) as first:
-        alone = await looks()
         async with asyncio.TaskGroup() as group:
             done = asyncio.Event()
             ready = [asyncio.Event() for _ in range(99)]
@@ -141,7 +142,7 @@ async def test_hundred_pages_need_the_connections_and_queries_of_one(client: Cli
             crowded = await looks()
             assert client.store.pool_usage().in_use <= 1
             done.set()
-        assert 0 < crowded <= alone + 1
+        assert 0 < crowded <= LOOKS + 1
         assert first.heard.empty()
     assert await looks() == 0
 
@@ -171,6 +172,38 @@ async def test_page_loads_again_after_an_outage(
         assert await page.hears() == CHANGED
 
 
+async def test_streams_end_when_the_server_stops(client: Client) -> None:
+    page = Page()
+    answering = asyncio.create_task(answer(client, page, anybody, Live.SSE))
+    assert await page.hears() == CHANGED
+    client.watch.end()
+    async with asyncio.timeout(1):
+        await answering
+
+
+async def test_app_hears_of_each_job_with_its_newest_state(client: Client) -> None:
+    changes_ = client.changes()
+    first = asyncio.ensure_future(anext(changes_))
+    looking = asyncio.Event()
+    with client.watch.listen(lambda _: looking.set()):
+        await looking.wait()
+    early = await client.enqueue(reply, Message("a"), tenant="acme", owner="user-7")
+    async with asyncio.timeout(5):
+        change = await first
+    assert (change.job_id, change.tenant, change.owner) == (early.job_id, "acme", "user-7")
+    ids = {(await client.enqueue(reply, Message("a"))).job_id for _ in range(100)}
+    await asyncio.sleep(3 * SECONDS_BETWEEN_LOOKS)
+    for job_id in ids:
+        await client.cancel(job_id, actor="orla")
+    await asyncio.sleep(3 * SECONDS_BETWEEN_LOOKS)
+    async with asyncio.timeout(5):
+        heard = [await anext(changes_) for _ in ids]
+    assert {change.job_id for change in heard} == ids
+    assert {change.state for change in heard} == {JobState.CANCELLED}
+    await client.close()
+    assert [change async for change in changes_] == []
+
+
 async def test_quiet_stream_shows_life_and_ends_in_time(
     client: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -191,5 +224,6 @@ async def test_stream_is_refused_without_access_and_without_sse(client: Client) 
     assert (refused.status, refused.heard.empty()) == (403, True)
     await answer(client, switched_off, anybody, Live.POLL)
     assert switched_off.status == 404
+    misspelled: Any = "often"
     with pytest.raises(ConfigurationError, match="sse, poll, off"):
-        fairlane_ui(client, guard=anybody, live="often")  # type: ignore[arg-type]
+        fairlane_ui(client, guard=anybody, live=misspelled)

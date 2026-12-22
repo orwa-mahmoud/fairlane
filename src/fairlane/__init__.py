@@ -2,6 +2,8 @@
 
 from fairlane import _interpreter as _interpreter
 from fairlane.configuration.settings import Settings
+from fairlane.domain.jobs.activity import Activity
+from fairlane.domain.jobs.changes import JobChange
 from fairlane.domain.jobs.context import ComputeContext, JobContext
 from fairlane.domain.jobs.entities import (
     ALL,
@@ -33,6 +35,7 @@ from fairlane.sdk.worker import Worker
 
 __all__ = [
     "ALL",
+    "Activity",
     "Cleanup",
     "Client",
     "ComputeContext",
@@ -40,6 +43,7 @@ __all__ = [
     "Explanation",
     "HistoryEntry",
     "Job",
+    "JobChange",
     "JobContext",
     "JobEvent",
     "JobRegistry",
