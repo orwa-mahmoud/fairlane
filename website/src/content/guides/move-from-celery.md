@@ -61,5 +61,6 @@ call `delay` no longer needs it.
 
 ## What you will miss
 
-Fairlane has no chains, groups or chords. A handler can submit the next job itself. There is also no web interface: use
-[the command line](/docs/operations/) and [metrics](/features/metrics/).
+Fairlane has no chains, groups or chords. A handler can submit the next job itself.
+
+To watch the queue, use the [admin page](/features/admin-page/), [the command line](/docs/operations/) and [metrics](/features/metrics/).

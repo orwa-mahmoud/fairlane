@@ -43,9 +43,9 @@ You can mix them in one queue. `owner` says [which user a job is for](/features/
 Nothing dangerous. A call without a tenant means the jobs that have none, and never the jobs of any tenant:
 
 ```python
-await client.jobs()              # jobs without a tenant
-await client.jobs(tenant="acme") # jobs of one tenant
-await client.jobs(tenant=ALL)    # every job, asked for by name
+await client.jobs()  # jobs without a tenant
+await client.jobs(tenant="acme")  # jobs of one tenant
+await client.jobs(tenant=ALL)  # every job, asked for by name
 ```
 
 On the command line the last one is `fairlane list --all-tenants`. A job of `acme` that is asked for without its tenant is reported as missing.
