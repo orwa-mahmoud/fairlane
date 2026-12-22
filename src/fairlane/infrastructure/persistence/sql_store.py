@@ -667,12 +667,11 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
     async def _waiting_tenants(self, session: Session, work: WorkFilter) -> list[Row]:
         tenants = []
         for lane in work.lanes:
-            tenants += await session.rows(
-                self.waiting_tenants,
-                lane.value,
-                TENANTS_PER_ROUND,
-            )
+            tenants += await self._longest_without_a_start(session, lane)
         return tenants
+
+    async def _longest_without_a_start(self, session: Session, lane: Lane) -> list[Row]:
+        return await session.rows(self.waiting_tenants, lane.value, TENANTS_PER_ROUND)
 
     async def _overview(self, session: Session) -> tuple[int, _PerTenant[int], int | None]:
         """Read the time, what each tenant runs and when the next delayed job is due."""

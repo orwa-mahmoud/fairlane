@@ -328,3 +328,21 @@ async def test_group_that_fails_half_way_changes_nothing(store: JobStore) -> Non
     assert [await state(store, job.id) for job in jobs] == [JobState.RUNNING] * 3
     assert await store.history(jobs[0].id, tenant="acme") == []
     assert len(await store.settle([(job, DONE) for job in jobs])) == 3
+
+
+async def test_round_looks_at_the_tenants_that_waited_longest(
+    store: JobStore, clock: ManualClock
+) -> None:
+    """More tenants wait than a round can look at. The last to start a job is left for later."""
+    for number in range(54):
+        await add(store, tenant=f"tenant-{number:02}")
+    latest = [await add(store, tenant="latest") for _ in range(2)]
+    clock.advance(1)
+    await settle_one(store, await claim(store, latest[0]), DONE)
+    view = await store.ready(EVERYTHING, room=100)
+    chosen = {candidate.job_id for candidate in view.candidates}
+    assert (len(chosen), latest[1] in chosen) == (50, False)
+    await store.claim(sorted(chosen), owner="w", lease_seconds=LEASE)
+    view = await store.ready(EVERYTHING, room=100)
+    assert {candidate.tenant for candidate in view.candidates} >= {"latest"}
+    assert len(view.candidates) == 5

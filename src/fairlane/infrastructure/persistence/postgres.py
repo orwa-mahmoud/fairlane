@@ -19,7 +19,7 @@ from asyncpg.pool import PoolConnectionProxy
 from fairlane import _jitter
 from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.operations import Access, Operation
-from fairlane.domain.jobs.ports import Clock
+from fairlane.domain.jobs.ports import Clock, WorkFilter
 from fairlane.errors import (
     ConfigurationError,
     DuplicateRowError,
@@ -31,6 +31,7 @@ from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import Row, Session, expand, tenant_value
 from fairlane.infrastructure.persistence.sql_store import (
+    TENANTS_PER_ROUND,
     SqlStore,
     claimable_jobs,
     held_jobs,
@@ -44,6 +45,18 @@ logger = logging.getLogger("fairlane.worker")
 CHANNEL: Final = "fairlane_work"
 LONGEST_RECONNECT_SECONDS: Final = 30.0
 LISTENER_CHECK_SECONDS: Final = 30.0
+_FEW_TENANTS: Final = (
+    "WITH RECURSIVE found AS ("
+    "(SELECT j.tenant, j.lane FROM fairlane_jobs j WHERE j.state = 'waiting' AND j.lane = ?"
+    " ORDER BY j.tenant LIMIT 1)"
+    " UNION ALL SELECT n.tenant, n.lane FROM found f CROSS JOIN LATERAL"
+    " (SELECT j.tenant, j.lane FROM fairlane_jobs j WHERE j.state = 'waiting' AND j.lane = f.lane"
+    " AND j.tenant > f.tenant ORDER BY j.tenant LIMIT 1) n)"
+    " SELECT t.tenant, t.lane, t.last_started_at FROM (SELECT * FROM found LIMIT ?) f"
+    " JOIN fairlane_tenants t ON t.tenant = f.tenant AND t.lane = f.lane"
+)
+"""Goes from one tenant with waiting jobs to the next through the index. However many jobs each
+of them has, PostgreSQL reads one."""
 _EXACT: Final = 'TEXT COLLATE "C"'
 """Text that compares by its exact characters."""
 _MIGRATION_LOCK: Final = 0x666169726C616E65
@@ -278,6 +291,17 @@ class PostgresStore(SqlStore):
         # The tenant's length keeps ("a", "bc") and ("ab", "c") apart.
         name = f"fairlane:{len(tenant)}:{tenant}:{key}"
         await session.rows("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", name)
+
+    @override
+    async def _waiting_tenants(self, session: Session, work: WorkFilter) -> list[Row]:
+        """Collect the tenants one by one while they are few, which a deep queue does not slow."""
+        tenants = []
+        for lane in work.lanes:
+            found = await session.rows(_FEW_TENANTS, lane.value, TENANTS_PER_ROUND + 1)
+            if len(found) > TENANTS_PER_ROUND:
+                found = await self._longest_without_a_start(session, lane)
+            tenants += found
+        return tenants
 
     @override
     async def _store_job(self, session: Session, job_id: str, job: JobSubmission) -> None:
