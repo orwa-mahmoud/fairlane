@@ -26,6 +26,7 @@ from fairlane import (
     Worker,
 )
 from fairlane.domain.scheduling.budget import WorkerBudget
+from fairlane.domain.scheduling.ports import SchedulingPolicy
 from fairlane.domain.scheduling.roles import WorkerRole
 from fairlane.errors import JobFailedError
 from support.databases import Database
@@ -44,6 +45,10 @@ class Options:
     jobs: int = 200
     concurrency: int = 16
     queue_depth: int = 1500
+    job_seconds: float = WAIT_SECONDS
+    """How long a job of ``steps``, ``waits`` and ``second-tenant`` waits."""
+    tenant_limit: int = 0
+    """The most jobs one tenant may run at once. 0 sets no limit."""
     pool_size: int = 5
     poll_seconds: float = 0.5
     lease_seconds: float = 2.0
@@ -122,8 +127,12 @@ def role(tasks: int) -> WorkerRole:
 
 
 @asynccontextmanager
-async def working(client: Client, jobs: JobRegistry, *, tasks: int) -> AsyncIterator[Worker]:
-    worker = Worker(client, jobs, role=role(tasks))
+async def working(
+    client: Client, jobs: JobRegistry, *, tasks: int, tenant_limit: int = 0
+) -> AsyncIterator[Worker]:
+    limits = {Lane.STANDARD: tenant_limit} if tenant_limit else {}
+    policy = SchedulingPolicy(tenant_limits=limits)
+    worker = Worker(client, jobs, role=role(tasks), policy=policy)
     running = asyncio.create_task(worker.run())
     try:
         yield worker
@@ -141,27 +150,56 @@ async def drain(client: Client, job_ids: Sequence[tuple[str, str]], state: JobSt
     return reached
 
 
-async def _submit(
-    client: Client, jobs: JobRegistry, requests: Sequence[Request]
+async def submit(
+    client: Client,
+    jobs: JobRegistry,
+    requests: Sequence[Request],
+    *,
+    seconds: float = WAIT_SECONDS,
+    connection: object | None = None,
 ) -> list[tuple[str, str]]:
     definition = jobs.resolve("wait", 1)
     submitted = []
     for request in requests:
         result = await client.enqueue(
-            definition, Task(), tenant=request.tenant, ordering_key=request.ordering_key
+            definition,
+            Task(seconds),
+            tenant=request.tenant,
+            ordering_key=request.ordering_key,
+            connection=connection,
         )
         submitted.append((request.tenant, result.job_id))
     return submitted
 
 
+async def fill(
+    site: Site, client: Client, jobs: JobRegistry, requests: Sequence[Request]
+) -> list[tuple[str, str]]:
+    """Store jobs of ``job_seconds`` in one transaction, before anything is measured."""
+    transaction = await site.database.begin()
+    submitted = await submit(
+        client,
+        jobs,
+        requests,
+        seconds=site.options.job_seconds,
+        connection=transaction.connection,
+    )
+    await transaction.commit()
+    await transaction.close()
+    return submitted
+
+
 async def _warm_up(site: Site, client: Client, jobs: JobRegistry) -> None:
     """Open connections and fill caches with jobs that are not measured."""
-    submitted = await _submit(client, jobs, [Request("warmup", None)] * site.warmup)
+    submitted = await submit(client, jobs, [Request("warmup", None)] * site.warmup)
     await drain(client, submitted, JobState.SUCCEEDED)
 
 
 async def idle_start(site: Site, trial: Trial) -> None:
-    """Submit single jobs to an idle worker, from its own process's client and from another."""
+    """Submit single jobs to an idle worker, from its own process's client and from another.
+
+    A submission returns once the database has stored the job. The second time starts there.
+    """
     jobs = registry(site)
     trial.expected_samples = min(site.options.jobs, 100)
     async with site.client() as local, site.client() as remote:
@@ -172,14 +210,17 @@ async def idle_start(site: Site, trial: Trial) -> None:
                 for _ in range(trial.expected_samples):
                     for name, client in (("same process", local), ("other client", remote)):
                         before = time.monotonic()
-                        ((tenant, job_id),) = await _submit(client, jobs, [Request("a", None)])
+                        ((tenant, job_id),) = await submit(client, jobs, [Request("a", None)])
+                        stored = time.monotonic()
                         await local.wait(job_id, tenant=tenant, timeout_seconds=60)
-                        trial.add(f"start delay, {name}", site.started[job_id] - before)
+                        started = site.started[job_id]
+                        trial.add(f"start delay, {name}", started - before)
+                        trial.add(f"start delay once stored, {name}", max(0.0, started - stored))
                         trial.completed_jobs += 1
 
 
 async def waits(site: Site, trial: Trial) -> None:
-    """Work off a backlog of 20 ms waits and time each job from its submission to its start."""
+    """Work off a backlog of short waits and time when each job starts."""
     jobs = registry(site)
     trial.expected_samples = site.options.jobs
     requests = plan(site.seed, site.options.jobs, tenants=4, keys=0)
@@ -187,10 +228,15 @@ async def waits(site: Site, trial: Trial) -> None:
         await client.migrate()
         async with working(client, jobs, tasks=site.options.concurrency):
             await _warm_up(site, client, jobs)
-        submitted = await _submit(client, jobs, requests)
+        submitted = await fill(site, client, jobs, requests)
         with measured(trial, [client]):
             began = time.monotonic()
-            async with working(client, jobs, tasks=site.options.concurrency):
+            async with working(
+                client,
+                jobs,
+                tasks=site.options.concurrency,
+                tenant_limit=site.options.tenant_limit,
+            ):
                 trial.completed_jobs = await drain(client, submitted, JobState.SUCCEEDED)
         for _, job_id in submitted:
             if job_id in site.started:
@@ -202,19 +248,26 @@ async def second_tenant(site: Site, trial: Trial) -> None:
 
     A backlog that runs out makes the trial invalid, because the rest would measure an idle worker.
     """
-    jobs = registry(site)
+    jobs, options = registry(site), site.options
     trial.expected_samples = 20
     async with site.client() as client:
         await client.migrate()
-        await _submit(client, jobs, [Request("flood", None)] * site.options.queue_depth)
-        async with working(client, jobs, tasks=site.options.concurrency):
-            await _until(lambda: bool(site.started))
+        await fill(site, client, jobs, [Request("flood", None)] * options.queue_depth)
+        async with working(
+            client, jobs, tasks=options.concurrency, tenant_limit=options.tenant_limit
+        ):
+            await until(lambda: bool(site.started))
             with measured(trial, [client]):
                 for _ in range(trial.expected_samples):
                     before = time.monotonic()
-                    ((tenant, job_id),) = await _submit(client, jobs, [Request("second", None)])
+                    ((tenant, job_id),) = await submit(
+                        client, jobs, [Request("second", None)], seconds=options.job_seconds
+                    )
+                    stored = time.monotonic()
                     await client.wait(job_id, tenant=tenant, timeout_seconds=60)
-                    trial.add("second tenant's start delay", site.started[job_id] - before)
+                    started = site.started[job_id]
+                    trial.add("second tenant's start delay", started - before)
+                    trial.add("second tenant's start delay once stored", max(0.0, started - stored))
                     trial.completed_jobs += 1
             if not await client.jobs(tenant="flood", states=[JobState.WAITING], limit=1):
                 trial.problems.append("the backlog was gone before the last sample")
@@ -227,7 +280,7 @@ async def ordering(site: Site, trial: Trial) -> None:
     requests = plan(site.seed, site.options.jobs, tenants=2, keys=8)
     async with site.client() as first, site.client() as second:
         await first.migrate()
-        submitted = await _submit(first, jobs, requests)
+        submitted = await submit(first, jobs, requests)
         with measured(trial, [first, second]):
             began = time.monotonic()
             async with (
@@ -311,7 +364,7 @@ async def replacement(site: Site, trial: Trial) -> None:
                 async with worker_command(site, f"first-{number}") as first:
                     work = Work(str(trace), 0.5)
                     submitted = await client.enqueue(repeatable, work, tenant="a")
-                    await _until(partial(_has_begun, trace, submitted.job_id))
+                    await until(partial(_has_begun, trace, submitted.job_id))
                     async with worker_command(site, f"second-{number}"):
                         first.kill()
                         killed = time.monotonic()
@@ -368,7 +421,7 @@ async def worker_command(site: Site, name: str) -> AsyncIterator[asyncio.subproc
         await process.wait()
 
 
-async def _until(condition: Callable[[], bool]) -> None:
+async def until(condition: Callable[[], bool]) -> None:
     """Wait for something that another task or process is about to make true."""
     async with asyncio.timeout(60):
         while True:

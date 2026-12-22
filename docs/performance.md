@@ -5,12 +5,14 @@ Measure on your own machine, database and workload:
 ```sh
 uv run python -m benchmarks run waits --concurrency 16 --jobs 400
 uv run python -m benchmarks run mixed-shared --queue-depth 12000
+uv run python -m benchmarks run steps --engine postgres --queue-depth 10000
 uv run python -m benchmarks show benchmark-results/waits-sqlite-16.json
 uv run python -m benchmarks compare before.json after.json
 ```
 
 A result keeps every raw sample with its seed, options, revision, machine and versions. A trial that
-misses a sample is named and left out. p95 needs 20 samples and p99 needs 100.
+misses a sample is named and left out. p95 needs 20 samples and p99 needs 100. `steps` shows where
+the time of one job goes: every call of the store, its statements, its commits and the processor.
 
 ## What was measured
 
