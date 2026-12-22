@@ -101,3 +101,7 @@ and without Redis. The [database guide](docs/databases.md) says what differs bet
 
 To work on Fairlane itself, read [AGENTS.md](AGENTS.md) and run
 `uv run --locked python checks.py`.
+
+## License
+
+Fairlane is released under the [Apache License 2.0](LICENSE).

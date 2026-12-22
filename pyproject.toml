@@ -3,6 +3,8 @@ name = "fairlane"
 version = "0.1.0"
 description = "Fair, resource-aware background jobs for asyncio on the database you already run."
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12"
 keywords = ["asyncio", "background-jobs", "job-queue", "scheduler", "sqlite"]
 classifiers = [

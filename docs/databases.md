@@ -58,7 +58,7 @@ same computer use `?allow_public_key_retrieval=yes`, which logs in without encry
 
 ## SQL Server
 
-The extra brings Microsoft's ODBC driver. It needs
+The extra brings Microsoft's ODBC driver, which comes under Microsoft's own license terms. It needs
 [OpenSSL on macOS and libltdl and Kerberos libraries on Linux](https://learn.microsoft.com/en-us/sql/connect/python/mssql-python/installation?view=sql-server-ver17).
 The URL accepts `encrypt`, `trust_server_certificate` and `authentication`.
 

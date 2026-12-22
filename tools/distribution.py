@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -76,6 +77,9 @@ def inspect(archive: Path, names: list[str]) -> None:
         for name in names
         if "fairlane/" in name and name[-1] != "/"
     }
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    expected |= set(project["license-files"])
+    packaged |= {Path(name).name for name in names}
     if absent := sorted(name for name in expected if name not in packaged):
         raise RehearsalError(f"{archive.name} lacks {', '.join(absent)}")
     for name in names:
