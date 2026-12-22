@@ -48,6 +48,8 @@ class SqliteStore(SqlStore):
         keyed_table="WITHOUT ROWID",
         where_owned="WHERE owner IS NOT NULL",
     )
+    # Otherwise SQLite reads the jobs of all owners, because they are in the right order already.
+    owned_jobs_hint = " INDEXED BY fairlane_jobs_owned"
 
     def __init__(self, pool: SqlitePool, *, owns_pool: bool, clock: Clock | None = None) -> None:
         super().__init__(clock)

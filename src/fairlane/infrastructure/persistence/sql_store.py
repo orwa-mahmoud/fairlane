@@ -519,14 +519,15 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         self, *, tenant: str | All | None, owner: str | None, stop_at: int | None
     ) -> Mapping[JobState, int]:
         condition, chosen = only(tenant=tenant, owner=owner)
+        hint = self.owned_jobs_hint if tenant is ALL and owner is not None else ""
         limit = "" if stop_at is None else " ORDER BY sequence LIMIT ?"
         states = tuple(JobState)
         counts: list[str] = []
         values: list[object] = []
         for position, state in enumerate(states):
-            found = ("SELECT sequence FROM fairlane_jobs WHERE state = ?", condition, limit)
+            found = ("SELECT sequence FROM fairlane_jobs", hint, " WHERE state = ?")
             count = ("SELECT ", str(position), " AS place, COUNT(*) AS jobs FROM (")
-            counts.append("".join((*count, *found, ") found")))
+            counts.append("".join((*count, *found, condition, limit, ") found")))
             values += [state.value, *chosen, *(() if stop_at is None else (stop_at,))]
         every_state = " UNION ALL ".join(counts)
         rows = await self._look(lambda session: session.rows(every_state, *values))
