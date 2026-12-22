@@ -21,7 +21,7 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.blocking_pool import Lent
 from fairlane.infrastructure.persistence.gate import ConnectionGate
-from fairlane.infrastructure.persistence.schema import TypeNames
+from fairlane.infrastructure.persistence.schema import TypeNames, to_micros
 from fairlane.infrastructure.persistence.sql_base import Row, Session, expand
 from fairlane.infrastructure.persistence.sql_store import SqlStore
 from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
@@ -146,9 +146,14 @@ class SqliteStore(SqlStore):
         )
 
     @override
-    async def _database_now(self, session: Session) -> int:
+    def _time(self) -> tuple[str, tuple[int, ...]]:
         # The file and the process share one host clock.
-        return time.time_ns() // 1000
+        return "?", (time.time_ns() // 1000 if self._clock is None else to_micros(self._clock()),)
+
+    @override
+    async def _now(self, session: Session) -> int:
+        _, (now,) = self._time()
+        return now
 
     @override
     async def _remember_tenant(self, session: Session, tenant: str, lane: str) -> None:
@@ -196,6 +201,9 @@ class _PooledSession:
     async def rows(self, sql: str, *values: object) -> list[Row]:
         return await self._lent.call(lambda connection: _rows(connection, sql, values))
 
+    async def run_each(self, sql: str, rows: Sequence[Sequence[object]]) -> None:
+        await self._lent.call(lambda connection: connection.executemany(sql, rows))
+
 
 class _CallerSession:
     """A caller's connection, used on the caller's thread as sqlite3 requires."""
@@ -210,6 +218,10 @@ class _CallerSession:
     async def rows(self, sql: str, *values: object) -> list[Row]:
         with _store_errors():
             return _rows(self._connection, sql, values)
+
+    async def run_each(self, sql: str, rows: Sequence[Sequence[object]]) -> None:
+        with _store_errors():
+            self._connection.executemany(sql, rows)
 
 
 def _run(connection: sqlite3.Connection, sql: str, values: tuple[object, ...]) -> int:

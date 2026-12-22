@@ -1,5 +1,6 @@
 """Lane guarantees, tenant turns and progress for large jobs, on deterministic arrival traces."""
 
+import random
 from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
@@ -98,15 +99,19 @@ class Simulation:
         return self.picker.pick(self.queue, load)
 
     def fill(self, *, seconds: int) -> Decision:
-        """Start jobs that last ``seconds`` until nothing more may start."""
-        while (job := (decision := self.decide()).start) is not None:
-            self.ledger.reserve(job.job_id, job.lane, job.demand)
-            assert self.ledger.used.fits(self.role.budget.usable)
-            self.queue.remove(job)
-            self.running[job.job_id] = (job, self.now + timedelta(seconds=seconds))
-            self.last_started[job.tenant, job.lane] = self.now
-            self.started.append(job)
+        """Start every job that may start. Each lasts ``seconds``."""
+        for job in (decision := self.decide()).starts:
+            self.start(job, seconds=seconds)
+        assert not self.decide().starts, "A decision left out a job that may start."
         return decision
+
+    def start(self, job: Candidate, *, seconds: int) -> None:
+        self.ledger.reserve(job.job_id, job.lane, job.demand)
+        assert self.ledger.used.fits(self.role.budget.usable)
+        self.queue.remove(job)
+        self.running[job.job_id] = (job, self.now + timedelta(seconds=seconds))
+        self.last_started[job.tenant, job.lane] = self.now
+        self.started.append(job)
 
     def tick(self) -> None:
         self.now += timedelta(seconds=1)
@@ -229,7 +234,8 @@ def test_jobs_without_a_tenant_take_turns_like_one_tenant(
     last = worker.add(Lane.STANDARD, tenant=waiting)
     # The first job lasts one second, and one more of three seconds may go before the newcomer.
     assert worker.run_until_started(last, lambda: None, limit=50) <= 1 + 3
-    policy = SchedulingPolicy(tenant_weights={None: 3})
+    weights: dict[str | None, int] = {None: 3}
+    policy = SchedulingPolicy(tenant_weights=weights)
     assert (policy.weight(None), policy.weight("a")) == (3, 1)
 
 
@@ -312,3 +318,30 @@ def test_priority_orders_one_tenant_without_lifting_it_over_another() -> None:
         worker.tick()
     assert tenants(worker.started) == ["calm", "loud"]
     assert worker.started[1] is urgent
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_jobs_chosen_together_are_those_chosen_one_by_one(seed: int) -> None:
+    """Each choice has to see the turns, limits, keys and capacity that the ones before it left."""
+    choose = random.Random(seed)
+    policy = SchedulingPolicy(
+        hold_after_seconds=4,
+        tenant_limits={Lane.STANDARD: 3, Lane.HEAVY: 2},
+        tenant_weights={"a": 2},
+    )
+    together, one_by_one = Simulation(SHARED, policy), Simulation(SHARED, policy)
+    for _ in range(30):
+        for _ in range(choose.randrange(6)):
+            lane, tenant = choose.choice(list(Lane)), choose.choice(["a", "b", None])
+            demand = units(choose.choice([1, 1, 1, 2, 5]))
+            priority, key = choose.randrange(3), choose.choice([None, None, "x", "y"])
+            for worker in (together, one_by_one):
+                worker.add(lane, tenant=tenant, demand=demand, priority=priority, key=key)
+        seconds = choose.randrange(1, 4)
+        together.fill(seconds=seconds)
+        while starts := one_by_one.decide().starts:
+            one_by_one.start(starts[0], seconds=seconds)
+        assert together.started == one_by_one.started
+        together.tick()
+        one_by_one.tick()
+    assert len(together.started) > 20

@@ -28,7 +28,12 @@ from fairlane.infrastructure.persistence.blocking_pool import BlockingPool, Lent
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import Row, Session, expand
-from fairlane.infrastructure.persistence.sql_store import SqlStore, claimable_job
+from fairlane.infrastructure.persistence.sql_store import (
+    SqlStore,
+    claimable_jobs,
+    held_jobs,
+    limited_tenants,
+)
 
 DEFAULT_PORT: Final = 1433
 OLDEST_SERVER: Final = 15
@@ -120,7 +125,10 @@ class SqlServerStore(SqlStore):
         of_jobs=" ON fairlane_jobs",
     )
     newest_jobs_hint = " WITH (INDEX (fairlane_jobs_newest))"
-    claimable_job = claimable_job(table_hint=" WITH (UPDLOCK, READPAST, ROWLOCK)")
+    clock = "DATEDIFF_BIG(MICROSECOND, '1970-01-01', SYSUTCDATETIME())"
+    claimable_jobs = claimable_jobs(hint=" WITH (UPDLOCK, READPAST, ROWLOCK)")
+    held_jobs = held_jobs(hint=" WITH (UPDLOCK, ROWLOCK)")
+    limited_tenants = limited_tenants(hint=" WITH (UPDLOCK, ROWLOCK)")
 
     def __init__(self, pool: SqlServerPool, *, owns_pool: bool, clock: Clock | None = None) -> None:
         super().__init__(clock)
@@ -220,14 +228,6 @@ class SqlServerStore(SqlStore):
         return " ".join(("DELETE x FROM", table, "x"))
 
     @override
-    async def _database_now(self, session: Session) -> int:
-        rows = await session.rows(
-            "SELECT DATEDIFF_BIG(MICROSECOND, '1970-01-01', SYSUTCDATETIME()) AS instant"
-        )
-        now: int = rows[0]["instant"]
-        return now
-
-    @override
     async def _remember_tenant(self, session: Session, tenant: str, lane: str) -> None:
         # The hint releases the row at once even when the caller's isolation would keep it
         # locked, which would hold up the tenant's claims until the caller commits.
@@ -310,6 +310,9 @@ class _PooledSession:
     async def rows(self, sql: str, *values: object) -> list[Row]:
         return await self._lent.call(lambda connection: _rows(connection, sql, values))
 
+    async def run_each(self, sql: str, rows: Sequence[Sequence[object]]) -> None:
+        await self._lent.call(lambda connection: _run_each(connection, sql, rows))
+
 
 class _QueueSession(_PooledSession):
     """Reads that pass over locked rows instead of waiting for them."""
@@ -334,6 +337,10 @@ class _CallerSession:
     async def rows(self, sql: str, *values: object) -> list[Row]:
         with _store_errors():
             return _rows(self._connection, sql, values)
+
+    async def run_each(self, sql: str, rows: Sequence[Sequence[object]]) -> None:
+        with _store_errors():
+            _run_each(self._connection, sql, rows)
 
 
 def _statement(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
@@ -374,6 +381,11 @@ def _run(connection: Any, sql: str, values: Sequence[object]) -> int:
         cursor.setinputsizes(_sizes(flat))
         cursor.execute(text, *flat)
         return cast("int", cursor.rowcount)
+
+
+def _run_each(connection: Any, sql: str, rows: Sequence[Sequence[object]]) -> None:
+    for values in rows:
+        _run(connection, sql, values)
 
 
 def _rows(connection: Any, sql: str, values: Sequence[object]) -> list[Row]:

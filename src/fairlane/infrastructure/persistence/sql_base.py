@@ -8,7 +8,7 @@ from asyncio import sleep
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta
-from typing import Any, Final, Protocol
+from typing import Any, ClassVar, Final, Protocol
 
 from fairlane import _jitter
 from fairlane.domain.jobs.entities import All, validate_tenant
@@ -34,9 +34,18 @@ class Session(Protocol):
 
     async def rows(self, sql: str, *values: object) -> list[Row]: ...
 
+    async def run_each(self, sql: str, rows: Sequence[Sequence[object]]) -> None:
+        """Execute a statement once for each row of values, in their order."""
+        ...
+
 
 class SqlBase(ABC):
     """Transactions over any database that provides sessions."""
+
+    clock: ClassVar[str]
+    """The database host's time in microseconds since 1970, as a part of a statement."""
+    given_time: ClassVar[str] = "CAST(? AS BIGINT)"
+    """The same for a time that is passed as a value."""
 
     def __init__(self, clock: Clock | None = None) -> None:
         self._clock = clock
@@ -59,14 +68,26 @@ class SqlBase(ABC):
         Urgent transactions use a connection that ordinary work cannot take.
         """
 
-    @abstractmethod
-    async def _database_now(self, session: Session) -> int:
-        """Read the database host's clock in microseconds."""
+    def _write_once(self) -> AbstractAsyncContextManager[Session]:
+        """Lend a connection for a single statement, which commits by itself or with this block."""
+        return self._write()
+
+    def _time(self) -> tuple[str, tuple[int, ...]]:
+        """Return the present time as a part of a statement, and the values it needs.
+
+        A statement that reads the clock itself saves a round trip.
+        """
+        if self._clock is not None:
+            return self.given_time, (to_micros(self._clock()),)
+        return self.clock, ()
 
     async def _now(self, session: Session) -> int:
+        """Read the clock on its own, for example after waiting for a lock."""
         if self._clock is not None:
             return to_micros(self._clock())
-        return await self._database_now(session)
+        rows = await session.rows("".join(("SELECT ", self.clock, " AS now")))
+        now: int = rows[0]["now"]
+        return now
 
     async def _transact[T](
         self, work: Callable[[Session], Awaitable[T]], *, urgent: bool = False
@@ -76,11 +97,11 @@ class SqlBase(ABC):
         Only transactions the store owns are repeated. A lost connection is never retried here,
         because its commit may have succeeded.
         """
-        return await _repeated(lambda: self._write(urgent=urgent), work)
+        return await repeated(lambda: self._write(urgent=urgent), work)
 
     async def _look[T](self, work: Callable[[Session], Awaitable[T]]) -> T:
         """Read, and read again when the database undid the read in favour of a writer."""
-        return await _repeated(self._read, work)
+        return await repeated(self._read, work)
 
 
 def expand(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
@@ -134,7 +155,7 @@ def demand(row: Row) -> Resources:
     )
 
 
-async def _repeated[T](
+async def repeated[T](
     lend: Callable[[], AbstractAsyncContextManager[Session]],
     work: Callable[[Session], Awaitable[T]],
 ) -> T:

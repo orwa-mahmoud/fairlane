@@ -58,7 +58,7 @@ def test_random_mixtures_fill_the_worker_without_overcommitting() -> None:
             )
             for sequence in range(20)
         ]
-        while (job := pick(waiting, ledger.free).start) is not None:
+        for job in pick(waiting, ledger.free).starts:
             ledger.reserve(job.job_id, Lane.STANDARD, job.demand)
             waiting.remove(job)
         assert ledger.used.fits(USABLE)
@@ -69,8 +69,7 @@ def test_light_job_uses_the_room_a_large_job_cannot() -> None:
     ledger = ResourceLedger(USABLE)
     ledger.reserve("running", Lane.STANDARD, EXPORT)
     decision = pick([candidate(1, EXPORT), candidate(2, LIGHT)], ledger.free)
-    assert decision.start is not None
-    assert decision.start.sequence == 2
+    assert [job.sequence for job in decision.starts] == [2]
     assert decision.waits["job-1"].reason is WaitReason.BUSY
     assert decision.waits["job-1"].short_of == (Dimension.CPU, Dimension.MEMORY)
 
@@ -80,7 +79,7 @@ def test_one_exhausted_dimension_is_enough_to_wait(dimension: Dimension) -> None
     free = USABLE - Resources(**{dimension.value: USABLE.amount(dimension)})
     demand = Resources(cpu_millicores=1, memory_mib=1, tasks=1, processes=1)
     decision = pick([candidate(1, demand)], free)
-    assert decision.start is None
+    assert not decision.starts
     assert decision.waits["job-1"].short_of == (dimension,)
 
 

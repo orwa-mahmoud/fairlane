@@ -12,6 +12,7 @@ from fairlane.bootstrap.stores import open_store
 from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.ports import Settlement, WorkFilter
 from fairlane.errors import ConfigurationError, SchemaError, StoreBusyError, StoreError
+from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import SqliteDatabase
 from support.jobs import Message, reply
@@ -110,9 +111,9 @@ async def test_queue_operations_never_scan_the_backlog(
     submitted = await store.enqueue(submission)
     work = WorkFilter(lanes={Lane.STANDARD: submission.demand}, kinds=[("reply", 1)])
     await store.ready(work)
-    job = await store.claim(submitted.job_id, owner="w", lease_seconds=1, tenant_limit=1)
+    job = await claim_one(store, submitted.job_id, tenant_limits={Lane.STANDARD: 1})
     assert job is not None
-    await store.settle(job, Settlement(state=JobState.SUCCEEDED))
+    assert await settle_one(store, job, Settlement(state=JobState.SUCCEEDED))
     await store.reclaim(limit=1)
     await store.close()
     monkeypatch.undo()

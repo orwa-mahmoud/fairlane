@@ -106,15 +106,20 @@ class Wait:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Decision:
-    """The job to start, if any, and the reason each candidate that was considered must wait."""
+    """The jobs to start, and the reason each other candidate must wait."""
 
-    start: Candidate | None = None
+    starts: Sequence[Candidate] = ()
+    """In the order of their turns."""
     waits: Mapping[str, Wait] = field(default_factory=dict)
+    """By job id, once every job in ``starts`` runs."""
 
 
 class Scheduler(Protocol):
-    """Chooses the next job from a bounded set of ready candidates."""
+    """Chooses jobs from a bounded set of ready candidates."""
 
     def pick(self, candidates: Sequence[Candidate], load: WorkerLoad) -> Decision:
-        """Choose at most one candidate that may start now. Must not change any state."""
+        """Choose every candidate that may start now, one after another.
+
+        Each choice counts the ones before it as running. Must not change any state.
+        """
         ...

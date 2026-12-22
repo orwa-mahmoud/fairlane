@@ -13,6 +13,7 @@ from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.ports import JobStore
 from fairlane.errors import ConfigurationError, StoreConflictError
 from fairlane.infrastructure.persistence.mysql import connection_options
+from support.claims import claim_one
 from support.jobs import Message, reply
 from support.mysql import MysqlDatabase
 from support.workers import eventually, finished, role, running
@@ -55,7 +56,7 @@ async def test_open_submission_does_not_hold_up_the_tenants_claims(
     transaction = await database.begin()
     await client.enqueue(reply, Message("b"), tenant="acme", connection=transaction.connection)
     async with asyncio.timeout(2):
-        claimed = await store.claim(waiting.job_id, owner="w", lease_seconds=30)
+        claimed = await claim_one(store, waiting.job_id)
     await transaction.rollback()
     await transaction.close()
     assert claimed is not None

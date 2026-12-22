@@ -98,7 +98,7 @@ def _check_outcome(job: Job, effects: int, findings: Findings) -> None:
 
 
 def _check_order(jobs: Mapping[str, Job], attempts: _Attempts, findings: Findings) -> None:
-    by_key: dict[tuple[str, str], list[Trace]] = defaultdict(list)
+    by_key: dict[tuple[str | None, str], list[Trace]] = defaultdict(list)
     for job_id, begins in attempts.by_job.items():
         submission = jobs[job_id].submission
         if submission.ordering_key is not None:

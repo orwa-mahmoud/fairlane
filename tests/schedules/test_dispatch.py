@@ -10,6 +10,7 @@ from fairlane import ALL, Client, JobContext, JobRegistry, Missed, Recurrence, S
 from fairlane.domain.jobs.entities import MAX_PRIORITY, Job, JobState, JobSubmission
 from fairlane.domain.jobs.ports import JobQuery, JobStore, OperatorAction
 from fairlane.errors import ConfigurationError, ScheduleNotFoundError
+from support.claims import claim_one
 from support.clock import ManualClock
 from support.databases import Database
 from support.jobs import Message, reply
@@ -167,7 +168,7 @@ async def test_cancelled_future_job_never_runs(store: JobStore, clock: ManualClo
     job = await store.enqueue(future)
     await store.cancel(job.job_id, tenant="acme", action=OperatorAction(actor="orla"))
     clock.advance(2 * HOUR)
-    assert await store.claim(job.job_id, owner="w", lease_seconds=1) is None
+    assert await claim_one(store, job.job_id) is None
     stored = await store.get(job.job_id, tenant="acme")
     assert stored is not None
     assert stored.state is JobState.CANCELLED

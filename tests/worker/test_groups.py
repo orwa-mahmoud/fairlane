@@ -1,0 +1,148 @@
+"""Jobs are claimed and finished in groups, and no member of a group suffers for another."""
+
+import asyncio
+from collections.abc import Collection, Mapping, Sequence
+from typing import Any
+
+import pytest
+
+from fairlane import Client, Job, JobContext, JobRegistry, JobState, Settings
+from fairlane.domain.jobs.ports import Settlement
+from fairlane.errors import StoreError
+from support.databases import Database
+from support.jobs import Message
+from support.workers import DEADLINE_SECONDS, eventually, finished, role, running
+
+MANY = 40
+
+
+async def test_jobs_that_end_together_share_a_write(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = JobRegistry()
+    release = asyncio.Event()
+    arrived = 0
+    claims: list[int] = []
+    settlements: list[int] = []
+    claim, settle = client.store.claim, client.store.settle
+
+    async def counted_claim(job_ids: Sequence[str], **options: Any) -> Mapping[str, Job]:
+        claims.append(len(job_ids))
+        return await claim(job_ids, **options)
+
+    async def counted_settle(endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
+        settlements.append(len(endings))
+        return await settle(endings)
+
+    monkeypatch.setattr(client.store, "claim", counted_claim)
+    monkeypatch.setattr(client.store, "settle", counted_settle)
+
+    @jobs.job("wait", Message)
+    async def wait(context: JobContext, payload: Message) -> None:
+        nonlocal arrived
+        arrived += 1
+        await release.wait()
+
+    submitted = [await client.enqueue(wait, Message("a"), tenant="acme") for _ in range(MANY)]
+    async with running(client, jobs, role=role(tasks=MANY)):
+        await eventually(lambda: arrived == MANY)
+        release.set()
+        for job in submitted:
+            assert (await finished(client, job.job_id)).state is JobState.SUCCEEDED
+    assert claims == [MANY], "One tenant alone has to fill every free place at once."
+    assert settlements == [MANY]
+
+
+async def test_outcome_that_cannot_be_stored_fails_alone(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = JobRegistry()
+    together = asyncio.Barrier(3)
+    settle = client.store.settle
+    refusals = 0
+
+    async def refuse_one(endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
+        nonlocal refusals
+        if any(ending.result == '"REFUSED"' for _, ending in endings):
+            refusals += 1
+            if refusals < 3:
+                raise StoreError("The database cannot store this value.")
+        return await settle(endings)
+
+    monkeypatch.setattr(client.store, "settle", refuse_one)
+
+    @jobs.job("meet", Message)
+    async def meet(context: JobContext, payload: Message) -> str:
+        await together.wait()
+        return payload.text
+
+    submitted = [
+        await client.enqueue(meet, Message(text), tenant="acme")
+        for text in ("one", "REFUSED", "two")
+    ]
+    async with running(client, jobs):
+        ended = [await finished(client, job.job_id) for job in submitted]
+    assert [(job.state, job.attempts) for job in ended] == [(JobState.SUCCEEDED, 1)] * 3
+    assert refusals == 3
+
+
+async def test_job_that_ended_is_not_cancelled_while_its_outcome_is_written(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = JobRegistry()
+    writing, cancelled = asyncio.Event(), asyncio.Event()
+    settle = client.store.settle
+    requests = client.store.cancel_requests
+
+    async def slow_settle(endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
+        writing.set()
+        await cancelled.wait()
+        await asyncio.sleep(0.05)
+        return await settle(endings)
+
+    async def seen(owner: str) -> Sequence[str]:
+        found = await requests(owner)
+        if found:
+            cancelled.set()
+        return found
+
+    monkeypatch.setattr(client.store, "settle", slow_settle)
+    monkeypatch.setattr(client.store, "cancel_requests", seen)
+
+    @jobs.job("send", Message)
+    async def send(context: JobContext, payload: Message) -> str:
+        return "sent"
+
+    submitted = await client.enqueue(send, Message("a"), tenant="acme")
+    async with running(client, jobs):
+        async with asyncio.timeout(DEADLINE_SECONDS):
+            await writing.wait()
+        await client.cancel(submitted.job_id, tenant="acme", actor="orla")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.outcome.result) == (JobState.SUCCEEDED, '"sent"')
+
+
+async def test_worker_looks_again_when_others_took_its_choice(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without that, free places would stay empty until the next poll."""
+    jobs = JobRegistry()
+
+    @jobs.job("task", Message)
+    async def task(context: JobContext, payload: Message) -> None: ...
+
+    async with Client.connect(database.url, settings=Settings(poll_seconds=60)) as client:
+        await client.migrate()
+        claim = client.store.claim
+        refused = 0
+
+        async def beaten_twice(job_ids: Sequence[str], **options: Any) -> Mapping[str, Job]:
+            nonlocal refused
+            refused += 1
+            return {} if refused < 3 else await claim(job_ids, **options)
+
+        monkeypatch.setattr(client.store, "claim", beaten_twice)
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        async with running(client, jobs):
+            job = await finished(client, submitted.job_id)
+    assert job.state is JobState.SUCCEEDED
