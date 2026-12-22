@@ -115,6 +115,19 @@ def test_paused_job_keeps_memory_and_gets_its_cpu_back_before_new_work() -> None
     assert ledger.used == EXPORT
 
 
+def test_job_that_ends_while_paused_leaves_nothing_behind() -> None:
+    ledger = ResourceLedger(USABLE)
+    for job in ("first", "second"):
+        ledger.reserve(job, Lane.STANDARD, LIGHT)
+        ledger.pause_cpu(job)
+        ledger.pause_cpu(job)
+    assert ledger.resume_cpu("second")
+    assert ledger.release("first")
+    assert ledger.used == LIGHT
+    assert ledger.release("second")
+    assert (ledger.used, ledger.free) == (Resources(), USABLE)
+
+
 def test_budget_subtracts_overhead_and_headroom() -> None:
     budget = WorkerBudget(
         limit=Resources(cpu_millicores=1100, memory_mib=1128, tasks=10),

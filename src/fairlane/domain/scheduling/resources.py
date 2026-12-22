@@ -68,6 +68,13 @@ class Resources:
 
     def shortage(self, available: "Resources") -> tuple[Dimension, ...]:
         """Name every dimension in which ``available`` cannot cover this amount."""
+        if (
+            self.cpu_millicores <= available.cpu_millicores
+            and self.memory_mib <= available.memory_mib
+            and self.tasks <= available.tasks
+            and self.processes <= available.processes
+        ):
+            return ()  # Nearly every time, so it is worth being quick.
         return tuple(d for d in Dimension if self.amount(d) > available.amount(d))
 
     def fits(self, available: "Resources") -> bool:
