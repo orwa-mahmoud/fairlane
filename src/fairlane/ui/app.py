@@ -22,6 +22,7 @@ from fairlane.sdk.documents import Document
 from fairlane.ui.access import Access, Guard
 from fairlane.ui.api import ROUTES, Call, Route
 from fairlane.ui.fields import Body, Query
+from fairlane.ui.page import page_files, send_file, send_to_folder
 from fairlane.ui.web import (
     Application,
     Message,
@@ -47,7 +48,10 @@ STATUS_OF: Final[dict[type[FairlaneError], HTTPStatus]] = {
 
 
 def fairlane_ui(client: Client, *, guard: Guard, origins: Collection[str] = ()) -> Application:
-    """Return the admin API as an ASGI application, to mount at an address of your choice.
+    """Return the admin page and its API as an ASGI application, to mount at your own address.
+
+    The page is at that address, and the API is below ``api/``. The page's files hold no jobs, so
+    they are sent to everybody. Everything about a job comes from the API.
 
     ``guard`` is asked before every action whether the user behind the request may take it. An
     error that it raises goes on to your framework, so it can also send a user to your login.
@@ -78,7 +82,13 @@ class _AdminApi:
         if scope["type"] != "http":
             raise ValueError(f"The admin API does not serve {scope['type']!r}.")
         request = Request(scope)
+        if not request.path:
+            await send_to_folder(send, request)
+            return
         try:
+            if file := page_files().get(request.path):
+                await send_file(send, request, file)
+                return
             document = await self._answer(request, receive)
         except RequestError as exc:
             await respond(send, exc.status, {"error": str(exc)}, headers=exc.headers)

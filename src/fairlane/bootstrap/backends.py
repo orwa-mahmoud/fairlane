@@ -51,6 +51,7 @@ BACKEND_DRIVERS = {
     Backend.SQLSERVER: Driver("SQL Server", "mssql_python", "sqlserver"),
 }
 REDIS_DRIVER = Driver("Redis wake-ups", "redis", "redis")
+WEB_SERVER = Driver("The admin page on its own", "uvicorn", "ui")
 
 
 def parse_backend(name: str) -> Backend:

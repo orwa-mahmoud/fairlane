@@ -1,6 +1,7 @@
 """What each command does, through the same client an application uses."""
 
 import asyncio
+import os
 import signal
 import sys
 from argparse import Namespace
@@ -9,6 +10,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
+from typing import Final
 
 from fairlane.cli import output
 from fairlane.domain.jobs.entities import ALL, All, Job, JobState, Lane, Resolution
@@ -29,6 +31,11 @@ from fairlane.sdk.documents import (
     worker_document,
 )
 from fairlane.sdk.worker import Worker
+from fairlane.ui.alone import Admin, open_socket, protected_page, web_server
+
+ADMIN_VARIABLES: Final = ("FAIRLANE_UI_USER", "FAIRLANE_UI_PASSWORD")
+"""The environment variables with the name and the password for the admin page."""
+DEFAULT_USER: Final = "admin"
 
 JOB_COLUMNS = ("id", "kind", "state", "lane", "attempts", "due_at", "error")
 SCHEDULE_COLUMNS = ("name", "kind", "rule", "zone", "paused", "next_run_at")
@@ -84,6 +91,28 @@ async def work(client: Client, arguments: Namespace) -> Answer:
     if not running.cancelled():
         running.result()
     return Answer({"worker": worker.name, "stopped": True}, f"Worker {worker.name} stopped.")
+
+
+async def serve_ui(client: Client, arguments: Namespace) -> Answer:
+    """Serve the admin page until the process is told to stop."""
+    name, password = (os.environ.get(variable) for variable in ADMIN_VARIABLES)
+    if not password:
+        raise ConfigurationError(f"Set a password for the admin page in {ADMIN_VARIABLES[1]}.")
+    admin = Admin(name=name or DEFAULT_USER, password=password, sees_data=not arguments.hide_data)
+    server = web_server(protected_page(client, admin))
+    await client.check_schema()
+    listening = open_socket(arguments.host, arguments.port)
+
+    def stop() -> None:
+        """End open requests on the first signal and leave them on the second."""
+        server.force_exit = server.should_exit
+        server.should_exit = True
+
+    _on_stop_signal(stop)
+    address = f"http://{arguments.host}:{arguments.port}/"
+    print(f"The admin page is at {address}", file=sys.stderr, flush=True)
+    await server.serve(sockets=[listening])
+    return Answer({"address": address, "stopped": True}, "The admin page stopped.")
 
 
 def _on_stop_signal(stop: Callable[[], None]) -> None:

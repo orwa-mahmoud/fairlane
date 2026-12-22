@@ -97,6 +97,8 @@ export function connect(base, { headers, credentials }) {
   /** @param {string} path @param {Options} [options] */
   return async function request(path, { query = {}, body, method, signal } = {}) {
     const address = new URL(`${base.replace(/\/+$/, "")}/api/${path}`, document.baseURI);
+    // The browser sends the login of the page's own address, and refuses one inside a request's.
+    address.username = address.password = "";
     for (const [name, value] of Object.entries(query)) {
       for (const each of [value].flat()) {
         if (each !== undefined && each !== null && each !== "") address.searchParams.append(name, String(each));

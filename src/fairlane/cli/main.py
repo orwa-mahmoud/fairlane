@@ -12,7 +12,7 @@ from datetime import datetime
 from importlib.metadata import version
 from typing import Final
 
-from fairlane.bootstrap.backends import BACKEND_DRIVERS, REDIS_DRIVER, parse_backend
+from fairlane.bootstrap.backends import BACKEND_DRIVERS, REDIS_DRIVER, WEB_SERVER, parse_backend
 from fairlane.cli import commands
 from fairlane.cli.output import as_json
 from fairlane.domain.jobs.entities import JobState, Lane, Resolution
@@ -107,7 +107,7 @@ def _doctor(backend: str | None) -> commands.Answer:
         text = f"{driver.feature}: driver {driver.module} is installed"
         return commands.Answer({"backend": backend, "installed": True}, text)
     lines = [f"fairlane {version('fairlane')}", f"python {platform.python_version()}"]
-    drivers = (*BACKEND_DRIVERS.values(), REDIS_DRIVER)
+    drivers = (*BACKEND_DRIVERS.values(), REDIS_DRIVER, WEB_SERVER)
     for driver in drivers:
         status = "installed" if driver.installed else f"missing, install fairlane[{driver.extra}]"
         lines.append(f"{driver.feature}: {status}")
@@ -138,6 +138,7 @@ def command_parser() -> ArgumentParser:
     _add_schedules(group)
     _add(group, "workers", commands.list_workers, "list workers and their load")
     _add_cleanup(group)
+    _add_ui(group)
     return parser
 
 
@@ -271,6 +272,23 @@ def _add_cleanup(group: "Group") -> None:
             help=f"keep {rows} this long",
         )
     _scope(cleanup, "the rows")
+
+
+def _add_ui(group: "Group") -> None:
+    summary = "show the jobs in a browser until stopped"
+    page = _add(group, "ui", commands.serve_ui, summary)
+    name, password = commands.ADMIN_VARIABLES
+    page.description = (
+        f"{summary}. Set a password in {password}, and a name in {name} if it is not to be "
+        f"{commands.DEFAULT_USER}."
+    )
+    page.add_argument(
+        "--host", default="127.0.0.1", help="the address to listen on, 0.0.0.0 for every one"
+    )
+    page.add_argument("--port", type=int, default=8000, help="the port to listen on")
+    page.add_argument(
+        "--hide-data", action="store_true", help="never send the payload or the result of a job"
+    )
 
 
 def _job(group: "Group", name: str, run: commands.Command, summary: str) -> ArgumentParser:

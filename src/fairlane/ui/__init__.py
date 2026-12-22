@@ -1,4 +1,4 @@
-"""The admin API, for your own web application or a page of its own."""
+"""The admin page and its API, for your own web application or on their own."""
 
 from fairlane.ui.access import Action, Guard
 from fairlane.ui.app import fairlane_ui
