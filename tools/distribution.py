@@ -29,6 +29,7 @@ EXTRAS = {
     "mysql": "asyncmy",
     "sqlserver": "mssql_python",
     "redis": "redis",
+    "ui": "uvicorn",
 }
 """The module that each extra installs."""
 FORBIDDEN_PARTS = (".env", ".git", ".venv", "__pycache__", "tests", "benchmarks", "AGENTS.md")

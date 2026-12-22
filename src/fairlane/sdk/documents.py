@@ -1,0 +1,109 @@
+"""Describes jobs, schedules and workers as JSON documents, the same everywhere they are shown."""
+
+import json
+from collections.abc import Mapping
+from dataclasses import asdict
+from datetime import datetime
+from typing import Any
+
+from fairlane.domain.jobs.entities import HistoryEntry, Job
+from fairlane.domain.schedules.entities import StoredSchedule
+from fairlane.domain.scheduling.explain import Explanation
+from fairlane.domain.workers import StoredWorker
+
+type Document = Mapping[str, Any]
+
+
+def job_document(job: Job) -> Document:
+    """Describe a job. ``data_document`` holds its payload and result, which are private."""
+    submission = job.submission
+    return {
+        "id": job.id,
+        "sequence": job.sequence,
+        "tenant": submission.tenant,
+        "owner": submission.owner,
+        "kind": submission.kind,
+        "payload_version": submission.payload_version,
+        "state": job.state.value,
+        "lane": submission.lane.value,
+        "priority": submission.priority,
+        "attempts": job.attempts,
+        "attempt_limit": job.attempt_limit,
+        "generation": job.generation,
+        "worker": job.lease.owner if job.lease else None,
+        "cancel_requested": job.cancel_requested,
+        "ordering_key": submission.ordering_key,
+        "idempotency_key": submission.idempotency_key,
+        "correlation_id": submission.correlation_id,
+        "created_at": _time(job.created_at),
+        "due_at": _time(job.due_at),
+        "started_at": _time(job.started_at),
+        "finished_at": _time(job.finished_at),
+        "progress": None if job.progress is None else asdict(job.progress),
+        "error": job.outcome.error,
+    }
+
+
+def data_document(job: Job) -> Document:
+    """What a job was given and what it returned. Both can hold private data."""
+    return {
+        "payload": json.loads(job.submission.payload),
+        "result": json.loads(job.outcome.result or "null"),
+    }
+
+
+def explanation_document(explanation: Explanation) -> Document:
+    return {
+        "state": explanation.state.value,
+        "reason": explanation.reason.value if explanation.reason else None,
+        "summary": explanation.summary,
+        "short_of": [dimension.value for dimension in explanation.short_of],
+        "starts_after": _time(explanation.starts_after),
+        "blocked_by": explanation.blocked_by,
+    }
+
+
+def history_document(entry: HistoryEntry) -> Document:
+    return {
+        "at": _time(entry.at),
+        "event": entry.event.value,
+        "attempt": entry.attempt,
+        "generation": entry.generation,
+        "actor": entry.actor,
+        "note": entry.note,
+        "started_at": _time(entry.started_at),
+    }
+
+
+def schedule_document(stored: StoredSchedule) -> Document:
+    schedule = stored.schedule
+    return {
+        "name": schedule.name,
+        "tenant": schedule.submission.tenant,
+        "owner": schedule.submission.owner,
+        "kind": schedule.submission.kind,
+        "rule": schedule.recurrence.rule,
+        "zone": schedule.recurrence.zone,
+        "missed": schedule.missed.value,
+        "paused": schedule.paused,
+        "next_run_at": _time(stored.next_run_at),
+    }
+
+
+def worker_document(worker: StoredWorker) -> Document:
+    report = worker.report
+    return {
+        "name": report.name,
+        "role": report.role,
+        "lanes": [lane.value for lane in report.guarantees],
+        "health": worker.health.value,
+        "running": report.running,
+        "used": asdict(report.total_used),
+        "usable": asdict(report.usable),
+        "started_at": _time(worker.started_at),
+        "seen_at": _time(worker.seen_at),
+    }
+
+
+def _time(value: datetime | None) -> str | None:
+    return None if value is None else value.isoformat()

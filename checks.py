@@ -80,6 +80,7 @@ GROUPS = {
                         "schedules",
                         "observability",
                         "packaging",
+                        "ui",
                     )
                 )
             ),

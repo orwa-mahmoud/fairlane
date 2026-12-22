@@ -1,0 +1,375 @@
+"""What the admin API lets a user of the application see and change."""
+
+import json
+import logging
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlencode
+
+import pytest
+
+from fairlane import ALL, Client, Job, JobState
+from fairlane.domain.jobs.entities import All
+from fairlane.domain.jobs.ports import Settlement
+from fairlane.errors import ConfigurationError, StoreBusyError
+from fairlane.ui import Action, Guard, Request, fairlane_ui
+from support.jobs import Message, export, reply
+
+type Whose = str | All | None
+type Asked = tuple[Action, Whose, Whose]
+
+PRIVATE = "a private text"
+
+
+@dataclass
+class Answer:
+    status: int
+    text: str
+
+    @property
+    def document(self) -> Any:
+        return json.loads(self.text)
+
+
+@dataclass
+class Browser:
+    """Sends requests to the API as a web server passes them on."""
+
+    client: Client
+    guard: Guard
+    origins: tuple[str, ...] = ()
+    mounted_at: str = ""
+
+    async def send(
+        self,
+        method: str,
+        path: str,
+        body: object = None,
+        *,
+        headers: Mapping[str, str] | None = None,
+        **query: Any,
+    ) -> Answer:
+        sent: list[Any] = []
+        given = {"host": "jobs.example.com", **(headers or {})}
+        scope = {
+            "type": "http",
+            "method": method,
+            "path": self.mounted_at + path,
+            "root_path": self.mounted_at,
+            "query_string": urlencode(query, doseq=True).encode(),
+            "headers": [(name.encode(), value.encode()) for name, value in given.items()],
+        }
+        content = b"" if body is None else json.dumps(body).encode()
+
+        async def receive() -> dict[str, Any]:
+            return {"type": "http.request", "body": content, "more_body": False}
+
+        async def keep(message: Any) -> None:
+            sent.append(message)
+
+        await fairlane_ui(self.client, guard=self.guard, origins=self.origins)(scope, receive, keep)
+        start, end = sent
+        return Answer(start["status"], end["body"].decode())
+
+    async def get(self, path: str, **query: Any) -> Answer:
+        return await self.send("GET", path, **query)
+
+    async def post(self, path: str, body: object = None, **query: Any) -> Answer:
+        return await self.send("POST", path, body, **query)
+
+
+class Rules:
+    """A guard that allows what a test says, and remembers what it was asked."""
+
+    def __init__(self, allows: Callable[[Action, Whose, Whose], bool]) -> None:
+        self.allows = allows
+        self.asked: list[Asked] = []
+
+    async def __call__(
+        self, request: Request, action: Action, tenant: Whose, owner: Whose
+    ) -> str | None:
+        self.asked.append((action, tenant, owner))
+        return "orla" if self.allows(action, tenant, owner) else None
+
+
+def everything(_action: Action, _tenant: Whose, _owner: Whose) -> bool:
+    return True
+
+
+async def failed_job(
+    client: Client, *, state: JobState = JobState.FAILED, **submission: Any
+) -> Job:
+    """Store a job whose only attempt failed, or ended in another state."""
+    submitted = await client.enqueue(reply, Message(PRIVATE), **submission)
+    job = await client.store.claim(submitted.job_id, owner="worker", lease_seconds=60)
+    assert job is not None
+    await client.store.settle(job, Settlement(state=state, error="Broken"))
+    tenant = submission.get("tenant")
+    failed = await client.get(submitted.job_id, tenant=tenant)
+    assert failed is not None
+    return failed
+
+
+async def test_retry_is_recorded_under_the_name_the_guard_returned(client: Client) -> None:
+    job = await failed_job(client, tenant="acme")
+    browser = Browser(client, Rules(everything), mounted_at="/admin/jobs")
+    named = {"id": job.id, "tenant": "acme"}
+    body = {"generation": job.generation, "reason": "The mail server is back"}
+    stale = await browser.post("/api/job/retry", {**body, "generation": 0}, **named)
+    assert stale.status == 409
+    retried = await browser.post("/api/job/retry", body, **named)
+    assert retried.document["job"]["state"] == "waiting"
+    shown = (await browser.get("/api/job", **named)).document
+    assert shown["history"][-1]["actor"] == "orla"
+    assert shown["history"][-1]["note"] == "The mail server is back"
+    assert shown["explanation"]["reason"] == "no_worker"
+
+
+async def test_uncertain_job_is_resolved_as_the_user_says(client: Client) -> None:
+    job = await failed_job(client, state=JobState.UNCERTAIN)
+    browser = Browser(client, Rules(everything))
+    body = {"generation": job.generation, "outcome": "succeeded"}
+    resolved = await browser.post("/api/job/resolve", body, id=job.id)
+    assert resolved.document["job"]["state"] == "succeeded"
+
+
+async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = await failed_job(client, tenant="acme")
+    await client.schedule(reply, Message(PRIVATE), name="a/b", rule="0 9 * * *", zone="UTC")
+
+    async def broken(_request: Request, _action: Action, _tenant: Whose, _owner: Whose) -> str:
+        raise PermissionError("The login service is away.")
+
+    async def careless(_request: Request, _action: Action, _tenant: Whose, _owner: Whose) -> Any:
+        return True
+
+    refused = Browser(client, Rules(lambda *_: False))
+    named = {"id": job.id, "tenant": "acme"}
+    requests: list[tuple[str, str, object, dict[str, Any]]] = [
+        ("GET", "/api/job", None, named),
+        ("POST", "/api/job/retry", {"generation": job.generation}, named),
+        ("POST", "/api/job/cancel", None, named),
+        ("DELETE", "/api/schedule", None, {"name": "a/b"}),
+        ("POST", "/api/schedule/pause", None, {"name": "a/b"}),
+        ("POST", "/api/clean-up", {"failed_days": 0}, {"all_tenants": "true"}),
+        ("GET", "/api/jobs", None, {"tenant": "acme"}),
+        ("GET", "/api/counts", None, {"tenant": "acme"}),
+        ("GET", "/api/schedules", None, {}),
+        ("GET", "/api/workers", None, {}),
+        ("GET", "/api/actions", None, {}),
+    ]
+    for method, path, body, query in requests:
+        answer = await refused.send(method, path, body, **query)
+        assert (path, answer.status, list(answer.document)) == (path, 403, ["error"])
+        with pytest.raises(PermissionError):
+            await Browser(client, broken).send(method, path, body, **query)
+        with pytest.raises(ConfigurationError, match="guard"):
+            await Browser(client, careless).send(method, path, body, **query)
+    assert await client.get(job.id, tenant="acme") == job
+    (schedule,) = await client.schedules()
+    assert not schedule.schedule.paused
+
+    async def read(*_: object, **__: object) -> None:
+        raise AssertionError("The database was read before the guard allowed it.")
+
+    for name in ("jobs", "counts", "schedules", "workers", "clean_up"):
+        monkeypatch.setattr(client.store, name, read)
+    for method, path, body, query in requests[5:]:
+        assert (await refused.send(method, path, body, **query)).status == 403
+
+
+async def test_no_answer_holds_the_data_of_a_job_when_view_data_is_refused(client: Client) -> None:
+    job = await failed_job(client)
+    named = {"id": job.id}
+    browser = Browser(client, Rules(lambda action, *_: action is not Action.VIEW_DATA))
+    answers = [
+        await browser.get("/api/job", **named),
+        await browser.get("/api/job/data", **named),
+        await browser.get("/api/jobs", all_tenants="true"),
+        await browser.post("/api/job/retry", {"generation": job.generation}, **named),
+        await browser.post("/api/job/cancel", **named),
+    ]
+    assert [answer.status for answer in answers] == [200, 403, 200, 200, 200]
+    assert not [answer for answer in answers if PRIVATE in answer.text]
+    assert "view_data" not in answers[0].document["actions"]
+    data = await Browser(client, Rules(everything)).get("/api/job/data", **named)
+    assert data.document == {"payload": {"text": PRIVATE}, "result": None}
+
+
+async def test_user_who_may_retry_cannot_cancel(client: Client) -> None:
+    job = await failed_job(client, tenant="acme")
+    named = {"id": job.id, "tenant": "acme"}
+    browser = Browser(client, Rules(lambda action, *_: action in (Action.VIEW, Action.RETRY)))
+    assert (await browser.get("/api/job", **named)).document["actions"] == ["retry"]
+    retry = await browser.post("/api/job/retry", {"generation": job.generation}, **named)
+    cancel = await browser.post("/api/job/cancel", **named)
+    assert (retry.status, cancel.status) == (200, 403)
+    waiting = await client.get(job.id, tenant="acme")
+    assert waiting is not None
+    assert waiting.state is JobState.WAITING
+
+
+async def test_user_of_one_tenant_sees_nothing_of_another(client: Client) -> None:
+    ours = await client.enqueue(reply, Message("a"), tenant="acme")
+    theirs = await client.enqueue(reply, Message("b"), tenant="other")
+    browser = Browser(client, Rules(lambda _action, tenant, _owner: tenant == "acme"))
+    listed = await browser.get("/api/jobs", tenant="acme")
+    assert [job["id"] for job in listed.document["jobs"]] == [ours.job_id]
+    for query in ({"tenant": "other"}, {"all_tenants": "true"}, {}):
+        assert (await browser.get("/api/jobs", **query)).status == 403
+        assert (await browser.get("/api/counts", **query)).status == 403
+    assert (await browser.get("/api/job", id=theirs.job_id, tenant="other")).status == 403
+    # The request names a tenant the user may see, and the job belongs to another one.
+    for path in ("/api/job/cancel", "/api/job/retry"):
+        body = {"generation": 0} if path.endswith("retry") else None
+        assert (await browser.post(path, body, id=theirs.job_id, tenant="acme")).status == 404
+    untouched = await client.get(theirs.job_id, tenant="other")
+    assert untouched is not None
+    assert untouched.state is JobState.WAITING
+
+
+async def test_user_sees_only_their_own_jobs(client: Client) -> None:
+    own = await client.enqueue(reply, Message("a"), tenant="acme", owner="u1", ordering_key="k")
+    someone = await client.enqueue(reply, Message("b"), tenant="acme", owner="u2")
+    nobody = await client.enqueue(reply, Message("c"), tenant="acme")
+    browser = Browser(
+        client, Rules(lambda _action, tenant, owner: (tenant, owner) == ("acme", "u1"))
+    )
+    listed = await browser.get("/api/jobs", tenant="acme", owner="u1")
+    assert [job["id"] for job in listed.document["jobs"]] == [own.job_id]
+    assert (await browser.get("/api/jobs", tenant="acme")).status == 403
+    assert (await browser.get("/api/jobs", tenant="acme", owner="u2")).status == 403
+    assert (await browser.get("/api/job", id=own.job_id, tenant="acme")).status == 200
+    # A job of somebody else and one that does not exist cannot be told apart.
+    hidden = [
+        await browser.get("/api/job", id=job_id, tenant="acme")
+        for job_id in (someone.job_id, nobody.job_id, "no-such-job")
+    ]
+    assert [answer.status for answer in hidden] == [403] * 3
+    assert len({answer.text for answer in hidden}) == 1
+
+
+async def test_the_job_that_blocks_another_is_named_only_to_who_may_see_it(client: Client) -> None:
+    first = await client.enqueue(reply, Message("a"), owner="u2", ordering_key="k")
+    second = await client.enqueue(reply, Message("b"), owner="u1", ordering_key="k")
+
+    async def blocked_by(guard: Guard) -> object:
+        answer = await Browser(client, guard).get("/api/job", id=second.job_id)
+        assert answer.document["explanation"]["reason"] == "ordering"
+        return answer.document["explanation"]["blocked_by"]
+
+    assert await blocked_by(Rules(everything)) == first.job_id
+    assert await blocked_by(Rules(lambda _action, _tenant, owner: owner == "u1")) is None
+
+
+async def test_guard_of_a_project_without_tenants_and_owners(client: Client) -> None:
+    submitted = await client.enqueue(export, Message("a"))
+    guard = Rules(everything)
+    browser = Browser(client, guard)
+    await browser.get("/api/jobs", all_tenants="true")
+    assert guard.asked == [(Action.VIEW, ALL, ALL)]
+    guard.asked.clear()
+    await browser.post("/api/job/cancel", id=submitted.job_id)
+    assert guard.asked == [(Action.VIEW, None, None), (Action.CANCEL, None, None)]
+
+
+@pytest.mark.parametrize(
+    ("headers", "accepted"),
+    [
+        ({"sec-fetch-site": "cross-site"}, False),
+        ({"sec-fetch-site": "same-site", "origin": "https://evil.example.com"}, False),
+        ({"origin": "https://evil.example.org"}, False),
+        ({"origin": "null"}, False),
+        ({"sec-fetch-site": "same-origin", "origin": "https://jobs.example.com"}, True),
+        ({"origin": "http://jobs.example.com"}, True),
+        ({"sec-fetch-site": "same-site", "origin": "https://app.example.com"}, True),
+        ({}, True),
+    ],
+)
+async def test_request_that_another_website_sends_is_refused(
+    client: Client, headers: dict[str, str], accepted: bool
+) -> None:
+    submitted = await client.enqueue(reply, Message("a"))
+    browser = Browser(client, Rules(everything), origins=("https://app.example.com",))
+    answer = await browser.send("POST", "/api/job/cancel", headers=headers, id=submitted.job_id)
+    assert answer.status == (200 if accepted else 403)
+    job = await client.get(submitted.job_id)
+    assert job is not None
+    assert job.state is (JobState.CANCELLED if accepted else JobState.WAITING)
+
+
+async def test_schedule_with_a_slash_is_paused_resumed_and_deleted_by_name(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    await client.schedule(reply, Message("a"), name="a/b", rule="0 9 * * *", zone="UTC")
+    browser = Browser(client, Rules(everything))
+    with caplog.at_level(logging.INFO, "fairlane.audit"):
+        paused = await browser.post("/api/schedule/pause", name="a/b")
+        resumed = await browser.post("/api/schedule/resume", name="a/b")
+        deleted = await browser.send("DELETE", "/api/schedule", name="a/b")
+    assert paused.document["schedule"]["paused"]
+    assert not resumed.document["schedule"]["paused"]
+    assert deleted.status == 200
+    assert await client.schedules() == []
+    assert [record.getMessage().split(":")[0] for record in caplog.records] == [
+        "pause by orla",
+        "resume by orla",
+        "delete by orla",
+    ]
+
+
+async def test_cleanup_without_a_tenant_leaves_the_jobs_of_every_tenant(client: Client) -> None:
+    kept = await failed_job(client, tenant="acme")
+    await failed_job(client)
+    browser = Browser(client, Rules(everything))
+    ages = {"failed_days": 0, "succeeded_days": None}
+    assert (await browser.post("/api/clean-up/preview", ages)).document["failed"] == 1
+    assert (await browser.post("/api/clean-up", ages)).document["failed"] == 1
+    assert await client.get(kept.id, tenant="acme") is not None
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "query"),
+    [
+        ("/api/jobs", None, {"tenat": "acme"}),
+        ("/api/jobs", None, {"tenant": ""}),
+        ("/api/jobs", None, {"tenant": "acme", "all_tenants": "true"}),
+        ("/api/jobs", None, {"tenant": ["acme", "other"]}),
+        ("/api/jobs", None, {"before": "9" * 5000}),
+        ("/api/jobs", None, {"limit": "501"}),
+        ("/api/jobs", None, {"state": "lost"}),
+        ("/api/jobs", None, {"kind": "a\0b"}),
+        ("/api/job", None, {}),
+        ("/api/job/retry", {}, {"id": "a"}),
+        ("/api/job/resolve", {"generation": 1, "outcome": ["repeat"]}, {"id": "a"}),
+        ("/api/job/cancel", ["a"], {"id": "a"}),
+        ("/api/clean-up", {"failed_days": 1e300}, {}),
+        ("/api/clean-up", {"failed_days": True}, {}),
+        ("/api/clean-up", {"faild_days": 1}, {}),
+    ],
+)
+async def test_wrong_fields_are_named_and_change_nothing(
+    client: Client, path: str, body: object, query: dict[str, Any]
+) -> None:
+    guard = Rules(everything)
+    method = "GET" if body is None else "POST"
+    answer = await Browser(client, guard).send(method, path, body, **query)
+    assert answer.status == 400
+    assert answer.document["error"]
+
+
+async def test_database_that_is_away_is_logged_and_explained(
+    client: Client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def away(*_: object, **__: object) -> None:
+        raise StoreBusyError("connection to 10.0.0.7 refused")
+
+    monkeypatch.setattr(client.store, "jobs", away)
+    answer = await Browser(client, Rules(everything)).get("/api/jobs")
+    assert answer.status == 503
+    assert "10.0.0.7" not in answer.text
+    (record,) = caplog.records
+    assert record.exc_info

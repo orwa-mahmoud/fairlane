@@ -1,0 +1,91 @@
+"""Asks the application who may do what."""
+
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
+from enum import StrEnum
+from http import HTTPStatus
+from typing import Final, Self
+
+from fairlane.domain.jobs.entities import ALL, All, JobSubmission, validate_name
+from fairlane.errors import ConfigurationError, InvalidJobError
+from fairlane.ui.web import Request, RequestError
+
+
+class Action(StrEnum):
+    """What a user wants to do. A guard compares it with what the user may do."""
+
+    VIEW = "view"
+    """See jobs, their progress and history, schedules, workers and counts."""
+    VIEW_DATA = "view_data"
+    """See what a job was given and what it returned."""
+    RETRY = "retry"
+    """Give a failed job new attempts."""
+    CANCEL = "cancel"
+    """Cancel a job, or ask a running one to stop."""
+    RESOLVE = "resolve"
+    """Say what really happened to an uncertain job."""
+    PAUSE_SCHEDULE = "pause_schedule"
+    """Pause a schedule or resume it."""
+    DELETE_SCHEDULE = "delete_schedule"
+    """End a schedule."""
+    CLEAN_UP = "clean_up"
+    """Count the finished work that is old enough to delete, and delete it."""
+
+
+type Guard = Callable[[Request, Action, str | All | None, str | All | None], Awaitable[str | None]]
+"""An async function of the application: ``guard(request, action, tenant, owner)``.
+
+It returns the user's name to allow the action, or None to refuse it. ``tenant`` and ``owner`` say
+whose work the request is about. None means that the job or schedule has none, and ``ALL`` that the
+request asks for every one, so a user who may see only some must be refused.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class Whose:
+    """The tenant and the owner of the work that a request is about."""
+
+    tenant: str | All | None
+    owner: str | All | None
+
+    @classmethod
+    def stored(cls, submission: JobSubmission) -> Self:
+        """Take them from a stored job or schedule, never from the request."""
+        return cls(submission.tenant, submission.owner)
+
+
+EVERYONE: Final = Whose(ALL, ALL)
+
+
+@dataclass(frozen=True, slots=True)
+class Access:
+    """What the user behind one request may do."""
+
+    guard: Guard
+    request: Request
+
+    async def user(self, action: Action, whose: Whose) -> str | None:
+        """Return the user's name when the guard allows the action, and None when it refuses."""
+        name = await self.guard(self.request, action, whose.tenant, whose.owner)
+        if name is None:
+            return None
+        try:
+            validate_name("The user's name", name)
+        except InvalidJobError as exc:
+            raise ConfigurationError(
+                f"The guard must return the user's name or None. {exc}"
+            ) from exc
+        return name
+
+    async def require(
+        self, action: Action, whose: Whose, *, refusal: str = "You are not allowed to do this."
+    ) -> str:
+        """Return the user's name, or refuse the request."""
+        name = await self.user(action, whose)
+        if name is None:
+            raise RequestError(HTTPStatus.FORBIDDEN, refusal)
+        return name
+
+    async def allowed(self, actions: Iterable[Action], whose: Whose) -> list[Action]:
+        """Return the actions the user may take, so that a page can offer only those."""
+        return [action for action in actions if await self.user(action, whose) is not None]
