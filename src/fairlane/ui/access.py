@@ -15,7 +15,7 @@ class Action(StrEnum):
     """What a user wants to do. A guard compares it with what the user may do."""
 
     VIEW = "view"
-    """See jobs, their progress and history, schedules, workers and counts."""
+    """See jobs with their errors, progress and history, schedules, workers and counts."""
     VIEW_DATA = "view_data"
     """See what a job was given and what it returned."""
     RETRY = "retry"

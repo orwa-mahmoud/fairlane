@@ -105,7 +105,7 @@ For one job, tenant and owner come from the database and never from the request,
 
 | Action | The user may |
 | --- | --- |
-| `view` | See jobs, their progress and history, schedules, workers and counts |
+| `view` | See jobs with their errors, progress and history, schedules, workers and counts |
 | `view_data` | See what a job was given and what it returned |
 | `retry` | Give a failed job new attempts |
 | `cancel` | Cancel a job, or ask a running one to stop |
@@ -118,6 +118,7 @@ Fairlane has no roles of its own. The page shows only the buttons that the guard
 pressed.
 
 What a job was given and what it returned can be private. When the guard refuses `view_data`, it never leaves the server.
+The message of an error is part of `view`, so keep private details out of the errors that your handlers raise.
 
 ## Show it in React, Angular or Vue
 

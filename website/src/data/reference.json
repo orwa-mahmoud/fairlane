@@ -1683,7 +1683,7 @@
     {
      "name": "VIEW",
      "value": "view",
-     "text": "See jobs, their progress and history, schedules, workers and counts."
+     "text": "See jobs with their errors, progress and history, schedules, workers and counts."
     },
     {
      "name": "VIEW_DATA",
