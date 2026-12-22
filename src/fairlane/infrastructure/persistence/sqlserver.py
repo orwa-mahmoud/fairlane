@@ -54,6 +54,8 @@ _DUPLICATE: Final = (2601, 2627)
 _UNDONE: Final = (1205, 3960)
 _LOCK_TIMEOUT: Final = 1222
 _TIMEOUT_STATES: Final = ("HYT00", "HYT01")
+_LINK_FAILURE: Final = "08"
+"""How the state of every error about the connection itself begins."""
 _EXACT: Final = "COLLATE Latin1_General_100_BIN2"
 _BY_ID: Final = "FORCESEEK (fairlane_jobs_id (id))"
 """Finds chosen jobs by their ids. Otherwise the server may read, and lock, every job there is."""
@@ -84,6 +86,12 @@ class SqlServerPool(BlockingPool[Any]):
             return connection
 
         super().__init__(connect, size=size)
+
+    @override
+    def is_lost(self, error: BaseException) -> bool:
+        # The driver does not always refuse to roll back on a connection that is gone.
+        state = error.sqlstate if isinstance(error, mssql_python.Error) else None
+        return state is not None and state.startswith(_LINK_FAILURE)
 
 
 def connection_string(url: str) -> str:
