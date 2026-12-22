@@ -3,8 +3,8 @@ order: 2
 topic: tasks
 label: "Deliver webhooks"
 title: "Deliver webhooks reliably from Python"
-description: "Send webhooks with retries, a stable event id, the right order and fairness between customers, from the database your application already has."
-answer: "Make each delivery a job with many attempts and a growing delay, send operation_key as the event id, and use the customer as the tenant so that one dead endpoint delays nobody else."
+description: "Send webhooks with retries, a stable event id, the right order and fairness between tenants, from the database your application already has."
+answer: "Make each delivery a job with many attempts and a growing delay, send operation_key as the event id, and name the workspace as the tenant so that one dead endpoint delays nobody else."
 ---
 
 ## What a good delivery needs
@@ -54,14 +54,14 @@ async def deliver(context: JobContext, delivery: Delivery) -> int:
 await client.enqueue(
     deliver,
     Delivery("https://example.com/hook", "order.paid", "{}"),
-    tenant="customer-42",
+    tenant="acme",
     ordering_key="hook-1",
 )
 ```
 
 ## What each part does
 
-- **`tenant`** is the customer. A customer with a thousand waiting deliveries [does not delay the others](/features/tenant-fairness/).
+- **`tenant`** is the workspace that owns the endpoint. A tenant with a thousand waiting deliveries [does not delay the others](/features/tenant-fairness/).
 - **`operation_key`** is the same in every attempt, so the receiver can ignore a repeat.
 - **`ordering_key`** keeps the events of one endpoint in order. It also means that later events wait while an earlier one is retried. Leave it out if the receiver
   can handle events in any order.
@@ -69,9 +69,9 @@ await client.enqueue(
 
 ## Before you go live
 
-Refuse addresses inside your own network, because customers choose these URLs. Sign the body, so that the receiver knows it came from you. Fairlane does neither for
+Refuse addresses inside your own network, because tenants choose these URLs. Sign the body, so that the receiver knows it came from you. Fairlane does neither for
 you.
 
-## A log for your customers
+## A delivery log for each tenant
 
-Each attempt is in the job's history. `client.history(job_id, tenant="customer-42")` gives you what a delivery log on your settings page needs.
+Each attempt is in the job's history. `client.history(job_id, tenant="acme")` gives you what a delivery log on your settings page needs.

@@ -2,7 +2,7 @@
 order: 6
 topic: capacity
 label: Jobs in order
-title: "Run background jobs in order for each customer"
+title: "Keep background jobs in order for each account"
 description: "Process events of one order or account strictly one after another while everything else runs in parallel, including during retries and failures."
 answer: "Give jobs that belong together the same ordering_key. They run one at a time in the order they were submitted, and jobs with other keys run in parallel."
 ---

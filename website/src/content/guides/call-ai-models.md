@@ -61,14 +61,14 @@ async def draft_reply(context: JobContext, question: Question) -> str:
 
 If the worker dies during the call, the call is made again. The service may charge for both.
 
-## Many customers, one quota
+## Many tenants, one quota
 
-The quota at the model's provider is shared by everybody. [Limit each tenant](/features/tenant-limits/), so that one customer's import of ten thousand tickets does
+The quota at the model's provider is shared by everybody. [Limit each tenant](/features/tenant-limits/), so that one tenant's import of ten thousand tickets does
 not use it up. Put questions that someone waits for in the interactive lane and imports in the standard lane.
 
 ## No pool full of waiting jobs
 
 Load what you need, let go of the database, and then ask. [A handler never holds a connection](/guides/connection-pool-exhaustion/), so a hundred open calls take none.
 
-Payloads and results are readable JSON in your database. Think about what customers write in a prompt before you
+Payloads and results are readable JSON in your database. Think about what users write in a prompt before you
 [decide how long to keep it](/features/retention/).

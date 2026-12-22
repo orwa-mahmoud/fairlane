@@ -23,10 +23,10 @@ export interface Page {
 
 export const HOME: Page = {
   route: "/",
-  title: "Fairlane: Python background jobs, fair to every customer",
+  title: "Fairlane: Python background jobs, fair to every tenant",
   label: "Fairlane",
   description:
-    "A job queue for Python and asyncio in which customers take turns and urgent work keeps its own room. Runs on PostgreSQL, MySQL, SQL Server or SQLite.",
+    "A multi-tenant job queue for Python and asyncio. Tenants take turns and urgent work keeps its own room. Runs on PostgreSQL, MySQL, SQL Server or SQLite.",
   group: "Start",
   sources: ["website/src/pages/index.astro", "website/src/data/run.json"],
 };

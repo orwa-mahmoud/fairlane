@@ -47,7 +47,7 @@ class JobContext:
         self.job_id = job.id
         """The job's id."""
         self.tenant = job.submission.tenant
-        """The customer the job belongs to."""
+        """Who the job belongs to, such as a company or workspace."""
         self.attempt = job.attempts
         """This attempt's number, counted from 1."""
         self.correlation_id = job.submission.correlation_id
@@ -157,7 +157,7 @@ class ComputeContext:
         self.job_id = job_id
         """The job's id."""
         self.tenant = tenant
-        """The customer the job belongs to."""
+        """Who the job belongs to, such as a company or workspace."""
         self.attempt = attempt
         """This attempt's number, counted from 1."""
         self._operate = operate

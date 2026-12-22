@@ -41,7 +41,7 @@ await client.clean_up(retention)
 
 An idempotency key stops a second job only as long as it is remembered. If a partner may repeat a webhook for 45 days, keep keys for more than 45 days.
 
-## When a customer leaves
+## When a tenant leaves
 
 `--tenant acme` cleans up for one tenant. It follows the same rules and does not touch waiting jobs, so cancel those first.
 

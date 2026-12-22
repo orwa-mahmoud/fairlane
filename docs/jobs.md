@@ -26,8 +26,10 @@ await client.enqueue(
 )
 ```
 
-- **`tenant`** is required. Reads and changes of a job need its tenant. Tenants separate data by
-  name only: code that can reach the database can reach every tenant.
+- **`tenant`** is required. It names who the job belongs to: a company or workspace with one user
+  or many, or a single user. An app without either uses one fixed name. Reads and changes of a job
+  need its tenant. Tenants separate data by name only: code that can reach the database can reach
+  every tenant.
 - **`idempotency_key`** makes the request repeatable. The same tenant, kind and key return the
   original job. A different payload raises `IdempotencyConflictError`, which names that job. Use a
   new key for new work.

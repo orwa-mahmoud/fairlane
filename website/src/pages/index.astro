@@ -18,7 +18,7 @@ const startOn = (id: string) => starts[COLUMNS.indexOf(id)]?.split(" / ")[0];
 /** What goes wrong with background jobs, and the page that deals with it. */
 const PROBLEMS = [
   ["A job ran, but the order was rolled back", "Write the job in the same transaction as the order.", "/features/transactional-enqueue/"],
-  ["One customer blocks everyone else", "Tenants take turns, however long one backlog is.", "/features/tenant-fairness/"],
+  ["One tenant blocks everyone else", "Tenants take turns, however long one backlog is.", "/features/tenant-fairness/"],
   ["The email went out twice", "Mark a step that must not be repeated blindly.", "/features/uncertain-jobs/"],
   ["The server restarted and the jobs are gone", "Jobs are rows in your database, so a restart loses none.", "/guides/fastapi-background-jobs/"],
   ["A worker died in the middle of a job", "Another worker takes the job over.", "/features/crash-recovery/"],
@@ -72,10 +72,11 @@ if (!program) throw new Error("README.md has no Python program.");
   <section class="hero">
     <div class="wrap">
       <div class="pitch">
-        <h1>Background jobs where one customer can’t block the rest</h1>
+        <h1>Background jobs where one tenant can’t block the rest</h1>
         <p class="lead">
-          Fairlane is a job queue for Python and asyncio. Customers take turns, urgent work keeps room of its own, and a
-          heavy job starts only when its CPU and memory are free. It runs on PostgreSQL, MySQL, SQL Server or SQLite,
+          Fairlane is a job queue for Python and asyncio. Tenants, the companies or workspaces
+          that share your app, take turns. Urgent work keeps room of its own, and a heavy job starts only when its CPU
+          and memory are free. It runs on PostgreSQL, MySQL, SQL Server or SQLite,
           without a broker.
         </p>
         <div class="start">

@@ -3,7 +3,7 @@ order: 3
 topic: tasks
 label: "Generate reports"
 title: "Generate PDF and CSV reports in the background"
-description: "Build large reports and exports in Python without blocking the web app. Return at once, run in a child process, and let the customer collect the file."
+description: "Build large reports and exports in Python without blocking the web app. Return at once, run in a child process, and let the user collect the file."
 answer: "Return the job's id at once, build the file in a compute job in the heavy lane, store it where your files live, and return its address as the job's result."
 ---
 
@@ -54,7 +54,7 @@ job = await client.enqueue(
 A result may be at most 64 KiB, so return an address and not the file. Use a name that follows from the payload, as above. If the job runs twice, it writes the same
 file again and leaves no orphan.
 
-## Tell the customer
+## Tell the user
 
 ```python
 from fairlane import JobState
@@ -63,5 +63,5 @@ report = await client.get(job.job_id, tenant="acme")
 ready = report.state is JobState.SUCCEEDED
 ```
 
-Let the page ask every few seconds, or let the job submit an [email](/guides/send-emails/) when it is done. When one customer orders a hundred reports,
+Let the page ask every few seconds, or let the job submit an [email](/guides/send-emails/) when it is done. When one tenant orders a hundred reports,
 [the others still get theirs](/features/tenant-fairness/).

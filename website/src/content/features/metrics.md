@@ -3,7 +3,7 @@ order: 3
 topic: operation
 label: Metrics
 title: "Monitor Python background jobs with Prometheus"
-description: "The metrics a Fairlane worker offers, how to serve them, and four alerts that tell you about a stuck queue before your customers do."
+description: "The metrics a Fairlane worker offers, how to serve them, and four alerts that tell you about a stuck queue before your users do."
 answer: "Give the worker a Metrics observer and serve metrics.prometheus() from an endpoint of your own. Alert on the oldest wait and on failures and not on the length of the queue."
 ---
 
@@ -56,7 +56,7 @@ Labels are kinds, lanes, outcomes and workers. Tenants and ids are never labels,
 
 ## Four useful alerts
 
-1. The oldest interactive job has waited longer than your customers should.
+1. The oldest interactive job has waited longer than your users should.
 2. The share of failed attempts of a kind is much higher than usual.
 3. No attempt has ended for some minutes although jobs are waiting.
 4. Any job is `uncertain`. Ask `fairlane list --state uncertain --all-tenants` on a schedule, since somebody has to decide.

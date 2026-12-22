@@ -85,6 +85,6 @@ The worker is a process of its own, so a busy job cannot slow down a request, an
 
 - Run `fairlane migrate` once per deployment and not in the lifespan, so that the web process needs no right to change tables.
 - Take the tenant from the signed-in user and never from the request body.
-- Reading a job needs its tenant, so one customer cannot look up another's job by id.
+- Reading a job needs its tenant, so one tenant cannot look up another's job by id.
 - To store a row and its job together, [use one transaction](/features/transactional-enqueue/) or your
   [SQLAlchemy session](/guides/sqlalchemy-transaction/).

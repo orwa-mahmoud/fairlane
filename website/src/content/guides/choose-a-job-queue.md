@@ -32,7 +32,7 @@ being in maintenance only mode.
 Procrastinate, PgQueuer and DBOS can do that on PostgreSQL, and Fairlane on PostgreSQL, MySQL, SQL Server and SQLite. With a broker
 you need an outbox table and a process that empties it.
 
-**Do many customers share the queue?** Look at what happens when one of them submits thousands of jobs. Hatchet and DBOS can
+**Do many tenants share the queue?** Look at what happens when one of them submits thousands of jobs. Hatchet and DBOS can
 divide work by a key that you configure. In Fairlane [tenants take turns](/features/tenant-fairness/) by default.
 
 **Do jobs change things outside, such as payments or emails?** Find out what the queue does when a worker dies in the

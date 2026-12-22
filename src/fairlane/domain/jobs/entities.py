@@ -103,7 +103,7 @@ class JobSubmission:
     """Everything a caller decides about a job. It never changes after submission."""
 
     tenant: str
-    """The customer the job belongs to. Turns, limits and keys are kept per tenant."""
+    """Who the job belongs to, such as a company or workspace. It has its own turns and keys."""
     kind: str
     """The name the job is registered under."""
     payload: str = field(repr=False)

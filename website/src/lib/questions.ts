@@ -22,9 +22,9 @@ export const QUESTIONS: { question: string; answer: string }[] = [
       "A running job is leased for 30 seconds and renewed every 10. When the lease ends, another worker takes the job over. Nothing the old worker does afterwards can change the job in Fairlane. [Read about leases](/docs/workers/#leases).",
   },
   {
-    question: "Can one customer slow down all the others?",
+    question: "Can one tenant slow down all the others?",
     answer:
-      "Inside a lane the tenant with the fewest running jobs goes first, so a long backlog of one tenant does not hold up another. You can also set weights and limits per tenant. [See how tenants share a queue](/features/tenant-fairness/).",
+      "A tenant is one company or workspace that shares your app. Inside a lane the tenant with the fewest running jobs goes first, so a long backlog of one tenant does not hold up another. You can also set weights and limits per tenant. [See how tenants share a queue](/features/tenant-fairness/).",
   },
   {
     question: "Can I run synchronous or CPU-heavy code?",

@@ -2,8 +2,8 @@
 order: 5
 topic: capacity
 label: Limits for a tenant
-title: "Limit concurrent jobs per customer in Python"
-description: "Cap how many background jobs one customer runs at once across all workers, or give a large customer a bigger share, without a queue for each of them."
+title: "Limit concurrent jobs per tenant in Python"
+description: "Cap how many background jobs one tenant runs at once across all workers, or give a large tenant a bigger share, without a queue for each of them."
 answer: "Pass a SchedulingPolicy to the worker. tenant_limits caps the running jobs of each tenant in a lane across all workers, and tenant_weights gives named tenants a larger share."
 ---
 
@@ -35,7 +35,7 @@ may use what is free.
 
 Fairness needs no limit: [tenants take turns](/features/tenant-fairness/) by default. A limit makes sense when
 
-- a customer's jobs all call that customer's own slow system,
+- a tenant's jobs all call that tenant's own slow system,
 - an external service allows a number of parallel calls for each account, or
 - the contract says so.
 

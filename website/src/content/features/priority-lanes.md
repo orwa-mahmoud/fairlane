@@ -45,7 +45,7 @@ guarantees each lane a quarter of its capacity, so exports can never take the la
 await client.enqueue(export_year, Export(2026), tenant="acme", priority=10)
 ```
 
-A higher number goes first among the jobs of one tenant in one lane. It never moves a job ahead of another tenant, so no customer can get to
+A higher number goes first among the jobs of one tenant in one lane. It never moves a job ahead of another tenant, so no tenant can get to
 the front by asking for the highest number.
 
 ## Why nothing starves

@@ -279,7 +279,9 @@ def _job(group: "Group", name: str, run: commands.Command, summary: str) -> Argu
 
 
 def _tenant(command: ArgumentParser) -> ArgumentParser:
-    command.add_argument("--tenant", required=True, help="the customer it belongs to")
+    command.add_argument(
+        "--tenant", required=True, help="who it belongs to, such as a company or workspace"
+    )
     return command
 
 

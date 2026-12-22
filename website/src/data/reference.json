@@ -67,7 +67,7 @@
      "arguments": [
       {
        "name": "tenant",
-       "text": "The customer the job belongs to. Turns, limits and keys are kept per tenant."
+       "text": "Who the job belongs to, such as a company or workspace. It has its own turns and keys."
       },
       {
        "name": "due_at",
@@ -180,7 +180,7 @@
       },
       {
        "name": "tenant",
-       "text": "The customer the job belongs to. Turns, limits and keys are kept per tenant."
+       "text": "Who the job belongs to, such as a company or workspace. It has its own turns and keys."
       },
       {
        "name": "rule",
@@ -277,7 +277,7 @@
     },
     {
      "name": "tenant",
-     "text": "The customer the job belongs to."
+     "text": "Who the job belongs to, such as a company or workspace."
     },
     {
      "name": "attempt",
@@ -523,7 +523,7 @@
     },
     {
      "name": "tenant",
-     "text": "The customer the job belongs to."
+     "text": "Who the job belongs to, such as a company or workspace."
     },
     {
      "name": "attempt",
@@ -1523,7 +1523,7 @@
     {
      "name": "tenant",
      "type": "str",
-     "text": "The customer the job belongs to. Turns, limits and keys are kept per tenant."
+     "text": "Who the job belongs to, such as a company or workspace. It has its own turns and keys."
     },
     {
      "name": "kind",
@@ -2090,7 +2090,7 @@
     },
     {
      "name": "--tenant",
-     "text": "the customer it belongs to",
+     "text": "who it belongs to, such as a company or workspace",
      "required": true,
      "value": "TENANT"
     }
@@ -2109,7 +2109,7 @@
     },
     {
      "name": "--tenant",
-     "text": "the customer it belongs to",
+     "text": "who it belongs to, such as a company or workspace",
      "required": true,
      "value": "TENANT"
     },
@@ -2133,7 +2133,7 @@
     },
     {
      "name": "--tenant",
-     "text": "the customer it belongs to",
+     "text": "who it belongs to, such as a company or workspace",
      "required": true,
      "value": "TENANT"
     }
@@ -2182,7 +2182,7 @@
     },
     {
      "name": "--tenant",
-     "text": "the customer it belongs to",
+     "text": "who it belongs to, such as a company or workspace",
      "required": true,
      "value": "TENANT"
     }
@@ -2201,7 +2201,7 @@
     },
     {
      "name": "--tenant",
-     "text": "the customer it belongs to",
+     "text": "who it belongs to, such as a company or workspace",
      "required": true,
      "value": "TENANT"
     },
@@ -2226,7 +2226,7 @@
     },
     {
      "name": "--tenant",
-     "text": "the customer it belongs to",
+     "text": "who it belongs to, such as a company or workspace",
      "required": true,
      "value": "TENANT"
     },
@@ -2257,7 +2257,7 @@
     },
     {
      "name": "--tenant",
-     "text": "the customer it belongs to",
+     "text": "who it belongs to, such as a company or workspace",
      "required": true,
      "value": "TENANT"
     },
@@ -2294,7 +2294,7 @@
     },
     {
      "name": "--tenant",
-     "text": "the customer it belongs to",
+     "text": "who it belongs to, such as a company or workspace",
      "required": true,
      "value": "TENANT"
     },
@@ -2344,7 +2344,7 @@
    "options": [
     {
      "name": "--tenant",
-     "text": "the customer it belongs to",
+     "text": "who it belongs to, such as a company or workspace",
      "required": true,
      "value": "TENANT"
     }
@@ -2363,7 +2363,7 @@
     },
     {
      "name": "--tenant",
-     "text": "the customer it belongs to",
+     "text": "who it belongs to, such as a company or workspace",
      "required": true,
      "value": "TENANT"
     }
@@ -2382,7 +2382,7 @@
     },
     {
      "name": "--tenant",
-     "text": "the customer it belongs to",
+     "text": "who it belongs to, such as a company or workspace",
      "required": true,
      "value": "TENANT"
     }
@@ -2401,7 +2401,7 @@
     },
     {
      "name": "--tenant",
-     "text": "the customer it belongs to",
+     "text": "who it belongs to, such as a company or workspace",
      "required": true,
      "value": "TENANT"
     }
