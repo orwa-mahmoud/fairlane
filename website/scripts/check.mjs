@@ -60,6 +60,12 @@ for (const { route, html } of pages) {
 
 for (const route of routes.keys()) if (!linked.has(route)) problems.push(`No page links to ${route}.`);
 
+const readme = await readFile(new URL("../README.md", ROOT), "utf8");
+for (const [, address] of readme.matchAll(/\]\(([^)\s]+)\)/g)) {
+  const url = new URL(address, ORIGIN);
+  if (url.origin === ORIGIN && !routes.has(url.pathname)) problems.push(`README.md links to ${url.pathname}, which does not exist.`);
+}
+
 const sitemap = await readFile(new URL("sitemap.xml", DIST), "utf8");
 for (const route of routes.keys()) {
   if (route !== "/404.html" && !sitemap.includes(`<loc>${ORIGIN}${route}</loc>`)) problems.push(`The sitemap lacks ${route}.`);

@@ -6,7 +6,10 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12"
-keywords = ["asyncio", "background-jobs", "job-queue", "scheduler", "sqlite"]
+keywords = [
+    "asyncio", "background-jobs", "job-queue", "multi-tenant", "mysql", "postgresql", "scheduler",
+    "sql-server", "sqlite", "task-queue",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Framework :: AsyncIO",
@@ -26,6 +29,13 @@ postgres = ["asyncpg>=0.32"]
 mysql = ["asyncmy>=0.3"]
 sqlserver = ["mssql-python>=1.19"]
 redis = ["redis>=8.2"]
+
+[project.urls]
+Homepage = "https://fairlane.orwamahmoud.com/"
+Documentation = "https://fairlane.orwamahmoud.com/docs/"
+Changelog = "https://fairlane.orwamahmoud.com/docs/changelog/"
+Repository = "https://github.com/orwa-mahmoud/fairlane"
+Issues = "https://github.com/orwa-mahmoud/fairlane/issues"
 
 [project.scripts]
 fairlane = "fairlane.cli.main:main"

@@ -12,6 +12,8 @@ Background jobs for asyncio that are fair to every tenant, kept in your own SQL 
 
 There is no broker to run. Redis can speed up wake-ups and is never required.
 
+[Documentation](https://fairlane.orwamahmoud.com/docs/) · [Guides](https://fairlane.orwamahmoud.com/guides/) · [Reference](https://fairlane.orwamahmoud.com/docs/reference/) · [Questions](https://fairlane.orwamahmoud.com/faq/)
+
 ## Quickstart
 
 Fairlane needs Python 3.12 or newer. SQLite needs nothing else.
@@ -86,23 +88,23 @@ fairlane show JOB_ID --tenant acme --content
 `fairlane[redis]` adds wake-ups through Redis to any of them.
 
 **Status:** version 0.1.0 is verified on SQLite, PostgreSQL 17, MySQL 8.4 and SQL Server 2022, with
-and without Redis. The [database guide](docs/databases.md) says what differs between them.
+and without Redis. The [database guide](https://fairlane.orwamahmoud.com/docs/databases/) says what differs between them.
 
 ## Learn more
 
-- [Writing jobs](docs/jobs.md): transactions, retries, steps that must not repeat, CPU work,
+- [Writing jobs](https://fairlane.orwamahmoud.com/docs/jobs/): transactions, retries, steps that must not repeat, CPU work,
   recurring jobs.
-- [Running workers](docs/workers.md): lanes, roles, budgets, shutdown, metrics.
-- [Operating a queue](docs/operations.md): finding and repairing failed work, cleanup, upgrades,
+- [Running workers](https://fairlane.orwamahmoud.com/docs/workers/): lanes, roles, budgets, shutdown, metrics.
+- [Operating a queue](https://fairlane.orwamahmoud.com/docs/operations/): finding and repairing failed work, cleanup, upgrades,
   troubleshooting.
-- [Databases and Redis](docs/databases.md): connections, pools, caller-owned transactions, limits.
-- [Performance](docs/performance.md): how to measure, and what was measured.
-- [Compatibility and releases](docs/releasing.md): what a version promises, and going back.
-- [Examples](examples): complete programs.
+- [Databases and Redis](https://fairlane.orwamahmoud.com/docs/databases/): connections, pools, caller-owned transactions, limits.
+- [Performance](https://fairlane.orwamahmoud.com/docs/performance/): how to measure, and what was measured.
+- [Compatibility and releases](https://fairlane.orwamahmoud.com/docs/compatibility/): what a version promises, and going back.
+- [Examples](https://fairlane.orwamahmoud.com/docs/examples/): complete programs.
 
-To work on Fairlane itself, read [AGENTS.md](AGENTS.md) and run
+To work on Fairlane itself, read [AGENTS.md](https://github.com/orwa-mahmoud/fairlane/blob/main/AGENTS.md) and run
 `uv run --locked python checks.py`.
 
 ## License
 
-Fairlane is released under the [Apache License 2.0](LICENSE).
+Fairlane is released under the [Apache License 2.0](https://github.com/orwa-mahmoud/fairlane/blob/main/LICENSE).
