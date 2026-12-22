@@ -15,6 +15,7 @@ class JobReference:
 
     job_id: str
     tenant: str | None
+    owner: str | None
     correlation_id: str | None
     kind: str
     lane: Lane

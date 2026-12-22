@@ -34,6 +34,8 @@ class TypeNames:
     """Options of every other table."""
     where_active: str = ""
     """Limits a unique index to rows with a value, where the database does not do so itself."""
+    where_owned: str = ""
+    """Limits an index to jobs with an owner, where the database can do so."""
     extra: tuple[str, ...] = ()
     """Statements for tables that only this database needs."""
 
@@ -169,6 +171,12 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
         ) {keyed_table}
         """,
         "CREATE INDEX fairlane_keys_age ON fairlane_idempotency_keys (created_at)",
+    ),
+    2: (
+        "ALTER TABLE fairlane_jobs ADD owner {name} NULL",
+        "CREATE INDEX fairlane_jobs_owned"
+        " ON fairlane_jobs (tenant, owner, state, sequence) {where_owned}",
+        "ALTER TABLE fairlane_schedules ADD owner {name} NULL",
     ),
 }
 

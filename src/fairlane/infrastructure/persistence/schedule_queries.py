@@ -56,8 +56,8 @@ class ScheduleQueries(SqlBase):
                 await session.run(
                     "INSERT INTO fairlane_schedules (tenant, name, cron_rule, zone, missed, kind,"
                     " payload_version, payload, lane, priority, cpu_millicores, memory_mib,"
-                    " processes, max_attempts, ordering_key, paused, next_run_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " processes, max_attempts, ordering_key, paused, next_run_at, owner)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     tenant,
                     schedule.name,
                     rule.rule,
@@ -75,6 +75,7 @@ class ScheduleQueries(SqlBase):
                     job.ordering_key,
                     int(paused),
                     to_micros(next_run_at),
+                    job.owner,
                 )
             except DuplicateRowError as exc:
                 raise StoreConflictError("The schedule was created at the same moment.") from exc
@@ -191,6 +192,7 @@ class ScheduleQueries(SqlBase):
 def _schedule(row: Row) -> StoredSchedule:
     submission = JobSubmission(
         tenant=tenant_name(row["tenant"]),
+        owner=row["owner"],
         kind=row["kind"],
         payload=row["payload"],
         payload_version=row["payload_version"],

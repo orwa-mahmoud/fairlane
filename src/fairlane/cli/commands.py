@@ -102,6 +102,7 @@ async def enqueue(client: Client, arguments: Namespace) -> Answer:
         definition,
         definition.payloads.decode(arguments.payload),
         tenant=arguments.tenant,
+        owner=arguments.owner,
         due_at=arguments.due_at,
         priority=arguments.priority,
         ordering_key=arguments.ordering_key,
@@ -141,6 +142,7 @@ async def explain(client: Client, arguments: Namespace) -> Answer:
 async def list_jobs(client: Client, arguments: Namespace) -> Answer:
     jobs = await client.jobs(
         tenant=arguments.tenant,
+        owner=arguments.owner,
         states=[JobState(state) for state in arguments.state],
         kind=arguments.kind,
         before=arguments.before,

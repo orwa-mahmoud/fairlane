@@ -62,13 +62,18 @@
      "name": "enqueue",
      "text": [
       "Store one job and return its identity.",
+      "``owner`` names the user the job is started for, so that ``jobs`` can list them. Use an id of yours, not a name or an address.",
       "Repeating a call with the same tenant, job kind and ``idempotency_key`` returns the original job. Pass ``connection`` to commit the job together with your own writes: the job exists once you commit and never if you roll back."
      ],
-     "signature": "await enqueue(\n    job: JobDefinition[PayloadT, Any],\n    payload: PayloadT,\n    *,\n    tenant: str | None = None,\n    due_at: datetime | None = None,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n    idempotency_key: str | None = None,\n    correlation_id: str | None = None,\n    connection: object | None = None,\n) -> Submitted",
+     "signature": "await enqueue(\n    job: JobDefinition[PayloadT, Any],\n    payload: PayloadT,\n    *,\n    tenant: str | None = None,\n    owner: str | None = None,\n    due_at: datetime | None = None,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n    idempotency_key: str | None = None,\n    correlation_id: str | None = None,\n    connection: object | None = None,\n) -> Submitted",
      "arguments": [
       {
        "name": "tenant",
        "text": "Who the job belongs to, such as a company or workspace. It has its own turns and keys. Jobs without a tenant share one turn and one set of keys."
+      },
+      {
+       "name": "owner",
+       "text": "The user the job was started for, by an id of yours. It finds jobs and decides nothing."
       },
       {
        "name": "due_at",
@@ -111,9 +116,9 @@
      "name": "jobs",
      "text": [
       "List the jobs of a tenant, or those without one, newest first.",
-      "Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``, and those that need a decision are ``uncertain``."
+      "``owner`` keeps only the jobs that were started for that user. Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``, and those that need a decision are ``uncertain``."
      ],
-     "signature": "await jobs(\n    *,\n    tenant: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    before: int | None = None,\n    limit: int = 50,\n) -> Sequence[Job]"
+     "signature": "await jobs(\n    *,\n    tenant: str | None = None,\n    owner: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    before: int | None = None,\n    limit: int = 50,\n) -> Sequence[Job]"
     },
     {
      "name": "explain",
@@ -173,7 +178,7 @@
       "Create or replace a recurring job, named within its tenant.",
       "``rule`` is a cron rule with five fields, in the named time ``zone``. An application can call this on every start: storing the same rule again keeps the next run and catches up on missed ones, while a changed rule counts from now."
      ],
-     "signature": "await schedule(\n    job: JobDefinition[PayloadT, Any],\n    payload: PayloadT,\n    *,\n    name: str,\n    tenant: str | None = None,\n    rule: str,\n    zone: str,\n    missed: Missed = Missed.LATEST,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n) -> StoredSchedule",
+     "signature": "await schedule(\n    job: JobDefinition[PayloadT, Any],\n    payload: PayloadT,\n    *,\n    name: str,\n    tenant: str | None = None,\n    owner: str | None = None,\n    rule: str,\n    zone: str,\n    missed: Missed = Missed.LATEST,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n) -> StoredSchedule",
      "arguments": [
       {
        "name": "name",
@@ -182,6 +187,10 @@
       {
        "name": "tenant",
        "text": "Who the job belongs to, such as a company or workspace. It has its own turns and keys. Jobs without a tenant share one turn and one set of keys."
+      },
+      {
+       "name": "owner",
+       "text": "The user the job was started for, by an id of yours. It finds jobs and decides nothing."
       },
       {
        "name": "rule",
@@ -279,7 +288,11 @@
     },
     {
      "name": "tenant",
-     "text": "Who the job belongs to, such as a company or workspace."
+     "text": "The company or workspace the job belongs to, or None."
+    },
+    {
+     "name": "owner",
+     "text": "The user the job was started for, or None."
     },
     {
      "name": "attempt",
@@ -525,7 +538,11 @@
     },
     {
      "name": "tenant",
-     "text": "Who the job belongs to, such as a company or workspace."
+     "text": "The company or workspace the job belongs to, or None."
+    },
+    {
+     "name": "owner",
+     "text": "The user the job was started for, or None."
     },
     {
      "name": "attempt",
@@ -1529,6 +1546,12 @@
      "default": "None"
     },
     {
+     "name": "owner",
+     "type": "str | None",
+     "text": "The user the job was started for, by an id of yours. It finds jobs and decides nothing.",
+     "default": "None"
+    },
+    {
      "name": "kind",
      "type": "str",
      "text": "The name the job is registered under."
@@ -2096,6 +2119,12 @@
      "text": "the company or workspace it belongs to, if it belongs to one",
      "required": false,
      "value": "TENANT"
+    },
+    {
+     "name": "--owner",
+     "text": "your id of the user it is started for",
+     "required": false,
+     "value": "OWNER"
     }
    ]
   },
@@ -2188,6 +2217,12 @@
      "text": "the company or workspace it belongs to, if it belongs to one",
      "required": false,
      "value": "TENANT"
+    },
+    {
+     "name": "--owner",
+     "text": "only jobs that were started for this user",
+     "required": false,
+     "value": "OWNER"
     }
    ]
   },

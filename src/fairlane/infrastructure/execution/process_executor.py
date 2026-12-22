@@ -90,6 +90,7 @@ class ProcessExecutor:
         message: Run | Answer = Run(
             job_id=job.id,
             tenant=submission.tenant,
+            owner=submission.owner,
             attempt=job.attempts,
             kind=definition.options.kind,
             version=definition.options.version,

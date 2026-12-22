@@ -39,6 +39,7 @@ from fairlane.infrastructure.persistence.sql_store import (
 
 # Server error numbers, from the MySQL error reference.
 TABLE_EXISTS: Final = 1050
+DUPLICATE_COLUMN_NAME: Final = 1060
 DUPLICATE_INDEX_NAME: Final = 1061
 DUPLICATE_ROW: Final = 1062
 LOCK_WAIT_TIMEOUT: Final = 1205
@@ -346,11 +347,12 @@ class MysqlStore(SqlStore):
 
 
 class _AlreadyThereError(StoreError):
-    """An interrupted upgrade had already made this table or index."""
+    """An interrupted upgrade had already made this table, column or index."""
 
 
 _MEANINGS: Final[dict[object, tuple[type[StoreError], str]]] = {
     TABLE_EXISTS: (_AlreadyThereError, "MySQL already has this table."),
+    DUPLICATE_COLUMN_NAME: (_AlreadyThereError, "MySQL already has this column."),
     DUPLICATE_INDEX_NAME: (_AlreadyThereError, "MySQL already has this index."),
     DUPLICATE_ROW: (DuplicateRowError, "MySQL refused a duplicate row."),
     LOCK_WAIT_TIMEOUT: (StoreBusyError, "A MySQL row stayed locked by another transaction."),

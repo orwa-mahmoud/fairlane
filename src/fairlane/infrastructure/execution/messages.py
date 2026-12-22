@@ -21,6 +21,7 @@ class Run:
 
     job_id: str
     tenant: str | None
+    owner: str | None
     attempt: int
     kind: str
     version: int

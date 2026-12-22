@@ -363,6 +363,7 @@ def _reference(job: Job) -> JobReference:
     return JobReference(
         job_id=job.id,
         tenant=submission.tenant,
+        owner=submission.owner,
         correlation_id=submission.correlation_id,
         kind=submission.kind,
         lane=submission.lane,

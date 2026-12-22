@@ -90,7 +90,11 @@ def _run(connection: Pipe, definition: JobDefinition[Any, Any], job: Run, max_by
         return answer.value
 
     context = ComputeContext(
-        job_id=job.job_id, tenant=job.tenant, attempt=job.attempt, operate=operate
+        job_id=job.job_id,
+        tenant=job.tenant,
+        owner=job.owner,
+        attempt=job.attempt,
+        operate=operate,
     )
     try:
         payload = definition.payloads.decode(job.payload)

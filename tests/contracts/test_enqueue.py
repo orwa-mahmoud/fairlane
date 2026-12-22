@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -50,6 +51,35 @@ async def test_forgotten_tenant_never_reaches_the_job_of_a_tenant(client: Client
     cancelled = await client.cancel(system.job_id, actor="orla")
     assert (cancelled.state, cancelled.submission.tenant) == (JobState.CANCELLED, None)
     assert len(await client.history(system.job_id)) == 1
+
+
+async def test_owner_finds_the_jobs_of_one_user_inside_one_tenant(client: Client) -> None:
+    mine = await client.enqueue(reply, Message("a"), tenant="acme", owner="user-7")
+    await client.enqueue(reply, Message("a"), tenant="acme", owner="user-8")
+    nobody = await client.enqueue(reply, Message("a"), tenant="acme")
+    same_id_elsewhere = await client.enqueue(reply, Message("a"), tenant="globex", owner="user-7")
+    without_tenant = await client.enqueue(reply, Message("a"), owner="user-7")
+
+    async def listed(**query: Any) -> list[str]:
+        return [job.id for job in await client.jobs(**query)]
+
+    assert await listed(tenant="acme", owner="user-7") == [mine.job_id]
+    assert await listed(tenant="acme", owner="user-7", kind="export") == []
+    assert await listed(tenant="globex", owner="user-7") == [same_id_elsewhere.job_id]
+    assert await listed(owner="user-7") == [without_tenant.job_id]
+    everyone = await listed(tenant="acme")
+    assert (len(everyone), nobody.job_id in everyone) == (3, True)
+    with pytest.raises(InvalidJobError):
+        await listed(tenant="acme", owner="")
+
+
+async def test_repeated_request_for_another_owner_is_refused(client: Client) -> None:
+    first = await client.enqueue(reply, Message("a"), owner="user-7", idempotency_key="k")
+    again = await client.enqueue(reply, Message("a"), owner="user-7", idempotency_key="k")
+    assert (again.replayed, again.job_id) == (True, first.job_id)
+    for owner in ("user-8", None):
+        with pytest.raises(IdempotencyConflictError):
+            await client.enqueue(reply, Message("a"), owner=owner, idempotency_key="k")
 
 
 @pytest.mark.parametrize("commit", [True, False])

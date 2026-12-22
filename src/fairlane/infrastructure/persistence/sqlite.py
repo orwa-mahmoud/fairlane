@@ -46,6 +46,7 @@ class SqliteStore(SqlStore):
         number="INTEGER",
         instant="INTEGER",
         keyed_table="WITHOUT ROWID",
+        where_owned="WHERE owner IS NOT NULL",
     )
 
     def __init__(self, pool: SqlitePool, *, owns_pool: bool, clock: Clock | None = None) -> None:

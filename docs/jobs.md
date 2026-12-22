@@ -20,6 +20,7 @@ await client.enqueue(
     send_invoice,
     Invoice(number=7),
     tenant="acme",
+    owner="user-17",
     idempotency_key="invoice-7",
     ordering_key="customer-42",
     due_at=tomorrow,
@@ -32,9 +33,13 @@ await client.enqueue(
   tenant. Reads and changes of a job need its tenant, and without one they only reach jobs that
   have none. Tenants separate data by name only: code that can reach the database can reach every
   tenant.
+- **`owner`** is optional and names the user the job was started for, with or without a tenant.
+  `client.jobs(tenant="acme", owner="user-17")` lists that user's jobs. The handler has it as
+  `context.owner`, and a schedule passes it to each of its jobs. It does not change which job
+  starts next. Use your own id of the user, not a name or an email address.
 - **`idempotency_key`** makes the request repeatable. The same tenant, kind and key return the
-  original job, and so do the same kind and key without a tenant. A different payload raises
-  `IdempotencyConflictError`, which names that job. Use a new key for new work.
+  original job, and so do the same kind and key without a tenant. A different payload or
+  owner raises `IdempotencyConflictError`, which names that job. Use a new key for new work.
 - **`ordering_key`** runs the tenant's jobs with that key one at a time, in order. A retry keeps its
   place. A failed or cancelled job lets the next one go, and an uncertain one blocks until it is
   resolved. A job for later joins the order when it becomes due.

@@ -102,6 +102,7 @@ class PostgresStore(SqlStore):
         text="TEXT",
         number="INTEGER",
         instant="BIGINT",
+        where_owned="WHERE owner IS NOT NULL",
     )
     claimable_job = claimable_job(suffix=" FOR UPDATE OF j SKIP LOCKED")
     # Adding zero keeps PostgreSQL from walking the whole table in order of its primary key, which

@@ -21,6 +21,7 @@ def job_document(job: Job, *, content: bool = False) -> Document:
         "id": job.id,
         "sequence": job.sequence,
         "tenant": submission.tenant,
+        "owner": submission.owner,
         "kind": submission.kind,
         "payload_version": submission.payload_version,
         "state": job.state.value,
@@ -63,6 +64,7 @@ def schedule_document(stored: StoredSchedule) -> Document:
     return {
         "name": schedule.name,
         "tenant": schedule.submission.tenant,
+        "owner": schedule.submission.owner,
         "kind": schedule.submission.kind,
         "rule": schedule.recurrence.rule,
         "zone": schedule.recurrence.zone,

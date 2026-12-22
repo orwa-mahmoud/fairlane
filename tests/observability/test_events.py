@@ -120,6 +120,7 @@ def test_number_of_label_sets_is_bounded() -> None:
         job = JobReference(
             job_id="j",
             tenant="t",
+            owner=None,
             correlation_id=None,
             kind=f'kind"{number}',
             lane=Lane.STANDARD,

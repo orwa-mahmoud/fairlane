@@ -115,6 +115,8 @@ class JobSubmission:
     tenant: str | None = None
     """Who the job belongs to, such as a company or workspace. It has its own turns and keys.
     Jobs without a tenant share one turn and one set of keys."""
+    owner: str | None = None
+    """The user the job was started for, by an id of yours. It finds jobs and decides nothing."""
     kind: str
     """The name the job is registered under."""
     payload: str = field(repr=False)
@@ -140,6 +142,7 @@ class JobSubmission:
 
     def __post_init__(self) -> None:
         validate_tenant(self.tenant)
+        validate_owner(self.owner)
         validate_name("kind", self.kind)
         for name in ("ordering_key", "idempotency_key", "correlation_id"):
             value = getattr(self, name)
@@ -264,6 +267,12 @@ def validate_tenant(tenant: str | None) -> None:
     """Accept None for no tenant. Empty text is refused, because it is a value that got lost."""
     if tenant is not None:
         validate_name("tenant", tenant)
+
+
+def validate_owner(owner: str | None) -> None:
+    """Accept None for no owner, and refuse empty text for the same reason as in a tenant."""
+    if owner is not None:
+        validate_name("owner", owner)
 
 
 def _validate_count(name: str, value: int, *, minimum: int, maximum: int = 2**31 - 1) -> None:

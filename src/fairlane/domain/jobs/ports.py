@@ -14,6 +14,7 @@ from fairlane.domain.jobs.entities import (
     Lane,
     Resolution,
     validate_name,
+    validate_owner,
     validate_tenant,
 )
 from fairlane.domain.jobs.operations import Operation
@@ -98,6 +99,8 @@ class JobQuery:
     """One page of a tenant's jobs, newest first."""
 
     tenant: str | None = None
+    owner: str | None = None
+    """Only the jobs of this owner. None given means those of every owner, and of none."""
     states: Sequence[JobState] = ()
     """The wanted states. None given means all of them."""
     kind: str | None = None
@@ -107,6 +110,7 @@ class JobQuery:
 
     def __post_init__(self) -> None:
         validate_tenant(self.tenant)
+        validate_owner(self.owner)
         if not 1 <= self.limit <= LARGEST_PAGE:
             raise InvalidJobError(f"A page holds from 1 to {LARGEST_PAGE} jobs.")
 

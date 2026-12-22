@@ -194,6 +194,7 @@ def _add_jobs(group: "Group") -> None:
     enqueue.add_argument("--idempotency-key", help="return the first job submitted with this key")
     enqueue.add_argument("--correlation-id", help="an id of yours to keep with the job")
     _tenant(enqueue)
+    enqueue.add_argument("--owner", help="your id of the user it is started for")
 
     show = _job(group, "show", commands.show, "show a job and its history")
     show.add_argument("--content", action="store_true", help="include the payload and the result")
@@ -214,6 +215,7 @@ def _add_jobs(group: "Group") -> None:
     )
     jobs.add_argument("--limit", type=int, default=50, help=f"at most {LARGEST_PAGE}")
     _tenant(jobs)
+    jobs.add_argument("--owner", help="only jobs that were started for this user")
 
     wait = _job(group, "wait", commands.wait, "wait until a job settles")
     wait.add_argument(

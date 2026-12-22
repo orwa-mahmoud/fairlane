@@ -87,6 +87,7 @@ class Client:
         payload: PayloadT,
         *,
         tenant: str | None = None,
+        owner: str | None = None,
         due_at: datetime | None = None,
         priority: int | None = None,
         ordering_key: str | None = None,
@@ -96,6 +97,9 @@ class Client:
     ) -> Submitted:
         """Store one job and return its identity.
 
+        ``owner`` names the user the job is started for, so that ``jobs`` can list them. Use an
+        id of yours, not a name or an address.
+
         Repeating a call with the same tenant, job kind and ``idempotency_key`` returns the
         original job. Pass ``connection`` to commit the job together with your own writes: the
         job exists once you commit and never if you roll back.
@@ -104,6 +108,7 @@ class Client:
             job,
             payload,
             tenant=tenant,
+            owner=owner,
             due_at=due_at,
             priority=priority,
             ordering_key=ordering_key,
@@ -134,6 +139,7 @@ class Client:
         self,
         *,
         tenant: str | None = None,
+        owner: str | None = None,
         states: Sequence[JobState] = (),
         kind: str | None = None,
         before: int | None = None,
@@ -141,10 +147,13 @@ class Client:
     ) -> Sequence[Job]:
         """List the jobs of a tenant, or those without one, newest first.
 
+        ``owner`` keeps only the jobs that were started for that user.
         Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out
         of attempts are in state ``failed``, and those that need a decision are ``uncertain``.
         """
-        query = JobQuery(tenant=tenant, states=states, kind=kind, before=before, limit=limit)
+        query = JobQuery(
+            tenant=tenant, owner=owner, states=states, kind=kind, before=before, limit=limit
+        )
         return await self.store.jobs(query)
 
     async def explain(self, job_id: str, *, tenant: str | None = None) -> Explanation:
@@ -226,6 +235,7 @@ class Client:
         *,
         name: str,
         tenant: str | None = None,
+        owner: str | None = None,
         rule: str,
         zone: str,
         missed: Missed = Missed.LATEST,
@@ -239,7 +249,12 @@ class Client:
         on missed ones, while a changed rule counts from now.
         """
         submission = self._submission(
-            job, payload, tenant=tenant, priority=priority, ordering_key=ordering_key
+            job,
+            payload,
+            tenant=tenant,
+            owner=owner,
+            priority=priority,
+            ordering_key=ordering_key,
         )
         stored = await self.store.put_schedule(
             Schedule(
@@ -312,6 +327,7 @@ class Client:
         payload: PayloadT,
         *,
         tenant: str | None,
+        owner: str | None,
         priority: int | None,
         ordering_key: str | None,
         due_at: datetime | None = None,
@@ -321,6 +337,7 @@ class Client:
         options = job.options
         return JobSubmission(
             tenant=tenant,
+            owner=owner,
             kind=options.kind,
             payload=job.payloads.encode(payload, max_bytes=self.settings.max_payload_bytes),
             payload_version=options.version,

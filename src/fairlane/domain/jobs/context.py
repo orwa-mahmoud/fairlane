@@ -47,7 +47,9 @@ class JobContext:
         self.job_id = job.id
         """The job's id."""
         self.tenant = job.submission.tenant
-        """Who the job belongs to, such as a company or workspace."""
+        """The company or workspace the job belongs to, or None."""
+        self.owner = job.submission.owner
+        """The user the job was started for, or None."""
         self.attempt = job.attempts
         """This attempt's number, counted from 1."""
         self.correlation_id = job.submission.correlation_id
@@ -151,13 +153,16 @@ class ComputeContext:
         *,
         job_id: str,
         tenant: str | None,
+        owner: str | None,
         attempt: int,
         operate: Callable[[Operation[..., Any], Sequence[object], Mapping[str, object]], Any],
     ) -> None:
         self.job_id = job_id
         """The job's id."""
         self.tenant = tenant
-        """Who the job belongs to, such as a company or workspace."""
+        """The company or workspace the job belongs to, or None."""
+        self.owner = owner
+        """The user the job was started for, or None."""
         self.attempt = attempt
         """This attempt's number, counted from 1."""
         self._operate = operate

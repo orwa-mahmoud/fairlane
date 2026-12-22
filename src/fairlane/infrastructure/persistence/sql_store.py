@@ -469,12 +469,17 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
 
     async def jobs(self, query: JobQuery) -> Sequence[Job]:
         """Read each wanted state through its index, then keep the newest of all of them."""
-        kind = "" if query.kind is None else " AND kind = ?"
+        chosen = {
+            name: value
+            for name, value in (("owner", query.owner), ("kind", query.kind))
+            if value is not None
+        }
+        conditions = "".join(f" AND {name} = ?" for name in chosen)
         one_state = "".join(
             (
                 "SELECT * FROM (SELECT * FROM fairlane_jobs WHERE tenant = ? AND state = ?",
                 " AND sequence < ?",
-                kind,
+                conditions,
                 " ORDER BY sequence DESC LIMIT ?) bounded",
             )
         )
@@ -483,8 +488,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         values: list[object] = []
         for state in states:
             values += [tenant, state.value, query.before or LARGEST_SEQUENCE]
-            values += [] if query.kind is None else [query.kind]
-            values.append(query.limit)
+            values += [*chosen.values(), query.limit]
         every_state = " UNION ALL ".join([one_state] * len(states))
         rows = await self._look(lambda session: session.rows(every_state, *values))
         newest = sorted(rows, key=lambda row: row["sequence"], reverse=True)
@@ -774,8 +778,8 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
             "INSERT INTO fairlane_jobs (id, tenant, kind, payload_version, payload, lane,"
             " priority, cpu_millicores, memory_mib, processes, max_attempts, ordering_key,"
             " idempotency_key, scheduled_for, state, due_at, created_at, attempt_limit,"
-            " correlation_id)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " correlation_id, owner)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             job_id,
             tenant,
             job.kind,
@@ -795,6 +799,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
             now,
             job.max_attempts,
             job.correlation_id,
+            job.owner,
         )
         await self._announce(session)
         return Submitted(job_id=job_id, replayed=False)
@@ -826,6 +831,7 @@ def _fence(job: Job) -> tuple[str, str, int]:
 def _job(row: Row) -> Job:
     submission = JobSubmission(
         tenant=tenant_name(row["tenant"]),
+        owner=row["owner"],
         kind=row["kind"],
         payload=row["payload"],
         payload_version=row["payload_version"],

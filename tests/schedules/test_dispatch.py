@@ -23,12 +23,13 @@ def hourly(
     rule: str = "0 * * * *",
     payload: str = "{}",
     tenant: str | None = "acme",
+    owner: str | None = None,
     **options: Any,
 ) -> Schedule:
     return Schedule(
         name="report",
         recurrence=Recurrence.parse(rule, "UTC"),
-        submission=JobSubmission(tenant=tenant, kind="reply", payload=payload),
+        submission=JobSubmission(tenant=tenant, owner=owner, kind="reply", payload=payload),
         **options,
     )
 
@@ -58,7 +59,7 @@ async def test_competing_schedulers_submit_each_run_once(
 async def test_schedule_without_a_tenant_runs_once_and_apart(
     store: JobStore, other_store: JobStore, clock: ManualClock
 ) -> None:
-    await store.put_schedule(hourly(tenant=None))
+    await store.put_schedule(hourly(tenant=None, owner="user-7"))
     await store.put_schedule(hourly())
     await store.pause_schedule("report", tenant="acme", paused=True)
     clock.advance(HOUR)
@@ -66,7 +67,7 @@ async def test_schedule_without_a_tenant_runs_once_and_apart(
         *(scheduler.run_schedules(limit=10) for scheduler in (store, other_store) * 3)
     )
     (job,) = await store.jobs(JobQuery())
-    assert (job.submission.tenant, job.due_at.hour) == (None, 1)
+    assert (job.submission.owner, job.due_at.hour) == ("user-7", 1)
     assert await store.jobs(JobQuery(tenant="acme")) == []
     await store.delete_schedule("report", tenant=None)
     assert len(await store.schedules(tenant="acme")) == 1

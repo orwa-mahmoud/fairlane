@@ -116,6 +116,7 @@ class SqlServerStore(SqlStore):
         number="INT",
         instant="BIGINT",
         where_active="WHERE active_key IS NOT NULL",
+        where_owned="WHERE owner IS NOT NULL",
     )
     claimable_job = claimable_job(table_hint=" WITH (UPDLOCK, READPAST, ROWLOCK)")
 
