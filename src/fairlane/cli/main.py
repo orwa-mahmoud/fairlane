@@ -214,7 +214,7 @@ def _add_jobs(group: "Group") -> None:
         "--before", type=int, metavar="SEQUENCE", help="only jobs submitted before this one"
     )
     jobs.add_argument("--limit", type=int, default=50, help=f"at most {LARGEST_PAGE}")
-    _tenant(jobs)
+    _scope(jobs, "the jobs")
     jobs.add_argument("--owner", help="only jobs that were started for this user")
 
     wait = _job(group, "wait", commands.wait, "wait until a job settles")
@@ -234,7 +234,8 @@ def _add_schedules(group: "Group") -> None:
         "schedules", help="manage recurring jobs", description="manage recurring jobs"
     )
     actions = schedules.add_subparsers(dest="action", required=True, metavar="ACTION")
-    _tenant(_add(actions, "list", commands.list_schedules, "list schedules and next runs"))
+    schedules = _add(actions, "list", commands.list_schedules, "list schedules and next runs")
+    _scope(schedules, "the schedules")
     for name, run, summary in (
         ("pause", commands.pause_schedule, "stop a schedule until it is resumed"),
         ("resume", commands.resume_schedule, "restart a schedule from now"),
@@ -269,9 +270,7 @@ def _add_cleanup(group: "Group") -> None:
             metavar="DAYS",
             help=f"keep {rows} this long",
         )
-    scope = cleanup.add_mutually_exclusive_group()
-    scope.add_argument("--tenant", help="the rows of this tenant, or those without one if left out")
-    scope.add_argument("--all-tenants", action="store_true", help="the rows of every tenant")
+    _scope(cleanup, "the rows")
 
 
 def _job(group: "Group", name: str, run: commands.Command, summary: str) -> ArgumentParser:
@@ -285,6 +284,13 @@ def _tenant(command: ArgumentParser) -> ArgumentParser:
         "--tenant", help="the company or workspace it belongs to, if it belongs to one"
     )
     return command
+
+
+def _scope(command: ArgumentParser, rows: str) -> None:
+    """Add the choice between one tenant, no tenant and every tenant."""
+    scope = command.add_mutually_exclusive_group()
+    scope.add_argument("--tenant", help=f"{rows} of this tenant, or those without one if left out")
+    scope.add_argument("--all-tenants", action="store_true", help=f"{rows} of every tenant")
 
 
 def _actor(command: ArgumentParser) -> ArgumentParser:

@@ -42,6 +42,7 @@ TABLE_EXISTS: Final = 1050
 DUPLICATE_COLUMN_NAME: Final = 1060
 DUPLICATE_INDEX_NAME: Final = 1061
 DUPLICATE_ROW: Final = 1062
+NO_SUCH_INDEX: Final = 1091
 LOCK_WAIT_TIMEOUT: Final = 1205
 DEADLOCK: Final = 1213
 
@@ -171,6 +172,7 @@ class MysqlStore(SqlStore):
         instant="BIGINT",
         keyed_table="ENGINE=InnoDB",
         table="ENGINE=InnoDB",
+        of_jobs=" ON fairlane_jobs",
         extra=(
             "CREATE TABLE fairlane_ordering_locks (slot INT NOT NULL PRIMARY KEY) ENGINE=InnoDB",
             "INSERT IGNORE INTO fairlane_ordering_locks (slot) WITH RECURSIVE numbers (n) AS"
@@ -181,6 +183,8 @@ class MysqlStore(SqlStore):
     claimable_job = claimable_job(suffix=" FOR UPDATE OF j SKIP LOCKED")
     # Otherwise MySQL may read the table by age and pass every finished job that is still kept.
     oldest_job_hint = " FORCE INDEX (fairlane_jobs_oldest)"
+    newest_jobs_hint = " FORCE INDEX (fairlane_jobs_newest)"
+    owned_jobs_hint = " FORCE INDEX (fairlane_jobs_owned)"
     # Otherwise MySQL collects the tenants of every waiting job first.
     waiting_tenants = waiting_tenants(hint="/*+ NO_SEMIJOIN() */")
 
@@ -284,7 +288,7 @@ class MysqlStore(SqlStore):
     async def _change_schema(self, session: Session, statement: str) -> None:
         try:
             await session.run(statement)
-        except _AlreadyThereError:
+        except _AlreadyDoneError:
             return
 
     @override
@@ -346,14 +350,15 @@ class MysqlStore(SqlStore):
         )
 
 
-class _AlreadyThereError(StoreError):
-    """An interrupted upgrade had already made this table, column or index."""
+class _AlreadyDoneError(StoreError):
+    """An interrupted upgrade had already made or dropped this part of the schema."""
 
 
 _MEANINGS: Final[dict[object, tuple[type[StoreError], str]]] = {
-    TABLE_EXISTS: (_AlreadyThereError, "MySQL already has this table."),
-    DUPLICATE_COLUMN_NAME: (_AlreadyThereError, "MySQL already has this column."),
-    DUPLICATE_INDEX_NAME: (_AlreadyThereError, "MySQL already has this index."),
+    TABLE_EXISTS: (_AlreadyDoneError, "MySQL already has this table."),
+    DUPLICATE_COLUMN_NAME: (_AlreadyDoneError, "MySQL already has this column."),
+    DUPLICATE_INDEX_NAME: (_AlreadyDoneError, "MySQL already has this index."),
+    NO_SUCH_INDEX: (_AlreadyDoneError, "MySQL no longer has this index."),
     DUPLICATE_ROW: (DuplicateRowError, "MySQL refused a duplicate row."),
     LOCK_WAIT_TIMEOUT: (StoreBusyError, "A MySQL row stayed locked by another transaction."),
     DEADLOCK: (StoreConflictError, "MySQL undid a transaction to end a deadlock."),

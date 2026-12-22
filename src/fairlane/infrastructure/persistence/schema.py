@@ -36,6 +36,8 @@ class TypeNames:
     """Limits a unique index to rows with a value, where the database does not do so itself."""
     where_owned: str = ""
     """Limits an index to jobs with an owner, where the database can do so."""
+    of_jobs: str = ""
+    """Names the table of an index that is dropped, where the database asks for it."""
     extra: tuple[str, ...] = ()
     """Statements for tables that only this database needs."""
 
@@ -175,7 +177,10 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
     2: (
         "ALTER TABLE fairlane_jobs ADD owner {name} NULL",
         "CREATE INDEX fairlane_jobs_owned"
-        " ON fairlane_jobs (tenant, owner, state, sequence) {where_owned}",
+        " ON fairlane_jobs (owner, tenant, state, sequence) {where_owned}",
+        "CREATE INDEX fairlane_jobs_newest ON fairlane_jobs (state, sequence)",
+        # The index above finds the running jobs, and there are never many of them.
+        "DROP INDEX fairlane_jobs_leased{of_jobs}",
         "ALTER TABLE fairlane_schedules ADD owner {name} NULL",
         "ALTER TABLE fairlane_jobs ADD progress {text} NULL",
     ),

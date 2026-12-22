@@ -194,6 +194,8 @@ async def test_jobs_without_a_tenant_are_operated_apart(operator: Operator) -> N
     missing = await operator.run("show", job["job_id"])
     assert (missing.code, "give the tenant" in missing.err) == (3, True)
     assert (await operator.run("list", "--tenant", "")).code != 0
+    everyone = await operator.run("list", "--all-tenants")
+    assert (system["job_id"] in everyone.out, "acme" in everyone.out) == (True, True)
     cleanup = ("cleanup", "--failed-days", "0", "--delete")
     assert (await operator.ok(*cleanup))["failed"] == 1
     assert (await operator.ok(*cleanup, "--all-tenants"))["failed"] == 1

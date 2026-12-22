@@ -7,6 +7,7 @@ from typing import Protocol
 
 from fairlane.domain.jobs.entities import (
     MAX_KEY_LENGTH,
+    All,
     HistoryEntry,
     Job,
     JobState,
@@ -99,9 +100,9 @@ class Step:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class JobQuery:
-    """One page of a tenant's jobs, newest first."""
+    """One page of the jobs of a tenant, of no tenant or of ALL, newest first."""
 
-    tenant: str | None = None
+    tenant: str | All | None = None
     owner: str | None = None
     """Only the jobs of this owner. None given means those of every owner, and of none."""
     states: Sequence[JobState] = ()
@@ -112,7 +113,8 @@ class JobQuery:
     limit: int = 50
 
     def __post_init__(self) -> None:
-        validate_tenant(self.tenant)
+        if not isinstance(self.tenant, All):
+            validate_tenant(self.tenant)
         validate_owner(self.owner)
         if not 1 <= self.limit <= LARGEST_PAGE:
             raise InvalidJobError(f"A page holds from 1 to {LARGEST_PAGE} jobs.")
@@ -157,6 +159,12 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
     async def get(self, job_id: str, *, tenant: str | None) -> Job | None: ...
 
     async def jobs(self, query: JobQuery) -> Sequence[Job]: ...
+
+    async def counts(
+        self, *, tenant: str | All | None, owner: str | None, stop_at: int | None
+    ) -> Mapping[JobState, int]:
+        """Count the jobs in every state, each up to ``stop_at`` of them."""
+        ...
 
     async def blocker(self, job: Job) -> Job | None:
         """Return the job that must finish before ``job`` because they share an ordering key."""

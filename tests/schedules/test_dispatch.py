@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from fairlane import Client, JobContext, JobRegistry, Missed, Recurrence, Schedule, Settings
+from fairlane import ALL, Client, JobContext, JobRegistry, Missed, Recurrence, Schedule, Settings
 from fairlane.domain.jobs.entities import MAX_PRIORITY, Job, JobState, JobSubmission
 from fairlane.domain.jobs.ports import JobQuery, JobStore, OperatorAction
 from fairlane.errors import ConfigurationError, ScheduleNotFoundError
@@ -70,7 +70,11 @@ async def test_schedule_without_a_tenant_runs_once_and_apart(
     assert (job.submission.owner, job.due_at.hour) == ("user-7", 1)
     assert await store.jobs(JobQuery(tenant="acme")) == []
     await store.delete_schedule("report", tenant=None)
-    assert len(await store.schedules(tenant="acme")) == 1
+    assert len(await store.schedules(tenant="acme", owner=None)) == 1
+    await store.put_schedule(hourly(tenant=None, owner="user-7"))
+    assert len(await store.schedules(tenant=ALL, owner=None)) == 2
+    (owned,) = await store.schedules(tenant=ALL, owner="user-7")
+    assert owned.schedule.submission.tenant is None
 
 
 @pytest.mark.parametrize(

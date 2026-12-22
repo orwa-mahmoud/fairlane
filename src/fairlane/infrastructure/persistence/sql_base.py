@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from typing import Any, Final, Protocol
 
 from fairlane import _jitter
-from fairlane.domain.jobs.entities import validate_tenant
+from fairlane.domain.jobs.entities import All, validate_tenant
 from fairlane.domain.jobs.ports import Clock
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import StoreConflictError
@@ -99,6 +99,17 @@ def tenant_value(tenant: str | None) -> str:
     """Return what the tenant column holds, refusing a name that no tenant can have."""
     validate_tenant(tenant)
     return NO_TENANT if tenant is None else tenant
+
+
+def only(*, tenant: str | All | None, **others: str | None) -> tuple[str, list[object]]:
+    """Return further conditions that keep only the wanted rows, and their values.
+
+    A tenant of None means rows without a tenant. Any other None sets no condition.
+    """
+    wanted = {name: value for name, value in others.items() if value is not None}
+    if not isinstance(tenant, All):
+        wanted["tenant"] = tenant_value(tenant)
+    return "".join(f" AND {name} = ?" for name in wanted), list(wanted.values())
 
 
 def tenant_name(value: str) -> str | None:

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from fairlane import Client, JobState
+from fairlane import ALL, Client, JobState
 from fairlane.errors import IdempotencyConflictError, InvalidJobError, JobNotFoundError
 from support.databases import Database
 from support.jobs import Message, export, reply
@@ -71,6 +71,36 @@ async def test_owner_finds_the_jobs_of_one_user_inside_one_tenant(client: Client
     assert (len(everyone), nobody.job_id in everyone) == (3, True)
     with pytest.raises(InvalidJobError):
         await listed(tenant="acme", owner="")
+
+
+async def test_all_tenants_are_listed_and_counted_together_only_when_asked(
+    client: Client,
+) -> None:
+    acme = await client.enqueue(reply, Message("a"), tenant="acme", owner="user-7")
+    globex = await client.enqueue(reply, Message("a"), tenant="globex", owner="user-7")
+    nobody = await client.enqueue(reply, Message("a"))
+    await client.cancel(globex.job_id, tenant="globex", actor="admin")
+
+    async def listed(**query: Any) -> list[str]:
+        return [job.id for job in await client.jobs(**query)]
+
+    async def counted(**query: Any) -> dict[str, int]:
+        return {state: jobs for state, jobs in (await client.counts(**query)).items() if jobs}
+
+    assert await listed(tenant=ALL) == [nobody.job_id, globex.job_id, acme.job_id]
+    first = await client.jobs(tenant=ALL, limit=1)
+    assert await listed(tenant=ALL, before=first[-1].sequence) == [globex.job_id, acme.job_id]
+    assert await listed(tenant=ALL, states=[JobState.CANCELLED]) == [globex.job_id]
+    assert await listed(tenant=ALL, owner="user-7") == [globex.job_id, acme.job_id]
+    assert await listed(tenant="acme") == [acme.job_id]
+    assert await listed() == [nobody.job_id]
+
+    assert await counted(tenant=ALL) == {"waiting": 2, "cancelled": 1}
+    assert await counted(tenant=ALL, stop_at=1) == {"waiting": 1, "cancelled": 1}
+    assert await counted(tenant=ALL, owner="user-7") == {"waiting": 1, "cancelled": 1}
+    assert await counted(tenant="acme") == {"waiting": 1}
+    assert await counted() == {"waiting": 1}
+    assert len(await client.counts()) == len(JobState)
 
 
 async def test_repeated_request_for_another_owner_is_refused(client: Client) -> None:

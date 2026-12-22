@@ -4,14 +4,14 @@ import asyncio
 import signal
 import sys
 from argparse import Namespace
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
 
 from fairlane.cli import output
-from fairlane.domain.jobs.entities import ALL, Job, JobState, Lane, Resolution
+from fairlane.domain.jobs.entities import ALL, All, Job, JobState, Lane, Resolution
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.jobs.retention import Retention
 from fairlane.domain.schedules.recurrence import Recurrence, preview
@@ -141,7 +141,7 @@ async def explain(client: Client, arguments: Namespace) -> Answer:
 
 async def list_jobs(client: Client, arguments: Namespace) -> Answer:
     jobs = await client.jobs(
-        tenant=arguments.tenant,
+        tenant=_scope(arguments),
         owner=arguments.owner,
         states=[JobState(state) for state in arguments.state],
         kind=arguments.kind,
@@ -150,7 +150,7 @@ async def list_jobs(client: Client, arguments: Namespace) -> Answer:
     )
     documents = [output.job_document(job) for job in jobs]
     more = jobs[-1].sequence if len(jobs) == arguments.limit else None
-    text = output.table(documents, JOB_COLUMNS)
+    text = output.table(documents, _columns(arguments, JOB_COLUMNS))
     if more is not None:
         text += f"\n\nMore: --before {more}"
     return Answer({"jobs": documents, "next_before": more}, text)
@@ -183,9 +183,10 @@ async def resolve(client: Client, arguments: Namespace) -> Answer:
 
 
 async def list_schedules(client: Client, arguments: Namespace) -> Answer:
-    stored = await client.schedules(tenant=arguments.tenant)
+    stored = await client.schedules(tenant=_scope(arguments))
     documents = [output.schedule_document(schedule) for schedule in stored]
-    return Answer({"schedules": documents}, output.table(documents, SCHEDULE_COLUMNS))
+    text = output.table(documents, _columns(arguments, SCHEDULE_COLUMNS))
+    return Answer({"schedules": documents}, text)
 
 
 async def pause_schedule(client: Client, arguments: Namespace) -> Answer:
@@ -222,9 +223,8 @@ async def clean_up(client: Client, arguments: Namespace) -> Answer:
         history_days=arguments.history_days,
         key_days=arguments.key_days,
     )
-    tenant = ALL if arguments.all_tenants else arguments.tenant
     act = client.clean_up if arguments.delete else client.preview_cleanup
-    counts = asdict(await act(retention, tenant=tenant))
+    counts = asdict(await act(retention, tenant=_scope(arguments)))
     lead = "Deleted" if arguments.delete else "Would delete (repeat with --delete)"
     text = f"{lead}: " + ", ".join(f"{count} {name}" for name, count in counts.items())
     return Answer({**counts, "deleted": arguments.delete}, text)
@@ -251,6 +251,15 @@ def load_registry(path: str) -> JobRegistry:
     if not isinstance(found, JobRegistry):
         raise ConfigurationError(f"{path!r} is not a JobRegistry.")
     return found
+
+
+def _scope(arguments: Namespace) -> str | All | None:
+    return ALL if arguments.all_tenants else arguments.tenant
+
+
+def _columns(arguments: Namespace, columns: Sequence[str]) -> Sequence[str]:
+    """Say whose row it is when rows of several tenants are shown together."""
+    return ("tenant", *columns) if arguments.all_tenants else columns
 
 
 async def _job(client: Client, arguments: Namespace) -> Job:

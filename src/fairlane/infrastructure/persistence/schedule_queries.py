@@ -4,7 +4,7 @@ import logging
 from abc import abstractmethod
 from collections.abc import Sequence
 
-from fairlane.domain.jobs.entities import JobSubmission, Lane
+from fairlane.domain.jobs.entities import All, JobSubmission, Lane
 from fairlane.domain.jobs.ports import Submitted
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
@@ -21,6 +21,7 @@ from fairlane.infrastructure.persistence.sql_base import (
     Session,
     SqlBase,
     demand,
+    only,
     tenant_name,
     tenant_value,
 )
@@ -83,12 +84,15 @@ class ScheduleQueries(SqlBase):
 
         return await self._transact(work)
 
-    async def schedules(self, *, tenant: str | None) -> Sequence[StoredSchedule]:
+    async def schedules(
+        self, *, tenant: str | All | None, owner: str | None
+    ) -> Sequence[StoredSchedule]:
+        condition, chosen = only(tenant=tenant, owner=owner)
+        wanted = "".join(
+            ("SELECT * FROM fairlane_schedules WHERE 1 = 1", condition, " ORDER BY tenant, name")
+        )
         async with self._read() as session:
-            rows = await session.rows(
-                "SELECT * FROM fairlane_schedules WHERE tenant = ? ORDER BY name",
-                tenant_value(tenant),
-            )
+            rows = await session.rows(wanted, *chosen)
         return [_schedule(row) for row in rows]
 
     async def pause_schedule(

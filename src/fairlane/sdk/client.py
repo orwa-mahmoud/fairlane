@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from types import TracebackType
 from typing import Any, Self
@@ -18,6 +18,7 @@ from fairlane.domain.jobs.entities import (
     JobState,
     JobSubmission,
     Resolution,
+    validate_owner,
 )
 from fairlane.domain.jobs.policies import SETTLED
 from fairlane.domain.jobs.ports import Clock, JobQuery, JobStore, OperatorAction, Submitted
@@ -27,7 +28,7 @@ from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
 from fairlane.domain.scheduling.explain import Explanation, explain
 from fairlane.domain.workers import StoredWorker, WorkerHealth
-from fairlane.errors import JobNotFoundError
+from fairlane.errors import InvalidJobError, JobNotFoundError
 
 FIRST_PAUSE_SECONDS = 0.01
 
@@ -138,7 +139,7 @@ class Client:
     async def jobs(
         self,
         *,
-        tenant: str | None = None,
+        tenant: str | All | None = None,
         owner: str | None = None,
         states: Sequence[JobState] = (),
         kind: str | None = None,
@@ -147,6 +148,7 @@ class Client:
     ) -> Sequence[Job]:
         """List the jobs of a tenant, or those without one, newest first.
 
+        Give ``tenant=ALL`` for every tenant and the jobs without one.
         ``owner`` keeps only the jobs that were started for that user.
         Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out
         of attempts are in state ``failed``, and those that need a decision are ``uncertain``.
@@ -155,6 +157,23 @@ class Client:
             tenant=tenant, owner=owner, states=states, kind=kind, before=before, limit=limit
         )
         return await self.store.jobs(query)
+
+    async def counts(
+        self,
+        *,
+        tenant: str | All | None = None,
+        owner: str | None = None,
+        stop_at: int | None = None,
+    ) -> Mapping[JobState, int]:
+        """Count the jobs in every state for a tenant, for no tenant or for ``ALL``.
+
+        A queue with millions of finished jobs takes long to count. ``stop_at=10_000`` stops at
+        that many in each state, so the answer 10,000 then means at least that many.
+        """
+        validate_owner(owner)
+        if stop_at is not None and stop_at < 1:
+            raise InvalidJobError("stop_at must be at least 1.")
+        return await self.store.counts(tenant=tenant, owner=owner, stop_at=stop_at)
 
     async def explain(self, job_id: str, *, tenant: str | None = None) -> Explanation:
         """Say why a job has not started, from its state and the reports of live workers.
@@ -267,9 +286,15 @@ class Client:
         self.wake()
         return stored
 
-    async def schedules(self, *, tenant: str | None = None) -> Sequence[StoredSchedule]:
-        """List the schedules of a tenant, or those without one, by name."""
-        return await self.store.schedules(tenant=tenant)
+    async def schedules(
+        self, *, tenant: str | All | None = None, owner: str | None = None
+    ) -> Sequence[StoredSchedule]:
+        """List the schedules of a tenant, of no tenant or of ``ALL``, by tenant and name.
+
+        ``owner`` keeps only the schedules whose jobs are started for that user.
+        """
+        validate_owner(owner)
+        return await self.store.schedules(tenant=tenant, owner=owner)
 
     async def pause_schedule(self, name: str, *, tenant: str | None = None) -> StoredSchedule:
         """Stop a schedule until it is resumed."""

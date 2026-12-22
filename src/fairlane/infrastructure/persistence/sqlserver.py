@@ -117,7 +117,9 @@ class SqlServerStore(SqlStore):
         instant="BIGINT",
         where_active="WHERE active_key IS NOT NULL",
         where_owned="WHERE owner IS NOT NULL",
+        of_jobs=" ON fairlane_jobs",
     )
+    newest_jobs_hint = " WITH (INDEX (fairlane_jobs_newest))"
     claimable_job = claimable_job(table_hint=" WITH (UPDLOCK, READPAST, ROWLOCK)")
 
     def __init__(self, pool: SqlServerPool, *, owns_pool: bool, clock: Clock | None = None) -> None:

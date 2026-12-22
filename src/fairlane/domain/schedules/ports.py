@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 from typing import Protocol
 
+from fairlane.domain.jobs.entities import All
 from fairlane.domain.schedules.entities import Schedule, StoredSchedule
 
 
@@ -17,7 +18,9 @@ class ScheduleStore(Protocol):
         """
         ...
 
-    async def schedules(self, *, tenant: str | None) -> Sequence[StoredSchedule]: ...
+    async def schedules(
+        self, *, tenant: str | All | None, owner: str | None
+    ) -> Sequence[StoredSchedule]: ...
 
     async def pause_schedule(
         self, name: str, *, tenant: str | None, paused: bool

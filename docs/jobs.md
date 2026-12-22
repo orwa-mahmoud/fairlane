@@ -33,6 +33,9 @@ await client.enqueue(
   tenant. Reads and changes of a job need its tenant, and without one they only reach jobs that
   have none. Tenants separate data by name only: code that can reach the database can reach every
   tenant.
+  `client.jobs(tenant=ALL)` lists the jobs of every tenant and those without one, and
+  `client.counts(tenant=ALL)` counts them by state. Only the name `ALL` does this, so a tenant that
+  was forgotten never shows the jobs of others.
 - **`owner`** is optional and names the user the job was started for, with or without a tenant.
   `client.jobs(tenant="acme", owner="user-17")` lists that user's jobs. The handler has it as
   `context.owner`, and a schedule passes it to each of its jobs. It does not change which job

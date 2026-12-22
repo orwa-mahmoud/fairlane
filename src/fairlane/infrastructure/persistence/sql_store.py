@@ -16,6 +16,8 @@ from uuid import uuid4
 
 from fairlane.domain.idempotency.entities import fingerprint
 from fairlane.domain.jobs.entities import (
+    ALL,
+    All,
     HistoryEntry,
     Job,
     JobEvent,
@@ -72,6 +74,7 @@ from fairlane.infrastructure.persistence.sql_base import (
     demand,
     instant,
     micros,
+    only,
     tenant_name,
     tenant_value,
 )
@@ -129,8 +132,13 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
 
     types: ClassVar[TypeNames]
     claimable_job: ClassVar[str] = claimable_job()
-    waiting_tenants: ClassVar[str] = waiting_tenants()
     """Finds a job to claim. Databases with row locks skip a job another worker is claiming."""
+    waiting_tenants: ClassVar[str] = waiting_tenants()
+    newest_jobs_hint: ClassVar[str] = ""
+    """Follows the table name when the newest jobs of all tenants are read, if a database would
+    otherwise pass every other job on the way."""
+    owned_jobs_hint: ClassVar[str] = ""
+    """The same for the newest jobs of one owner in all tenants."""
 
     async def enqueue(
         self, submission: JobSubmission, *, connection: object | None = None
@@ -480,30 +488,46 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
 
     async def jobs(self, query: JobQuery) -> Sequence[Job]:
         """Read each wanted state through its index, then keep the newest of all of them."""
-        chosen = {
-            name: value
-            for name, value in (("owner", query.owner), ("kind", query.kind))
-            if value is not None
-        }
-        conditions = "".join(f" AND {name} = ?" for name in chosen)
+        condition, chosen = only(tenant=query.tenant, owner=query.owner, kind=query.kind)
+        hint = ""
+        if query.tenant is ALL and query.owner is not None:
+            hint = self.owned_jobs_hint
+        elif query.tenant is ALL and query.kind is None:
+            hint = self.newest_jobs_hint
         one_state = "".join(
             (
-                "SELECT * FROM (SELECT * FROM fairlane_jobs WHERE tenant = ? AND state = ?",
-                " AND sequence < ?",
-                conditions,
+                "SELECT * FROM (SELECT * FROM fairlane_jobs",
+                hint,
+                " WHERE state = ? AND sequence < ?",
+                condition,
                 " ORDER BY sequence DESC LIMIT ?) bounded",
             )
         )
         states = query.states or tuple(JobState)
-        tenant = tenant_value(query.tenant)
         values: list[object] = []
         for state in states:
-            values += [tenant, state.value, query.before or LARGEST_SEQUENCE]
-            values += [*chosen.values(), query.limit]
+            values += [state.value, query.before or LARGEST_SEQUENCE, *chosen, query.limit]
         every_state = " UNION ALL ".join([one_state] * len(states))
         rows = await self._look(lambda session: session.rows(every_state, *values))
         newest = sorted(rows, key=lambda row: row["sequence"], reverse=True)
         return [_job(row) for row in newest[: query.limit]]
+
+    async def counts(
+        self, *, tenant: str | All | None, owner: str | None, stop_at: int | None
+    ) -> Mapping[JobState, int]:
+        condition, chosen = only(tenant=tenant, owner=owner)
+        limit = "" if stop_at is None else " ORDER BY sequence LIMIT ?"
+        states = tuple(JobState)
+        counts: list[str] = []
+        values: list[object] = []
+        for position, state in enumerate(states):
+            found = ("SELECT sequence FROM fairlane_jobs WHERE state = ?", condition, limit)
+            count = ("SELECT ", str(position), " AS place, COUNT(*) AS jobs FROM (")
+            counts.append("".join((*count, *found, ") found")))
+            values += [state.value, *chosen, *(() if stop_at is None else (stop_at,))]
+        every_state = " UNION ALL ".join(counts)
+        rows = await self._look(lambda session: session.rows(every_state, *values))
+        return {states[row["place"]]: row["jobs"] for row in rows}
 
     @abstractmethod
     async def close(self) -> None: ...
