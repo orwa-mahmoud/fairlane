@@ -264,10 +264,9 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         async def work(session: Session, group: Sequence[Job]) -> dict[str, Job]:
             now, held = await self._hold(session, group)
             if held:
-                await session.run(
-                    "UPDATE fairlane_jobs SET lease_expires_at = ? WHERE id IN (?)",
-                    now + micros(lease_seconds),
-                    _group([job.id for job, _ in held]),
+                values = (now + micros(lease_seconds),)
+                await self._update_jobs(
+                    session, "lease_expires_at = ?", values, [job.id for job, _ in held]
                 )
             expires_at = from_micros(now + micros(lease_seconds))
             return {
@@ -743,15 +742,13 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         )
         expires_at = now + micros(lease_seconds)
         # The jobs are locked, so they still wait.
-        await session.run(
-            "UPDATE fairlane_jobs SET state = 'running', attempts = attempts + 1,"
-            " generation = generation + 1, active_key = ordering_key, lease_owner = ?,"
-            " lease_expires_at = ?, started_at = ?, progress = NULL"
-            " WHERE id IN (?)",
-            owner,
-            expires_at,
-            now,
-            _group([row["id"] for row in chosen]),
+        await self._update_jobs(
+            session,
+            "state = 'running', attempts = attempts + 1, generation = generation + 1,"
+            " active_key = ordering_key, lease_owner = ?, lease_expires_at = ?, started_at = ?,"
+            " progress = NULL",
+            (owner, expires_at, now),
+            [row["id"] for row in chosen],
         )
         return {
             job.id: replace(
@@ -769,6 +766,17 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
             )
             for job in map(_job, chosen)
         }
+
+    async def _update_jobs(
+        self,
+        session: Session,
+        changes: str,
+        values: tuple[object, ...],
+        job_ids: Sequence[str],
+    ) -> None:
+        """Make the same changes to jobs that are locked already."""
+        statement = "".join(("UPDATE fairlane_jobs SET ", changes, " WHERE id IN (?)"))
+        await session.run(statement, *values, _group(job_ids))
 
     async def _hold(
         self, session: Session, jobs: Sequence[Job]

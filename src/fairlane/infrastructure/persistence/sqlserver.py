@@ -57,7 +57,6 @@ _TIMEOUT_STATES: Final = ("HYT00", "HYT01")
 _EXACT: Final = "COLLATE Latin1_General_100_BIN2"
 _BY_ID: Final = "FORCESEEK (fairlane_jobs_id (id))"
 """Finds chosen jobs by their ids. Otherwise the server may read, and lock, every job there is."""
-_UPDATE_JOBS: Final = "UPDATE fairlane_jobs SET"
 _TABLE: Final = re.compile(r"\bFROM fairlane_\w+(?: [a-z]\b)?")
 """A table that a query reads, with its alias."""
 _LOCK_DEADLOCK: Final = -3
@@ -131,7 +130,7 @@ class SqlServerStore(SqlStore):
     clock = "DATEDIFF_BIG(MICROSECOND, '1970-01-01', SYSUTCDATETIME())"
     claimable_jobs = claimable_jobs(hint=f" WITH (UPDLOCK, READPAST, ROWLOCK, {_BY_ID})")
     held_jobs = held_jobs(hint=f" WITH (UPDLOCK, ROWLOCK, {_BY_ID})")
-    limited_tenants = limited_tenants(hint=" WITH (UPDLOCK, ROWLOCK)")
+    limited_tenants = limited_tenants(hint=" WITH (UPDLOCK, ROWLOCK, FORCESEEK)")
 
     def __init__(self, pool: SqlServerPool, *, owns_pool: bool, clock: Clock | None = None) -> None:
         super().__init__(clock)
@@ -280,6 +279,19 @@ class SqlServerStore(SqlStore):
         )
 
     @override
+    async def _update_jobs(
+        self,
+        session: Session,
+        changes: str,
+        values: tuple[object, ...],
+        job_ids: Sequence[str],
+    ) -> None:
+        # For a list of ids the server may read, and lock, the jobs of other workers as well. Two
+        # workers would then wait for each other.
+        statement = "".join(("UPDATE fairlane_jobs SET ", changes, " WHERE id = ?"))
+        await session.run_each(statement, [(*values, job_id) for job_id in job_ids])
+
+    @override
     async def _lock_ordering_key(self, session: Session, tenant: str, key: str) -> None:
         await self._lock(session, "order", tenant, key)
 
@@ -351,15 +363,10 @@ def _statement(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
 
     An update finds a job through the index of ids and lets go of that entry at once. A second
     update in the same transaction needs it again, and would deadlock with another writer that
-    took it in between and waits for the row. An update of several jobs finds them by their ids,
-    because reading the whole table would lock the jobs of others.
+    took it in between and waits for the row.
     """
     text, flat = expand(sql, values)
-    if text.startswith(_UPDATE_JOBS):
-        by_id = "FROM fairlane_jobs j WITH (UPDLOCK, INDEX (fairlane_jobs_id)) WHERE id IN ("
-        grouped = text.replace("WHERE id IN (", by_id)
-        updated = "UPDATE fairlane_jobs WITH (UPDLOCK) SET" if grouped == text else "UPDATE j SET"
-        text = updated + grouped.removeprefix(_UPDATE_JOBS)
+    text = text.replace("UPDATE fairlane_jobs SET", "UPDATE fairlane_jobs WITH (UPDLOCK) SET")
     return text.replace("LIMIT ?", "OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY"), flat
 
 

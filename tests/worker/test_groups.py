@@ -6,7 +6,18 @@ from typing import Any
 
 import pytest
 
-from fairlane import Client, Job, JobContext, JobRegistry, JobState, RetryPolicy, Settings
+from fairlane import (
+    Client,
+    Job,
+    JobContext,
+    JobEvent,
+    JobRegistry,
+    JobState,
+    RetryPolicy,
+    Settings,
+    Worker,
+)
+from fairlane.domain.events import AttemptEnded, WorkerEvent
 from fairlane.domain.jobs.ports import Settlement
 from fairlane.errors import JobFailedError, StoreError
 from support.databases import Database
@@ -204,3 +215,36 @@ async def test_retried_job_waits_until_its_last_attempt_is_put_away(
         job = await finished(client, submitted.job_id)
     assert (job.state, job.attempts) == (JobState.SUCCEEDED, 3)
     assert order == ["began", "stored"] * 3
+
+
+async def test_renewal_that_comes_after_the_outcome_changes_nothing(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The database has stored the outcome, and the worker has not heard of it yet."""
+    jobs = JobRegistry()
+    outcomes: list[JobEvent] = []
+
+    @jobs.job("task", Message)
+    async def task(context: JobContext, payload: Message) -> None: ...
+
+    def note(event: WorkerEvent) -> None:
+        if isinstance(event, AttemptEnded):
+            outcomes.append(event.outcome)
+
+    async with Client.connect(database.url, settings=Settings(lease_seconds=0.3)) as client:
+        await client.migrate()
+        settle = client.store.settle
+
+        async def answer_late(endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
+            stored = await settle(endings)
+            await asyncio.sleep(0.25)  # Two renewals find that the job no longer runs.
+            return stored
+
+        monkeypatch.setattr(client.store, "settle", answer_late)
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        worker = Worker(client, jobs, role=role(), observers=[note])
+        working = asyncio.create_task(worker.run())
+        await finished(client, submitted.job_id)
+        worker.stop()
+        await working
+    assert outcomes == [JobEvent.SUCCEEDED]

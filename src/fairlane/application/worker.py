@@ -100,6 +100,8 @@ class WorkerRunner:
         self._failed_rounds = 0
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._stop_reasons: dict[str, StopReason] = {}
+        self._ended: set[str] = set()
+        """Ids of the jobs whose handler has ended and whose outcome is being stored."""
         self._leases = LeaseKeeper(store, lease_seconds=timing.lease_seconds, on_lost=self._abandon)
         self._progress = ProgressKeeper(store)
         self._outcomes = OutcomeWriter(store)
@@ -276,6 +278,7 @@ class WorkerRunner:
             raise
         finally:
             self._stop_reasons.pop(job.id, None)
+            self._ended.discard(job.id)
             self._leases.drop(job.id)
             self._progress.drop(job.id)
             self._ledger.release(job.id)  # For an attempt that could not begin.
@@ -288,6 +291,7 @@ class WorkerRunner:
 
     def _make_room(self, job: Job) -> None:
         """Let other jobs start while the outcome of an ended attempt is stored."""
+        self._ended.add(job.id)
         self._ledger.release(job.id)
         self._announce_capacity()
 
@@ -329,15 +333,18 @@ class WorkerRunner:
                     raise
             await asyncio.sleep(min(self._timing.poll_seconds, OUTAGE_PAUSE_SECONDS))
 
-    def _stop_job(self, job_id: str, reason: "StopReason") -> None:
-        if job_id in self._tasks and job_id not in self._stop_reasons:
-            self._stop_reasons[job_id] = reason
-            self._tasks[job_id].cancel()
+    def _stop_job(self, job_id: str, reason: "StopReason") -> bool:
+        """Stop a running handler. Once it has ended, the database decides what its outcome is."""
+        if job_id not in self._tasks or job_id in self._stop_reasons or job_id in self._ended:
+            return False
+        self._stop_reasons[job_id] = reason
+        self._tasks[job_id].cancel()
+        return True
 
     def _abandon(self, job_id: str) -> None:
         """Stop a job whose lease is gone. Another worker may be running it by now."""
-        logger.warning("Worker %s lost the lease of job %s and stops it.", self.name, job_id)
-        self._stop_job(job_id, StopReason.LEASE_LOST)
+        if self._stop_job(job_id, StopReason.LEASE_LOST):
+            logger.warning("Worker %s lost the lease of job %s and stops it.", self.name, job_id)
 
     async def _drain(self) -> None:
         if self._tasks:
