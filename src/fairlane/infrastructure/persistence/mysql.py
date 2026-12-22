@@ -56,6 +56,8 @@ URL_SWITCHES: Final = ("encrypt", "allow_public_key_retrieval")
 AUTHORITY_FILE: Final = "ca_file"
 ORDERING_LOCKS: Final = 512
 """Rows that stand for ordering keys. Keys that share one only wait for each other's commit."""
+_BY_ID: Final = " FORCE INDEX (fairlane_jobs_id)"
+"""Finds chosen jobs by their ids. Otherwise the server may read, and lock, every waiting job."""
 _EXACT: Final = "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin"
 
 
@@ -184,8 +186,8 @@ class MysqlStore(SqlStore):
     )
     clock = "TIMESTAMPDIFF(MICROSECOND, '1970-01-01', UTC_TIMESTAMP(6))"
     given_time = "?"
-    claimable_jobs = claimable_jobs(lock=" FOR UPDATE OF j SKIP LOCKED")
-    held_jobs = held_jobs(lock=" FOR UPDATE")
+    claimable_jobs = claimable_jobs(hint=_BY_ID, lock=" FOR UPDATE OF j SKIP LOCKED")
+    held_jobs = held_jobs(hint=_BY_ID, lock=" FOR UPDATE")
     limited_tenants = limited_tenants(lock=" FOR UPDATE")
     # Otherwise MySQL may read the table by age and pass every finished job that is still kept.
     oldest_job_hint = " FORCE INDEX (fairlane_jobs_oldest)"
@@ -386,8 +388,11 @@ class _Session:
                 return [dict(zip(names, row, strict=True)) for row in await cursor.fetchall()]
 
     async def run_each(self, sql: str, rows: Sequence[Sequence[object]]) -> None:
-        for values in rows:
-            await self.run(sql, *values)
+        if not rows:
+            return
+        with _store_errors():
+            async with self._connection.cursor() as cursor:
+                await cursor.executemany(_formatted(sql, rows[0])[0], rows)
 
 
 def _formatted(sql: str, values: Sequence[object]) -> tuple[str, list[object] | None]:

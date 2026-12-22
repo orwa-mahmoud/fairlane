@@ -55,6 +55,9 @@ _UNDONE: Final = (1205, 3960)
 _LOCK_TIMEOUT: Final = 1222
 _TIMEOUT_STATES: Final = ("HYT00", "HYT01")
 _EXACT: Final = "COLLATE Latin1_General_100_BIN2"
+_BY_ID: Final = "FORCESEEK (fairlane_jobs_id (id))"
+"""Finds chosen jobs by their ids. Otherwise the server may read, and lock, every job there is."""
+_UPDATE_JOBS: Final = "UPDATE fairlane_jobs SET"
 _TABLE: Final = re.compile(r"\bFROM fairlane_\w+(?: [a-z]\b)?")
 """A table that a query reads, with its alias."""
 _LOCK_DEADLOCK: Final = -3
@@ -126,8 +129,8 @@ class SqlServerStore(SqlStore):
     )
     newest_jobs_hint = " WITH (INDEX (fairlane_jobs_newest))"
     clock = "DATEDIFF_BIG(MICROSECOND, '1970-01-01', SYSUTCDATETIME())"
-    claimable_jobs = claimable_jobs(hint=" WITH (UPDLOCK, READPAST, ROWLOCK)")
-    held_jobs = held_jobs(hint=" WITH (UPDLOCK, ROWLOCK)")
+    claimable_jobs = claimable_jobs(hint=f" WITH (UPDLOCK, READPAST, ROWLOCK, {_BY_ID})")
+    held_jobs = held_jobs(hint=f" WITH (UPDLOCK, ROWLOCK, {_BY_ID})")
     limited_tenants = limited_tenants(hint=" WITH (UPDLOCK, ROWLOCK)")
 
     def __init__(self, pool: SqlServerPool, *, owns_pool: bool, clock: Clock | None = None) -> None:
@@ -348,10 +351,15 @@ def _statement(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
 
     An update finds a job through the index of ids and lets go of that entry at once. A second
     update in the same transaction needs it again, and would deadlock with another writer that
-    took it in between and waits for the row.
+    took it in between and waits for the row. An update of several jobs finds them by their ids,
+    because reading the whole table would lock the jobs of others.
     """
     text, flat = expand(sql, values)
-    text = text.replace("UPDATE fairlane_jobs SET", "UPDATE fairlane_jobs WITH (UPDLOCK) SET")
+    if text.startswith(_UPDATE_JOBS):
+        by_id = "FROM fairlane_jobs j WITH (UPDLOCK, INDEX (fairlane_jobs_id)) WHERE id IN ("
+        grouped = text.replace("WHERE id IN (", by_id)
+        updated = "UPDATE fairlane_jobs WITH (UPDLOCK) SET" if grouped == text else "UPDATE j SET"
+        text = updated + grouped.removeprefix(_UPDATE_JOBS)
     return text.replace("LIMIT ?", "OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY"), flat
 
 
@@ -371,6 +379,18 @@ def _sizes(values: Sequence[object]) -> list[tuple[int, int, int]] | None:
     ]
 
 
+def _column_sizes(rows: Sequence[Sequence[object]]) -> list[tuple[int, int, int]] | None:
+    """Declare one type for each column of values, or None when some text is too long for it."""
+    if any(_sizes(values) is None for values in rows):
+        return None
+    return _sizes(
+        [
+            next((value for value in column if value is not None), None)
+            for column in zip(*rows, strict=True)
+        ]
+    )
+
+
 def _units(text: str) -> int:
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
@@ -384,8 +404,17 @@ def _run(connection: Any, sql: str, values: Sequence[object]) -> int:
 
 
 def _run_each(connection: Any, sql: str, rows: Sequence[Sequence[object]]) -> None:
-    for values in rows:
-        _run(connection, sql, values)
+    if not rows:
+        return
+    sizes = _column_sizes(rows)
+    if sizes is None:
+        for values in rows:
+            _run(connection, sql, values)
+        return
+    text, _ = _statement(sql, rows[0])
+    with connection.cursor() as cursor:
+        cursor.setinputsizes(sizes)
+        cursor.executemany(text, rows)
 
 
 def _rows(connection: Any, sql: str, values: Sequence[object]) -> list[Row]:

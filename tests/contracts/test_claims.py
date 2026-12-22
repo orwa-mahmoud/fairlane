@@ -301,17 +301,18 @@ async def test_lost_job_does_not_keep_its_group_from_being_settled(
     current = await claim(other_store, ids[0])
     done, failed, retried = [await claim(store, job_id) for job_id in ids[1:]]
     await store.cancel(retried.id, tenant="acme", action=OperatorAction(actor="orla"))
+    long_result = f'"{"ü" * 5000}"'
     endings = [
         (lost, DONE),
         (failed, Settlement(state=JobState.FAILED, error="No such customer.")),
-        (done, Settlement(state=JobState.SUCCEEDED, result='"kept"')),
+        (done, Settlement(state=JobState.SUCCEEDED, result=long_result)),
         (retried, Settlement(state=JobState.RETRYING, error="busy")),
     ]
     assert set(await store.settle(endings)) == {failed.id, done.id, retried.id}
     assert await state(store, lost.id) is JobState.RUNNING
     outcomes = [await store.get(job.id, tenant="acme") for job in (done, failed, retried)]
     assert [(job.state, job.outcome.result) for job in outcomes if job is not None] == [
-        (JobState.SUCCEEDED, '"kept"'),
+        (JobState.SUCCEEDED, long_result),
         (JobState.FAILED, None),
         (JobState.CANCELLED, None),
     ]

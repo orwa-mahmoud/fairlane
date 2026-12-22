@@ -35,7 +35,7 @@ class Session(Protocol):
     async def rows(self, sql: str, *values: object) -> list[Row]: ...
 
     async def run_each(self, sql: str, rows: Sequence[Sequence[object]]) -> None:
-        """Execute a statement once for each row of values, in their order."""
+        """Execute a statement once for each row of values, in their order. There may be none."""
         ...
 
 
