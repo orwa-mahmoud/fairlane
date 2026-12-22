@@ -44,7 +44,7 @@ class Work:
 class Run:
     """One job. Times are seconds after the worker started."""
 
-    tenant: str
+    tenant: str | None
     lane: str
     submitted: float
     started: float

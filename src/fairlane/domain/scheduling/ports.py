@@ -63,7 +63,9 @@ class SchedulingPolicy:
     """A job next in turn that has waited this long may collect capacity as it drains."""
     tenant_limits: Mapping[Lane, int] = field(default_factory=dict)
     """The most jobs one tenant may run at once in a lane, across all workers."""
-    tenant_weights: Mapping[str, int] | Mapping[str | None, int] = field(default_factory=dict)
+    tenant_weights: Mapping[str, int] | Mapping[None, int] | Mapping[str | None, int] = field(
+        default_factory=dict
+    )
     """Relative shares. A tenant that is not listed weighs 1. None is for jobs without a tenant."""
 
     def __post_init__(self) -> None:

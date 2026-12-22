@@ -1236,7 +1236,7 @@
     },
     {
      "name": "tenant_weights",
-     "type": "Mapping[str, int] | Mapping[str | None, int]",
+     "type": "Mapping[str, int] | Mapping[None, int] | Mapping[str | None, int]",
      "text": "Relative shares. A tenant that is not listed weighs 1. None is for jobs without a tenant.",
      "default": "{}"
     }
