@@ -44,7 +44,7 @@ class Work:
 class Run:
     """One job. Times are seconds after the worker started."""
 
-    tenant: str
+    tenant: str | None
     lane: str
     submitted: float
     started: float
@@ -58,7 +58,7 @@ class Later:
     at: float
     definition: JobDefinition[Work, None]
     work: Work
-    tenant: str
+    tenant: str | None
 
 
 @dataclass
