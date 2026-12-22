@@ -17,7 +17,7 @@ This is known as the [noisy neighbor](/guides/noisy-neighbor/) problem.
 
 ## Tenants take turns
 
-Every submission names its tenant:
+Every submission names its tenant, which also keeps its [jobs, keys and schedules](/features/multi-tenant-jobs/) apart:
 
 ```python
 await client.enqueue(export, Export(year=2026), tenant="acme")

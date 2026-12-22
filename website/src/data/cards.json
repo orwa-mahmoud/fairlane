@@ -35,6 +35,7 @@
   "/features/job-history/": "Job history: who did what, and when",
   "/features/large-jobs/": "Large jobs that small jobs cannot starve",
   "/features/metrics/": "Monitor Python background jobs with Prometheus",
+  "/features/multi-tenant-jobs/": "Multi-tenant background jobs in Python",
   "/features/ordered-jobs/": "Keep background jobs in order for each account",
   "/features/priority-lanes/": "Priority queues in Python that do not starve anyone",
   "/features/resource-budgets/": "CPU and memory budgets for Python jobs",

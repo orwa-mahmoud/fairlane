@@ -9,7 +9,7 @@ answer: "A noisy neighbor is a tenant whose work slows down the others. In a job
 
 ## How does one tenant slow down the others?
 
-A tenant is one company or workspace of an app that many share. In a job queue it can get in the way of the others in four ways:
+A [tenant](/features/multi-tenant-jobs/) is one company or workspace of an app that many share. In a job queue it can get in the way of the others in four ways:
 
 | One tenant | The others notice | What stops it in Fairlane |
 | --- | --- | --- |
