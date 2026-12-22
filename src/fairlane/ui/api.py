@@ -256,7 +256,9 @@ _AGES: Final = tuple(field.name for field in fields(Retention))
 
 ROUTES: Final[Mapping[str, Mapping[str, Route]]] = {
     "/api/actions": {HTTPMethod.GET: Route(show_actions, _WHOSE)},
-    "/api/jobs": {HTTPMethod.GET: Route(list_jobs, (*_WHOSE, "state", "kind", "id", "before", "limit"))},
+    "/api/jobs": {
+        HTTPMethod.GET: Route(list_jobs, (*_WHOSE, "state", "kind", "id", "before", "limit"))
+    },
     "/api/counts": {HTTPMethod.GET: Route(count_jobs, (*_WHOSE, "stop_at"))},
     "/api/job": {HTTPMethod.GET: Route(show_job, _JOB)},
     "/api/job/data": {HTTPMethod.GET: Route(show_data, _JOB)},
