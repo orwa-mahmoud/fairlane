@@ -69,7 +69,7 @@ export class RequestError extends Error {
   }
 }
 
-const UNREACHABLE = "The server cannot be reached. The page tries again by itself.";
+const UNREACHABLE = "The server cannot be reached.";
 
 /** @type {Record<number, string>} */
 const MEANINGS = {
@@ -94,8 +94,8 @@ const MEANINGS = {
 
 /** @param {string} base Where the app has mounted Fairlane. @param {Login} login */
 export function connect(base, { headers, credentials }) {
-  /** @param {string} path @param {Options} [options] */
-  return async function request(path, { query = {}, body, method, signal } = {}) {
+  /** @param {string} accept @param {string} path @param {Options} options */
+  async function send(accept, path, { query = {}, body, method, signal }) {
     const address = new URL(`${base.replace(/\/+$/, "")}/api/${path}`, document.baseURI);
     for (const [name, value] of Object.entries(query)) {
       for (const each of [value].flat()) {
@@ -103,11 +103,10 @@ export function connect(base, { headers, credentials }) {
       }
     }
     const sent = new Headers(await headers());
-    sent.set("Accept", "application/json");
+    sent.set("Accept", accept);
     if (body) sent.set("Content-Type", "application/json");
-    let response;
     try {
-      response = await fetch(address, {
+      return await fetch(address, {
         method: method ?? (body ? "POST" : "GET"),
         headers: sent,
         credentials,
@@ -118,14 +117,53 @@ export function connect(base, { headers, credentials }) {
       if (signal?.aborted) throw error;
       throw new RequestError(0, UNREACHABLE);
     }
-    const answer = await response.json().catch(() => null);
-    if (response.ok && answer !== null) return answer;
-    const said = answer?.error;
-    throw new RequestError(
-      response.status,
-      typeof said === "string"
-        ? said
-        : (MEANINGS[response.status] ?? "The server could not answer. Try again."),
-    );
+  }
+
+  return {
+    /** @param {string} path @param {Options} [options] */
+    async request(path, options = {}) {
+      const response = await send("application/json", path, options);
+      const answer = await response.json().catch(() => null);
+      if (response.ok && answer !== null) return answer;
+      throw refusal(response, answer);
+    },
+
+    /**
+     * Read a stream of server-sent events until it ends. The browser's own ``EventSource`` cannot
+     * send the login of an app that uses a header.
+     * @param {string} path
+     * @param {(message: boolean) => void} heard Gets false for a mere sign of life.
+     * @param {Options} options
+     */
+    async follow(path, heard, options) {
+      const response = await send("text/event-stream", path, options);
+      const type = response.headers.get("Content-Type") ?? "";
+      if (!response.ok || !response.body || !type.startsWith("text/event-stream")) {
+        throw refusal(response, await response.json().catch(() => null));
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let text = "";
+      while (true) {
+        const { done, value } = await reader.read().catch(() => {
+          throw new RequestError(0, UNREACHABLE);
+        });
+        if (done) return;
+        const parts = (text + decoder.decode(value, { stream: true })).split("\n\n");
+        text = parts.pop() ?? "";
+        for (const part of parts) heard(part.startsWith("data:"));
+      }
+    },
   };
+}
+
+/** @param {Response} response @param {{ error?: unknown } | null} answer */
+function refusal({ status }, answer) {
+  const said = answer?.error;
+  return new RequestError(
+    status,
+    typeof said === "string"
+      ? said
+      : (MEANINGS[status] ?? "The server could not answer. Try again."),
+  );
 }
