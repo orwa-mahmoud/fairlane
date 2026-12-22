@@ -11,6 +11,7 @@ from fairlane.application.wakeup import WakeSignal, WakeTransport
 from fairlane.bootstrap.stores import open_store
 from fairlane.bootstrap.wakeups import open_redis
 from fairlane.configuration.settings import Settings
+from fairlane.domain.jobs.activity import Activity
 from fairlane.domain.jobs.entities import (
     All,
     HistoryEntry,
@@ -143,24 +144,32 @@ class Client:
         owner: str | None = None,
         states: Sequence[JobState] = (),
         kind: str | None = None,
+        error: str | None = None,
         job_id: str | None = None,
         before: int | None = None,
+        after: int | None = None,
         limit: int = 50,
     ) -> Sequence[Job]:
         """List the jobs of a tenant, or those without one, newest first.
 
         Give ``tenant=ALL`` for every tenant and the jobs without one.
-        ``owner`` keeps only the jobs that were started for that user, and ``job_id`` only that
-        job. Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out
-        of attempts are in state ``failed``, and those that need a decision are ``uncertain``.
+        ``owner`` keeps only the jobs that were started for that user, ``error`` those whose latest
+        error starts with that text, and ``job_id`` only that job. Pass the last job's ``sequence``
+        as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``,
+        and those that need a decision are ``uncertain``.
+
+        ``kind`` and ``error`` have no index of their own. With millions of jobs, ``after`` limits
+        how far back one call looks for them.
         """
         query = JobQuery(
             tenant=tenant,
             owner=owner,
             states=states,
             kind=kind,
+            error=error,
             job_id=job_id,
             before=before,
+            after=after,
             limit=limit,
         )
         return await self.store.jobs(query)
@@ -181,6 +190,23 @@ class Client:
         if stop_at is not None and stop_at < 1:
             raise InvalidJobError("stop_at must be at least 1.")
         return await self.store.counts(tenant=tenant, owner=owner, stop_at=stop_at)
+
+    async def activity(
+        self,
+        *,
+        tenant: str | All | None = None,
+        owner: str | None = None,
+        stop_at: int = 10_000,
+    ) -> Sequence[Activity]:
+        """Count the jobs that succeeded and failed in each two minutes of the last hour.
+
+        The oldest period is first. A number stops at ``stop_at``, which then means at least that
+        many.
+        """
+        validate_owner(owner)
+        if stop_at < 1:
+            raise InvalidJobError("stop_at must be at least 1.")
+        return await self.store.activity(tenant=tenant, owner=owner, stop_at=stop_at)
 
     async def explain(self, job_id: str, *, tenant: str | None = None) -> Explanation:
         """Say why a job has not started, from its state and the reports of live workers.

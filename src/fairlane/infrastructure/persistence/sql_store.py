@@ -9,12 +9,14 @@ from abc import abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from datetime import timedelta
 from functools import partial
 from itertools import batched
 from typing import ClassVar, Final
 from uuid import uuid4
 
 from fairlane.domain.idempotency.entities import fingerprint
+from fairlane.domain.jobs.activity import PERIOD, PERIODS, Activity
 from fairlane.domain.jobs.entities import (
     ALL,
     All,
@@ -75,6 +77,7 @@ from fairlane.infrastructure.persistence.sql_base import (
     instant,
     micros,
     only,
+    starting_with,
     tenant_name,
     tenant_value,
 )
@@ -491,17 +494,26 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         condition, chosen = only(
             tenant=query.tenant, owner=query.owner, kind=query.kind, id=query.job_id
         )
+        if query.error is not None:
+            condition += " AND error LIKE ? ESCAPE '!'"
+            chosen.append(starting_with(query.error))
+        bounds = " AND sequence < ?"
+        limits = [query.before or LARGEST_SEQUENCE]
+        if query.after is not None:
+            bounds += " AND sequence > ?"
+            limits.append(query.after)
         hint = ""
         if query.tenant is ALL and query.job_id is None:
             if query.owner is not None:
                 hint = self.owned_jobs_hint
-            elif query.kind is None:
+            elif query.kind is None or query.after is not None:
                 hint = self.newest_jobs_hint
         one_state = "".join(
             (
                 "SELECT * FROM (SELECT * FROM fairlane_jobs",
                 hint,
-                " WHERE state = ? AND sequence < ?",
+                " WHERE state = ?",
+                bounds,
                 condition,
                 " ORDER BY sequence DESC LIMIT ?) bounded",
             )
@@ -509,7 +521,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         states = query.states or tuple(JobState)
         values: list[object] = []
         for state in states:
-            values += [state.value, query.before or LARGEST_SEQUENCE, *chosen, query.limit]
+            values += [state.value, *limits, *chosen, query.limit]
         every_state = " UNION ALL ".join([one_state] * len(states))
         rows = await self._look(lambda session: session.rows(every_state, *values))
         newest = sorted(rows, key=lambda row: row["sequence"], reverse=True)
@@ -532,6 +544,48 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         every_state = " UNION ALL ".join(counts)
         rows = await self._look(lambda session: session.rows(every_state, *values))
         return {states[row["place"]]: row["jobs"] for row in rows}
+
+    async def activity(
+        self, *, tenant: str | All | None, owner: str | None, stop_at: int
+    ) -> Sequence[Activity]:
+        condition, chosen = only(tenant=tenant, owner=owner)
+        length = PERIOD // timedelta(microseconds=1)
+        states = (JobState.SUCCEEDED, JobState.FAILED)
+        counts = [
+            "".join(
+                (
+                    "SELECT ",
+                    str(position),
+                    " AS place, COUNT(*) AS jobs FROM (SELECT finished_at FROM fairlane_jobs"
+                    " WHERE state = ? AND finished_at >= ? AND finished_at < ?",
+                    condition,
+                    " ORDER BY finished_at LIMIT ?) ended",
+                )
+            )
+            for position in range(PERIODS * len(states))
+        ]
+
+        async def count(session: Session) -> tuple[int, list[Row]]:
+            # Whole periods, so that a number stays the same until its period is over.
+            end = (await self._now(session) // length + 1) * length
+            first = end - PERIODS * length
+            values: list[object] = []
+            for period in range(PERIODS):
+                start = first + period * length
+                for state in states:
+                    values += [state.value, start, start + length, *chosen, stop_at]
+            return first, await session.rows(" UNION ALL ".join(counts), *values)
+
+        first, rows = await self._look(count)
+        found = {row["place"]: row["jobs"] for row in rows}
+        return [
+            Activity(
+                starts_at=from_micros(first + period * length),
+                succeeded=found[2 * period],
+                failed=found[2 * period + 1],
+            )
+            for period in range(PERIODS)
+        ]
 
     @abstractmethod
     async def close(self) -> None: ...

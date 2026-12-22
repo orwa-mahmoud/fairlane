@@ -112,6 +112,11 @@ def only(*, tenant: str | All | None, **others: str | None) -> tuple[str, list[o
     return "".join(f" AND {name} = ?" for name in wanted), list(wanted.values())
 
 
+def starting_with(text: str) -> str:
+    """Return the pattern for ``LIKE ? ESCAPE '!'`` that finds texts with this beginning."""
+    return "".join(f"!{sign}" if sign in "!%_[" else sign for sign in text) + "%"
+
+
 def tenant_name(value: str) -> str | None:
     """Read the tenant column."""
     return None if value == NO_TENANT else value

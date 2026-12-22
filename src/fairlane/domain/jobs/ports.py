@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
+from fairlane.domain.jobs.activity import Activity
 from fairlane.domain.jobs.entities import (
     MAX_KEY_LENGTH,
     All,
@@ -108,10 +109,14 @@ class JobQuery:
     states: Sequence[JobState] = ()
     """The wanted states. None given means all of them."""
     kind: str | None = None
+    error: str | None = None
+    """Only jobs whose latest error starts with this text."""
     job_id: str | None = None
     """Only this job, for somebody who has its id and not its tenant."""
     before: int | None = None
     """Only jobs with a smaller sequence number, to read the page after this one."""
+    after: int | None = None
+    """Only jobs with a larger sequence number, to search a long list in steps."""
     limit: int = 50
 
     def __post_init__(self) -> None:
@@ -166,6 +171,15 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         self, *, tenant: str | All | None, owner: str | None, stop_at: int | None
     ) -> Mapping[JobState, int]:
         """Count the jobs in every state, each up to ``stop_at`` of them."""
+        ...
+
+    async def activity(
+        self, *, tenant: str | All | None, owner: str | None, stop_at: int
+    ) -> Sequence[Activity]:
+        """Count the jobs that ended in each period of the last hour, oldest first.
+
+        Each number stops at ``stop_at``.
+        """
         ...
 
     async def blocker(self, job: Job) -> Job | None:
