@@ -364,6 +364,15 @@ pre[data-language="console"] {
   display: block;
   width: 100%;
   max-width: 40rem;
+  height: auto;
+}
+
+.prose img[width] {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.prose img:not([width]) {
   aspect-ratio: 3 / 2;
 }
 

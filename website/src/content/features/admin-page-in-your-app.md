@@ -144,4 +144,6 @@ from any other website are refused.
 - Your app's own server answers the requests, so `fairlane[ui]` is not needed.
 - The page's files hold no jobs and are sent to everyone. All data comes from the API, behind the guard.
 - To let your framework answer a refusal, for example with a redirect to your login, raise its own exception in the guard.
+- An open page [updates itself](/features/live-updates/). `live=` chooses how, also with [a live connection of your own](/features/own-live-connection/).
+- The page keeps its filters and the open job in your address, in fields that start with `fl-`, so a link to a job works. `address="off"` on the element switches this off.
 - To build a page of your own, [call the API yourself](/features/admin-api/).

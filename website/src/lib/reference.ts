@@ -78,7 +78,7 @@ export const PARTS: Part[] = [
     description:
       "What a stored job holds: its submission, state, attempts, lease and outcome, the entries of its history and every reason why it can wait.",
     lead: "What the client returns when you read a job, its history or the reason why it waits.",
-    names: ["Job", "JobState", "JobSubmission", "Outcome", "Lease", "HistoryEntry", "JobEvent", "Progress", "Explanation", "WaitReason", "Resolution"],
+    names: ["Job", "JobState", "JobSubmission", "Outcome", "Lease", "HistoryEntry", "JobEvent", "Progress", "Explanation", "WaitReason", "Resolution", "JobChange", "Activity"],
   },
   {
     id: "handlers",
@@ -114,7 +114,7 @@ export const PARTS: Part[] = [
     description:
       "How to mount the Fairlane admin page and its API in an ASGI app: the fairlane_ui function, the guard it asks, every action and the request it passes on.",
     lead: "Import these from fairlane.ui. The guard is a function of yours that decides about every request.",
-    names: ["fairlane_ui", "Action", "Request"],
+    names: ["fairlane_ui", "Action", "Live", "Request"],
   },
   {
     id: "settings",

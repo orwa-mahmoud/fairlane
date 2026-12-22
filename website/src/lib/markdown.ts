@@ -11,5 +11,9 @@ export const inlineHtml = (text: string) =>
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
 
-/** The text with each link to a page of the site written as its full address, for reading outside the site. */
-export const withOrigin = (markdown: string) => markdown.replace(/\]\(\//g, `](${ORIGIN}/`);
+/**
+ * The text for reading outside the site: each link to one of its pages as a full address, and what a picture of
+ * the site's own files shows in words.
+ */
+export const withOrigin = (markdown: string) =>
+  markdown.replace(/!\[([^\]]+)\]\(\.[^)]+\)/g, "$1").replace(/\]\(\//g, `](${ORIGIN}/`);

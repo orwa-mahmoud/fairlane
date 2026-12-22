@@ -93,8 +93,11 @@ They are below the address of the mount, for example `/admin/jobs/api/jobs`.
 | Address | Method | Fields in the address | Fields in the body |
 | --- | --- | --- | --- |
 | `api/actions` | GET | whose | |
-| `api/jobs` | GET | whose, `state` (may be repeated), `kind`, `id`, `before`, `limit` | |
-| `api/counts` | GET | whose, `stop_at` | |
+| `api/jobs` | GET | whose, `state` (may be repeated), `kind`, `error`, `id`, `before`, `limit` | |
+| `api/jobs/retry`, `api/jobs/cancel` | POST | | `jobs`, `reason` |
+| `api/reasons` | GET | the same as `api/jobs`, without `before` and `limit` | |
+| `api/counts`, `api/activity` | GET | whose, `stop_at` | |
+| `api/changes` | GET | whose | |
 | `api/job` | GET | `id`, `tenant` | |
 | `api/job/data` | GET | `id`, `tenant` | |
 | `api/job/retry` | POST | `id`, `tenant` | `generation`, `reason` |
@@ -108,8 +111,17 @@ They are below the address of the mount, for example `/admin/jobs/api/jobs`.
 
 "Whose" stands for `tenant` or `all_tenants=true`, and `owner`. Leaving the tenant out means the work without a tenant, never everybody's.
 
-- A list holds 50 jobs, newest first. For the next page send the `sequence` of the last one as `before`.
+- A list holds up to 50 jobs, newest first, or as many as `limit` says, up to 500. For the next page send its `next_before` as `before`.
+  When it is `null`, the list is complete.
+- `error` finds the jobs whose latest error begins with this text. A search for a kind or an error can return fewer jobs than a page holds,
+  or none, before it has seen the whole queue. Go on while `next_before` is not `null`.
+- `api/reasons` groups the newest 500 jobs of a list by their kind and error.
+- `api/activity` counts the jobs that succeeded and failed in each two minutes of the last hour.
+- `api/changes` is a [stream](/features/live-updates/#what-does-the-server-send) that says when to load again. It exists with
+  `live=Live.SSE`.
 - `generation` comes from the job you showed. If the job has changed since, the answer is 409 and nothing happens.
+- `jobs` is a list of up to 100 jobs, each with its `id`, `tenant` and `generation`. The answer has a line for each one, with its new state
+  or the reason why it was left as it is. The guard is asked about each job.
 - `reason` is optional and goes into the [history](/features/job-history/).
 - `outcome` is `continue`, `repeat`, `succeeded` or `failed`. The [page on uncertain jobs](/features/uncertain-jobs/) says what each one means.
 

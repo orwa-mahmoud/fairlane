@@ -42,6 +42,7 @@ ${BARS.map(([lane, left, width, colour]) => `<i style="top:${490 + lane * 28}px;
 const AT_ONCE = 4;
 const pages = (await builtPages()).filter(({ route }) => route !== "/404.html");
 const folder = await mkdtemp(join(tmpdir(), "fairlane-cards-"));
+if (pages.length === 0) throw new Error("There are no pages. Run npm run build first.");
 const output = new URL("public/cards/", ROOT);
 await mkdir(output, { recursive: true });
 

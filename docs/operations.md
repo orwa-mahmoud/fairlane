@@ -11,11 +11,12 @@ fairlane ui
 ```
 
 Open `http://127.0.0.1:8000/` and log in as `admin`. The page lists jobs, schedules and workers, shows
-the progress and the history of a job, and has a button for each repair on this page. It needs
-`fairlane[ui]`.
+the progress and the history of a job, and has a button for each repair on this page, for one job or
+for a whole list. It needs `fairlane[ui]`.
 
 - `FAIRLANE_UI_USER` sets another name. `--host 0.0.0.0` listens on every address, and `--port` sets
   the port.
+- `--live sse` shows changes within about a second. Without it an open page asks every few seconds.
 - `--hide-data` keeps payloads and results out of every answer.
 - The password travels with each request, so put a proxy with HTTPS in front of a page that others
   can reach.

@@ -4,8 +4,10 @@ topic: admin
 label: Admin page
 title: "An admin page for your background jobs"
 description: "See waiting, running and failed Python jobs in the browser and repair them. One command starts the page behind a user name and a password."
-answer: "Set a password in FAIRLANE_UI_PASSWORD and run fairlane ui. It shows jobs, schedules and workers from your own database, and lets you retry, cancel and resolve jobs."
+answer: "Set a password in FAIRLANE_UI_PASSWORD and run fairlane ui. It shows jobs, schedules and workers from your own database, and lets you retry, cancel and resolve jobs, one or thousands together."
 ---
+
+![The admin page with 35 failed jobs. Above the list it says why they failed: 20 with FileNotFoundError, 11 with TimeoutError and 4 with a damaged page. Two jobs are chosen, and a button runs them again.](../../images/admin-page.png)
 
 ## Start it
 
@@ -25,6 +27,7 @@ Open `http://127.0.0.1:8000/` and log in as `admin`. Without a password the comm
 | `--host` | The address to listen on, `127.0.0.1` if you leave it out |
 | `--port` | The port, `8000` if you leave it out |
 | `--hide-data` | Never send what a job was given or what it returned |
+| `--live` | How an open page learns of changes: `poll`, [`sse` or `off`](/features/live-updates/). It is `poll` if you leave it out |
 
 The page needs the tables, so run `fairlane migrate` first. It does not need a running worker.
 
@@ -32,13 +35,42 @@ The page needs the tables, so run `fairlane migrate` first. It does not need a r
 
 | Part | You see | You can |
 | --- | --- | --- |
-| Jobs | How many are waiting, running, failed or uncertain, and a list to search by id, kind, tenant and owner | Retry, cancel and resolve |
-| One job | Its [progress](/features/progress/), its history, why it waits, and its error | Open its data |
+| Jobs | How many are waiting, running, failed or uncertain, what ended in the last hour, and a list to search by id, kind, error, tenant and owner | Retry and cancel, one or many |
+| One job | Its [progress](/features/progress/), its history, why it waits, and its error | Retry, cancel or resolve it, and open its data |
 | Schedules | The rule, the time zone and the next run | Pause, resume and delete |
 | Workers | Which are alive and how busy they are | |
 | Clean-up | How much finished work is old enough to delete | Delete it |
 
 Each action is stored in the [history of the job](/features/job-history/) with the name of the person who did it.
+
+## Repair many jobs at once
+
+A mail server was down for an hour and 3,000 jobs failed? Press **Failed**. The page puts the newest 500 failed jobs together by the
+reason why they failed. Choose the reason, choose the whole list, and press **Run again**.
+
+The page works through the list and says how each part ended: which jobs run again, and which were left alone because they have changed in
+the meantime. You can stop at any time. If the server fails half way, **Go on** continues with the next job.
+
+## Send a colleague what you see
+
+The address holds the filters and the open job. Copy it, and your colleague sees the same after logging in.
+
+## Use the keyboard
+
+| Key | |
+| --- | --- |
+| `/` | Go to the search |
+| `J` and `K`, or the arrows | Next and previous job |
+| `Enter` | Open the job |
+| `X` | Choose the job |
+| `Esc` | Close what is open |
+| `R` | Reload |
+| `?` | Show these keys |
+
+## Does it stay fast with a million jobs?
+
+Yes. The counts stop at 10,000 and then show `10,000+`, and a list loads 50 jobs at a time. A search for a kind or an error reads the
+queue in steps, newest jobs first, and shows what it finds on the way.
 
 ## On a server or in a container
 

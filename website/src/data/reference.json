@@ -1,6 +1,30 @@
 {
  "types": [
   {
+   "name": "Activity",
+   "text": [
+    "How many jobs ended in two minutes of the last hour."
+   ],
+   "fields": [
+    {
+     "name": "starts_at",
+     "type": "datetime",
+     "text": "When the two minutes began."
+    },
+    {
+     "name": "succeeded",
+     "type": "int",
+     "text": "Jobs that succeeded in them."
+    },
+    {
+     "name": "failed",
+     "type": "int",
+     "text": "Jobs that failed for good in them."
+    }
+   ],
+   "methods": []
+  },
+  {
    "name": "Cleanup",
    "text": [
     "How many rows a cleanup deleted, or would delete."
@@ -39,7 +63,12 @@
     "A producer's connection to the queue. Use it as an async context manager.",
     "A ``tenant`` keeps the jobs, schedules and keys of one company or workspace apart. Leave it out for work that belongs to none, such as a job of the system itself. When reading or changing something, leaving it out means the work without a tenant, never that of any tenant."
    ],
-   "attributes": [],
+   "attributes": [
+    {
+     "name": "watch",
+     "text": "Notices changed jobs for the open pages and for ``changes()``."
+    }
+   ],
    "methods": [
     {
      "name": "connect",
@@ -116,9 +145,10 @@
      "name": "jobs",
      "text": [
       "List the jobs of a tenant, or those without one, newest first.",
-      "Give ``tenant=ALL`` for every tenant and the jobs without one. ``owner`` keeps only the jobs that were started for that user, and ``job_id`` only that job. Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``, and those that need a decision are ``uncertain``."
+      "Give ``tenant=ALL`` for every tenant and the jobs without one. ``owner`` keeps only the jobs that were started for that user, ``error`` those whose latest error starts with that text, and ``job_id`` only that job. Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``, and those that need a decision are ``uncertain``.",
+      "``kind`` and ``error`` have no index of their own. With millions of jobs, ``after`` limits how far back one call looks for them."
      ],
-     "signature": "await jobs(\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    job_id: str | None = None,\n    before: int | None = None,\n    limit: int = 50,\n) -> Sequence[Job]"
+     "signature": "await jobs(\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    error: str | None = None,\n    job_id: str | None = None,\n    before: int | None = None,\n    after: int | None = None,\n    limit: int = 50,\n) -> Sequence[Job]"
     },
     {
      "name": "counts",
@@ -129,12 +159,29 @@
      "signature": "await counts(\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    stop_at: int | None = None,\n) -> Mapping[JobState, int]"
     },
     {
+     "name": "activity",
+     "text": [
+      "Count the jobs that succeeded and failed in each two minutes of the last hour.",
+      "The oldest period is first. A number stops at ``stop_at``, which then means at least that many."
+     ],
+     "signature": "await activity(\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    stop_at: int = 10000,\n) -> Sequence[Activity]"
+    },
+    {
      "name": "explain",
      "text": [
       "Say why a job has not started, from its state and the reports of live workers.",
       "Reports can be a few seconds old. The answer names nothing of other tenants."
      ],
      "signature": "await explain(job_id: str, *, tenant: str | None = None) -> Explanation"
+    },
+    {
+     "name": "changes",
+     "text": [
+      "Yield every job that is submitted, starts, makes progress, ends or is changed by hand.",
+      "Use it to send news over a live connection that your application has already. It does not matter which process changed the job. The database is asked once a second, however many loops and open pages this process has.",
+      "A job that changes again before you have read its last change appears once, with its newest state. What happened before the loop began is not told, so let a page load its list when it connects."
+     ],
+     "signature": "await changes() -> AsyncGenerator[JobChange]"
     },
     {
      "name": "workers",
@@ -545,6 +592,40 @@
      "type": "Outcome",
      "text": "The result or the latest error.",
      "default": "Outcome()"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "JobChange",
+   "text": [
+    "A job that is new or has changed, without its data."
+   ],
+   "fields": [
+    {
+     "name": "job_id",
+     "type": "str",
+     "text": "The job's id, for ``Client.get``."
+    },
+    {
+     "name": "kind",
+     "type": "str",
+     "text": "The name its handler is registered under."
+    },
+    {
+     "name": "state",
+     "type": "JobState",
+     "text": "The state when the change was found. A job that changed twice is found once."
+    },
+    {
+     "name": "tenant",
+     "type": "str | None",
+     "text": "The tenant it belongs to, if any."
+    },
+    {
+     "name": "owner",
+     "type": "str | None",
+     "text": "The user it was started for, if any."
     }
    ],
    "methods": []
@@ -1642,6 +1723,29 @@
    ]
   },
   {
+   "name": "Live",
+   "text": [
+    "How an open page learns that jobs have changed."
+   ],
+   "members": [
+    {
+     "name": "SSE",
+     "value": "sse",
+     "text": "The server tells the page within about a second, over a connection that stays open."
+    },
+    {
+     "name": "POLL",
+     "value": "poll",
+     "text": "The page asks again every few seconds while jobs run, and seldom while none do."
+    },
+    {
+     "name": "OFF",
+     "value": "off",
+     "text": "The page loads when somebody refreshes it, or when your own code calls ``reload()``."
+    }
+   ]
+  },
+  {
    "name": "Request",
    "text": [
     "What the browser sent, so that a guard can find out who is asking."
@@ -1885,9 +1989,10 @@
     "Return the admin page and its API as an ASGI application, to mount at your own address.",
     "The page is at that address, and the API is below ``api/``. The page's files hold no jobs, so they are sent to everybody. Everything about a job comes from the API.",
     "``guard`` is asked before every action whether the user behind the request may take it. An error that it raises goes on to your framework, so it can also send a user to your login.",
-    "Requests that a page of another website sends are refused. When your own pages have another address than the API, name theirs in ``origins``, such as ``https://app.example.com``."
+    "Requests that a page of another website sends are refused. When your own pages have another address than the API, name theirs in ``origins``, such as ``https://app.example.com``.",
+    "``live`` says how an open page learns about changes. ``Live.SSE`` keeps one connection open for each visible page. A server that stops waits for open connections, so give it a limit, for example ``uvicorn --timeout-graceful-shutdown 5``. The pages connect again by themselves."
    ],
-   "signature": "fairlane_ui(\n    client: Client,\n    *,\n    guard: Guard,\n    origins: Collection[str] = (),\n) -> Application"
+   "signature": "fairlane_ui(\n    client: Client,\n    *,\n    guard: Guard,\n    origins: Collection[str] = (),\n    live: Live = Live.POLL,\n) -> Application"
   }
  ],
  "errors": [
@@ -2717,6 +2822,18 @@
      "name": "--hide-data",
      "text": "never send the payload or the result of a job",
      "required": false
+    },
+    {
+     "name": "--live",
+     "text": "how an open page learns of changes: the server tells it, it asks, or neither",
+     "required": false,
+     "choices": [
+      "sse",
+      "poll",
+      "off"
+     ],
+     "value": "LIVE",
+     "default": "poll"
     }
    ]
   }
