@@ -14,7 +14,7 @@ run twice.
 from calendar import monthrange
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from itertools import islice
 from typing import Final, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -68,7 +68,7 @@ class Recurrence:
             )
         minute, hour, day, month, weekday = fields
         try:
-            ZoneInfo(zone)
+            _zone(zone)
         except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
             raise ConfigurationError(
                 f"Unknown time zone {zone!r}. Use a name such as Europe/London. If the name is "
@@ -91,7 +91,7 @@ class Recurrence:
 
     def after(self, instant: datetime) -> Iterator[datetime]:
         """Yield every run later than ``instant``, in order and in UTC."""
-        zone = ZoneInfo(self.zone)
+        zone = _zone(self.zone)
         earliest = instant.astimezone(zone).replace(tzinfo=None) - _LARGEST_SHIFT
         day, last, searched = earliest.date(), instant, 0
         while searched < _SEARCH_DAYS:
@@ -104,7 +104,7 @@ class Recurrence:
 
     def before(self, instant: datetime) -> Iterator[datetime]:
         """Yield every run at or before ``instant``, latest first and in UTC."""
-        zone = ZoneInfo(self.zone)
+        zone = _zone(self.zone)
         day, searched = instant.astimezone(zone).date() + _DAY, 0
         last = instant + timedelta(microseconds=1)
         while searched < _SEARCH_DAYS:
@@ -128,9 +128,7 @@ class Recurrence:
         by_weekday = day.isoweekday() % _SUNDAY in self._weekdays
         return by_date or by_weekday if self._either_day else by_date and by_weekday
 
-    def _runs_on(
-        self, day: date, zone: ZoneInfo, earliest: datetime | None = None
-    ) -> list[datetime]:
+    def _runs_on(self, day: date, zone: tzinfo, earliest: datetime | None = None) -> list[datetime]:
         """Return the instants of one local day's runs, skipping times before ``earliest``."""
         if not self._matches(day):
             return []
@@ -142,7 +140,7 @@ class Recurrence:
                     runs.update(self._instants(local, zone))
         return sorted(runs)
 
-    def _instants(self, local: datetime, zone: ZoneInfo) -> tuple[datetime, ...]:
+    def _instants(self, local: datetime, zone: tzinfo) -> tuple[datetime, ...]:
         first = local.replace(tzinfo=zone).astimezone(UTC)
         second = local.replace(tzinfo=zone, fold=1).astimezone(UTC)
         if first == second:
@@ -158,7 +156,12 @@ def preview(recurrence: Recurrence, after: datetime, count: int) -> list[datetim
     return list(islice(recurrence.after(after), count))
 
 
-def _clock_change(low: datetime, high: datetime, zone: ZoneInfo) -> datetime:
+def _zone(name: str) -> tzinfo:
+    """Look up a zone. UTC works without time zone data, which small containers often lack."""
+    return UTC if name == "UTC" else ZoneInfo(name)
+
+
+def _clock_change(low: datetime, high: datetime, zone: tzinfo) -> datetime:
     """Find the instant between two others at which the zone's offset changes."""
     before = low.astimezone(zone).utcoffset()
     while high - low > timedelta(seconds=1):

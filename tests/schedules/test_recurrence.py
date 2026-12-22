@@ -1,5 +1,7 @@
 """When recurring work runs, including across clock changes."""
 
+import zoneinfo
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from itertools import islice
 from zoneinfo import ZoneInfo
@@ -40,6 +42,23 @@ def test_leap_day_is_found_across_a_century_without_one() -> None:
     after = datetime(2096, 3, 1, tzinfo=UTC)
     (run,) = preview(Recurrence.parse("0 0 29 2 *", "UTC"), after, 1)
     assert run == datetime(2104, 2, 29, tzinfo=UTC)
+
+
+@pytest.fixture
+def no_time_zone_data() -> Iterator[None]:
+    zoneinfo.reset_tzpath(to=())
+    ZoneInfo.clear_cache()
+    yield
+    zoneinfo.reset_tzpath()
+
+
+@pytest.mark.usefixtures("no_time_zone_data")
+def test_utc_rule_runs_on_a_system_without_time_zone_data() -> None:
+    with pytest.raises(ConfigurationError):
+        Recurrence.parse("0 6 * * *", "Europe/London")
+    after = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    (run,) = preview(Recurrence.parse("0 6 * * *", "UTC"), after, 1)
+    assert run == datetime(2026, 1, 2, 6, tzinfo=UTC)
 
 
 def test_fixed_time_that_the_clocks_skip_runs_at_the_change() -> None:
