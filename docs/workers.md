@@ -86,6 +86,9 @@ job. Nothing is stored less safely and no job runs more often. There is a price:
   attempt. A job on its last attempt is never taken ahead.
 - A job that was taken shows as running before it starts.
 
+On 23 December 2026, on PostgreSQL in containers, 64 jobs ahead raised jobs without work from
+1,809 to 2,119 a second and jobs of 20 ms from 530 to 582. A second tenant then waited 209 ms instead of 63 ms.
+
 With one worker, short jobs and neither tenants nor priorities, there is little to lose. Jobs taken
 ahead count towards a tenant's limit, so a tenant at its limit gains nothing.
 

@@ -26,6 +26,19 @@ Use it for many jobs of a few milliseconds each. Asking for a job then takes abo
 
 Leave it off for jobs of a second or more. The time to ask hardly matters there, and what it costs grows with the length of the jobs.
 
+## What it gains
+
+Measured on PostgreSQL on 23 December 2026, with 16 jobs at a time:
+
+| | Default | 64 jobs ahead |
+| --- | --- | --- |
+| Jobs without work, a second | 1,809 | 2,119 |
+| Jobs of 20 ms, a second | 530 | 582 |
+| Wait of a second tenant behind 1,500 jobs | 63 ms | 209 ms |
+
+The worker ran in a container with 4 CPUs and 2 GiB, and PostgreSQL 17 in one with 2 CPUs and 1 GiB. The second tenant's job arrived
+behind 1,500 waiting jobs of 100 ms.
+
 ## What it costs
 
 - **A job can wait next to a free worker.** Jobs that one worker has taken cannot run on another.
