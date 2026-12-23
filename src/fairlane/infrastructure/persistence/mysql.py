@@ -193,8 +193,9 @@ class MysqlStore(SqlStore):
     oldest_job_hint = " FORCE INDEX (fairlane_jobs_oldest)"
     newest_jobs_hint = " FORCE INDEX (fairlane_jobs_newest)"
     owned_jobs_hint = " FORCE INDEX (fairlane_jobs_owned)"
-    # Otherwise MySQL collects the tenants of every waiting job first.
-    waiting_tenants = waiting_tenants(hint="/*+ NO_SEMIJOIN() */")
+    # Otherwise MySQL collects the tenants of every waiting job first, or reads all of them again
+    # for each tenant.
+    waiting_tenants = waiting_tenants(hint="/*+ NO_SEMIJOIN() */", index=oldest_job_hint)
 
     def __init__(self, pool: MysqlPool, *, clock: Clock | None = None) -> None:
         super().__init__(clock)

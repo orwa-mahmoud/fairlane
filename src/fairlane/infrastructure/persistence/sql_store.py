@@ -153,16 +153,18 @@ def limited_tenants(*, hint: str = "", lock: str = "") -> str:
     return "".join(parts)
 
 
-def waiting_tenants(*, hint: str = "") -> str:
+def waiting_tenants(*, hint: str = "", index: str = "") -> str:
     """Build the query for the tenants of a lane with waiting jobs, longest without a start first.
 
-    The hint is for a database that would otherwise read every waiting job to answer it.
+    The hint and the index are for a database that would otherwise read every waiting job to
+    answer it.
     """
     parts = (
         "SELECT t.tenant, t.lane, t.last_started_at FROM fairlane_tenants t"
         " WHERE t.lane = ? AND EXISTS (SELECT ",
         hint,
-        " 1 FROM fairlane_jobs j"
+        " 1 FROM fairlane_jobs j",
+        index,
         " WHERE j.state = 'waiting' AND j.lane = t.lane AND j.tenant = t.tenant)"
         " ORDER BY t.last_started_at, t.tenant LIMIT ?",
     )
