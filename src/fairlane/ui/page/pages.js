@@ -36,6 +36,7 @@ export function heading(name, label, look, sort) {
 /** On a narrow screen the table has no headings to click. @param {Sort} sort */
 export function orderChoice(sort) {
   const { key, dir } = inForce(sort);
+  const chosen = `${key}:${dir}`;
   const orders = [
     ["submitted:desc", "Newest first"],
     ["submitted:asc", "Oldest first"],
@@ -50,9 +51,7 @@ export function orderChoice(sort) {
       <select name="order">
         ${orders.map(
           ([value, name]) =>
-            html`<option value="${value}" ${value === `${key}:${dir}` ? "selected" : ""}>
-              ${name}
-            </option>`,
+            html`<option value="${value}" ${value === chosen ? "selected" : ""}>${name}</option>`,
         )}
       </select>
     </label>
@@ -88,19 +87,7 @@ export function pager({ jobs, found, page, rows, sort }) {
       <nav aria-label="Pages">
         ${step("Previous page", "M10 3.5 5.5 8l4.5 4.5", safePage - 1, totalPages)}
         ${paginationSlots(safePage, totalPages).map(({ item, key }) =>
-          item === "ellipsis"
-            ? html`<span class="gap" data-key="${key}">…</span>`
-            : html`<button
-                type="button"
-                class="page"
-                data-key="page-${key}"
-                data-do="turn"
-                data-page="${item}"
-                aria-label="Page ${item}"
-                ${item === safePage ? html`aria-current="page"` : ""}
-              >
-                ${number(item)}
-              </button>`,
+          item === "ellipsis" ? gap(key) : pageButton(item, safePage),
         )}
         <span class="place">${number(safePage)} of ${number(totalPages)}</span>
         ${step("Next page", "M6 3.5 10.5 8 6 12.5", safePage + 1, totalPages)}
@@ -108,6 +95,24 @@ export function pager({ jobs, found, page, rows, sort }) {
     </footer>
   `;
 }
+
+/** @param {string} key */
+const gap = (key) => html`<span class="gap" data-key="${key}">…</span>`;
+
+/** @param {number} page @param {number} shown */
+const pageButton = (page, shown) => html`
+  <button
+    type="button"
+    class="page"
+    data-key="page-${page}"
+    data-do="turn"
+    data-page="${page}"
+    aria-label="Page ${page}"
+    ${page === shown ? html`aria-current="page"` : ""}
+  >
+    ${number(page)}
+  </button>
+`;
 
 /** @param {string} label @param {string} arrow @param {number} page @param {number} last */
 const step = (label, arrow, page, last) => html`

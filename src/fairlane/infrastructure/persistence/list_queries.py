@@ -55,6 +55,14 @@ _ORDER: Final[Mapping[JobSort, tuple[str, str]]] = {
 """What an order compares, and before it what puts jobs without a name last."""
 
 
+def _numbered(queries: Sequence[str]) -> str:
+    """Ask several questions at once. The place of each one is in its rows."""
+    return _UNION.join(
+        "".join(("SELECT ", str(place), " AS place, ", query))
+        for place, query in enumerate(queries)
+    )
+
+
 class ListQueries(SqlBase):
     """Reads many jobs without passing all the others on the way."""
 
@@ -298,7 +306,7 @@ class ListQueries(SqlBase):
     async def _place(self, session: Session, moment: int, low: int, high: int) -> tuple[int, int]:
         """Return two places: jobs up to the first are older than a time, from the second newer."""
         one = (
-            " AS place, created_at, sequence FROM (SELECT created_at, sequence FROM fairlane_jobs"
+            "created_at, sequence FROM (SELECT created_at, sequence FROM fairlane_jobs"
             " WHERE sequence >= ? ORDER BY sequence LIMIT ?) next_job"
         )
         while high - low > 1:
@@ -306,9 +314,8 @@ class ListQueries(SqlBase):
             places = [
                 low + step * (number + 1) for number in range(min(PLACES_AT_ONCE, high - low - 1))
             ]
-            looks = ["".join(("SELECT ", str(number), one)) for number in range(len(places))]
             values = [value for place in places for value in (place, 1)]
-            rows = await session.rows(_UNION.join(looks), *values)
+            rows = await session.rows(_numbered([one] * len(places)), *values)
             created = {row["place"]: row for row in rows}
             for number, place in enumerate(places):
                 job = created.get(number)
@@ -341,12 +348,13 @@ class ListQueries(SqlBase):
             limit = "" if stop_at is None else " ORDER BY sequence LIMIT ?"
             counts: list[str] = []
             values: list[object] = []
-            for position, state in enumerate(states):
+            for state in states:
                 found = ("SELECT sequence FROM fairlane_jobs", hint, " WHERE state = ?", bounds)
-                count = ("SELECT ", str(position), " AS place, COUNT(*) AS jobs FROM (")
-                counts.append("".join((*count, *found, condition, limit, ") found")))
+                counts.append(
+                    "".join(("COUNT(*) AS jobs FROM (", *found, condition, limit, ") found"))
+                )
                 values += [state.value, *limits, *chosen, *(() if stop_at is None else (stop_at,))]
-            return await session.rows(_UNION.join(counts), *values)
+            return await session.rows(_numbered(counts), *values)
 
         return {states[row["place"]]: row["jobs"] for row in await self._look(work)}
 
@@ -356,19 +364,15 @@ class ListQueries(SqlBase):
         condition, chosen = only(tenant=tenant, owner=owner)
         length = PERIOD // timedelta(microseconds=1)
         states = (JobState.SUCCEEDED, JobState.FAILED)
-        counts = [
-            "".join(
-                (
-                    "SELECT ",
-                    str(position),
-                    " AS place, COUNT(*) AS jobs FROM (SELECT finished_at FROM fairlane_jobs"
-                    " WHERE state = ? AND finished_at >= ? AND finished_at < ?",
-                    condition,
-                    " ORDER BY finished_at LIMIT ?) ended",
-                )
+        count_one = "".join(
+            (
+                "COUNT(*) AS jobs FROM (SELECT finished_at FROM fairlane_jobs"
+                " WHERE state = ? AND finished_at >= ? AND finished_at < ?",
+                condition,
+                " ORDER BY finished_at LIMIT ?) ended",
             )
-            for position in range(PERIODS * len(states))
-        ]
+        )
+        counts = _numbered([count_one] * (PERIODS * len(states)))
 
         async def count(session: Session) -> tuple[int, list[Row]]:
             # Whole periods, so that a number stays the same until its period is over.
@@ -379,7 +383,7 @@ class ListQueries(SqlBase):
                 start = first + period * length
                 for state in states:
                     values += [state.value, start, start + length, *chosen, stop_at]
-            return first, await session.rows(_UNION.join(counts), *values)
+            return first, await session.rows(counts, *values)
 
         first, rows = await self._look(count)
         found = {row["place"]: row["jobs"] for row in rows}

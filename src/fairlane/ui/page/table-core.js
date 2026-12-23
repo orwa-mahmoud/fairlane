@@ -40,17 +40,30 @@ const RELATIVE_NAMED = [
 	"thisWeek",
 	"thisMonth",
 	"previousMonth"
-], NAMED = /* @__PURE__ */ new Set(RELATIVE_NAMED);
+];
+const NAMED = /* @__PURE__ */ new Set(RELATIVE_NAMED);
 function startOfDay(now) {
 	return new Date(now.getFullYear(), now.getMonth(), now.getDate());
 }
+/**
+* The last millisecond of a local calendar day: one before the next day's
+* local midnight, so a 23- or 25-hour day on a daylight-saving change keeps
+* its true length.
+*/
+function localDayEndMs(year, monthIndex, day) {
+	return new Date(year, monthIndex, day + 1).getTime() - 1;
+}
 function endOfDay(day) {
-	return function(year, monthIndex, day) {
-		return new Date(year, monthIndex, day + 1).getTime() - 1;
-	}(day.getFullYear(), day.getMonth(), day.getDate());
+	return localDayEndMs(day.getFullYear(), day.getMonth(), day.getDate());
 }
 function addDays(day, days) {
 	return new Date(day.getFullYear(), day.getMonth(), day.getDate() + days);
+}
+/** Monday 00:00 of the week that contains `now` (ISO week). */
+function startOfIsoWeek(now) {
+	const day = startOfDay(now);
+	const weekday = day.getDay();
+	return addDays(day, weekday === 0 ? -6 : 1 - weekday);
 }
 /**
 * Parse a stored token. Unknown strings (including ISO dates) return
@@ -59,51 +72,51 @@ function addDays(day, days) {
 * @public
 */
 function parseRelativeToken(raw) {
-	if (raw == null || raw === "") return;
+	if (raw == null || raw === "") return void 0;
 	if (NAMED.has(raw)) return raw;
-	let counted = /^(last|next):(\d+)$/.exec(raw);
-	if (!counted) return;
-	let n = Number(counted[2]);
-	if (!(!Number.isInteger(n) || n < 1)) return `${counted[1]}:${n}`;
+	const counted = /^(last|next):(\d+)$/.exec(raw);
+	if (!counted) return void 0;
+	const n = Number(counted[2]);
+	if (!Number.isInteger(n) || n < 1) return void 0;
+	return `${counted[1]}:${n}`;
 }
 function namedRange(token, now) {
-	let today = startOfDay(now);
+	const today = startOfDay(now);
 	if (token === "today") return {
 		startMs: today.getTime(),
 		endMs: endOfDay(today)
 	};
 	if (token === "yesterday") {
-		let day = addDays(today, -1);
+		const day = addDays(today, -1);
 		return {
 			startMs: day.getTime(),
 			endMs: endOfDay(day)
 		};
 	}
 	if (token === "tomorrow") {
-		let day = addDays(today, 1);
+		const day = addDays(today, 1);
 		return {
 			startMs: day.getTime(),
 			endMs: endOfDay(day)
 		};
 	}
 	if (token === "thisWeek") {
-		let start = function(now) {
-			let day = startOfDay(now), weekday = day.getDay();
-			return addDays(day, weekday === 0 ? -6 : 1 - weekday);
-		}(now);
+		const start = startOfIsoWeek(now);
 		return {
 			startMs: start.getTime(),
 			endMs: endOfDay(addDays(start, 6))
 		};
 	}
 	if (token === "thisMonth") {
-		let start = new Date(now.getFullYear(), now.getMonth(), 1), end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+		const start = new Date(now.getFullYear(), now.getMonth(), 1);
+		const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
 		return {
 			startMs: start.getTime(),
 			endMs: endOfDay(end)
 		};
 	}
-	let start = new Date(now.getFullYear(), now.getMonth() - 1, 1), end = new Date(now.getFullYear(), now.getMonth(), 0);
+	const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+	const end = new Date(now.getFullYear(), now.getMonth(), 0);
 	return {
 		startMs: start.getTime(),
 		endMs: endOfDay(end)
@@ -117,18 +130,21 @@ function namedRange(token, now) {
 * @public
 */
 function resolveRelativeRange(raw, now = Date.now()) {
-	let token = parseRelativeToken(raw);
-	if (!token) return;
-	let instant = now instanceof Date ? now : new Date(now);
+	const token = parseRelativeToken(raw);
+	if (!token) return void 0;
+	const instant = now instanceof Date ? now : new Date(now);
 	if (token.startsWith("last:")) {
-		let n = Number(token.slice(5)), today = startOfDay(instant);
+		const n = Number(token.slice(5));
+		const today = startOfDay(instant);
 		return {
 			startMs: addDays(today, -(n - 1)).getTime(),
 			endMs: endOfDay(today)
 		};
 	}
 	if (token.startsWith("next:")) {
-		let n = Number(token.slice(5)), today = startOfDay(instant), end = addDays(today, n - 1);
+		const n = Number(token.slice(5));
+		const today = startOfDay(instant);
+		const end = addDays(today, n - 1);
 		return {
 			startMs: today.getTime(),
 			endMs: endOfDay(end)
@@ -136,21 +152,6 @@ function resolveRelativeRange(raw, now = Date.now()) {
 	}
 	return namedRange(token, instant);
 }
-[...RELATIVE_NAMED];
-/** Forced-colours frames for the named parts. */
-function framedParts(parts, extra = "") {
-	return `@media (forced-colors: active) {
-  ${[...parts.map((part) => `[data-adapttable-part="${part}"]`), extra].filter(Boolean).join(",\n  ")} {
-    border-color: CanvasText;
-    background-color: Canvas;
-  }
-}`;
-}
-`${/* @__PURE__ */ framedParts([
-	"table",
-	"filter-tree",
-	"pivot-panel"
-], ".adapttable-popup,\n  .adapttable-drawer,\n  .adapttable-select-popup")}`, `${/* @__PURE__ */ framedParts(["find-bar"])}`;
 /**
 * Compute page count and the visible "from–to" range for a paged view.
 *
@@ -160,7 +161,11 @@ function framedParts(parts, extra = "") {
 * @public
 */
 function computePagination(input) {
-	let limit = Number.isFinite(input.limit) ? Math.max(input.limit, 1) : 1, total = Number.isFinite(input.total) ? Math.max(input.total, 0) : 0, page = Number.isFinite(input.page) ? input.page : 1, totalPages = Math.max(1, Math.ceil(total / limit)), safePage = Math.min(Math.max(page, 1), totalPages);
+	const limit = Number.isFinite(input.limit) ? Math.max(input.limit, 1) : 1;
+	const total = Number.isFinite(input.total) ? Math.max(input.total, 0) : 0;
+	const page = Number.isFinite(input.page) ? input.page : 1;
+	const totalPages = Math.max(1, Math.ceil(total / limit));
+	const safePage = Math.min(Math.max(page, 1), totalPages);
 	return {
 		totalPages,
 		safePage,
@@ -169,7 +174,7 @@ function computePagination(input) {
 	};
 }
 function range(start, end) {
-	let out = [];
+	const out = [];
 	for (let n = start; n <= end; n += 1) out.push(n);
 	return out;
 }
@@ -190,8 +195,9 @@ function paginationSlots(page, totalPages, siblings = 1) {
 	let nextSide = "left";
 	return paginationItems(page, totalPages, siblings).map((item) => {
 		if (item === "ellipsis") {
-			let key = `ellipsis-${nextSide}`;
-			return nextSide = "right", {
+			const key = `ellipsis-${nextSide}`;
+			nextSide = "right";
+			return {
 				item,
 				key
 			};
@@ -218,23 +224,20 @@ function paginationSlots(page, totalPages, siblings = 1) {
 * @public
 */
 function paginationItems(page, totalPages, siblings = 1) {
-	let total = Number.isFinite(totalPages) ? Math.max(1, Math.floor(totalPages)) : 1, current = Math.min(Math.max(Math.floor(page) || 1, 1), total);
+	const total = Number.isFinite(totalPages) ? Math.max(1, Math.floor(totalPages)) : 1;
+	const current = Math.min(Math.max(Math.floor(page) || 1, 1), total);
+	const boundaries = 1;
 	if (total <= 2 + siblings * 2 + 3) return range(1, total);
-	let left = Math.max(Math.min(current - siblings, total - 1 - siblings * 2 - 1), 3), right = Math.min(Math.max(current + siblings, 1 + siblings * 2 + 2), total - 1 - 1);
+	const left = Math.max(Math.min(current - siblings, total - boundaries - siblings * 2 - 1), 3);
+	const right = Math.min(Math.max(current + siblings, boundaries + siblings * 2 + 2), total - boundaries - 1);
 	return [
-		...range(1, 1),
+		...range(1, boundaries),
 		left > 3 ? "ellipsis" : 2,
 		...range(left, right),
-		right < total - 1 - 1 ? "ellipsis" : total - 1,
-		...range(total - 1 + 1, total)
+		right < total - boundaries - 1 ? "ellipsis" : total - boundaries,
+		...range(total - boundaries + 1, total)
 	];
 }
-[
-	"row",
-	"pinned-top",
-	"pinned-bottom",
-	"card"
-].map((part) => `[data-adapttable-part="${part}"]`).join(",");
 /**
 * Advance the three-step sort cycle for a column header click:
 * inactive → ascending → descending → cleared.
@@ -246,15 +249,17 @@ function paginationItems(page, totalPages, siblings = 1) {
 * @public
 */
 function nextSort(current, key) {
-	return current.key === key ? current.dir === "asc" ? {
-		key,
-		dir: "desc"
-	} : {
-		key: void 0,
-		dir: void 0
-	} : {
+	if (current.key !== key) return {
 		key,
 		dir: "asc"
+	};
+	if (current.dir === "asc") return {
+		key,
+		dir: "desc"
+	};
+	return {
+		key: void 0,
+		dir: void 0
 	};
 }
 export { computePagination, nextSort, paginationSlots, resolveRelativeRange };
