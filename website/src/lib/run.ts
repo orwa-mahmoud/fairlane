@@ -5,9 +5,9 @@ import recorded from "../data/run.json";
 type Run = (typeof recorded.runs)[number];
 
 const LANES = [
-  { id: "interactive", label: "Interactive" },
-  { id: "standard", label: "Standard" },
-  { id: "heavy", label: "Heavy" },
+  { id: "interactive", label: "Quick replies", about: "someone is waiting" },
+  { id: "standard", label: "Exports", about: "can take a moment" },
+  { id: "heavy", label: "Long report", about: "takes seconds" },
 ] as const;
 
 /** Put each job on the first row that is free when it starts. */
@@ -26,7 +26,13 @@ const waited = (run: Run) => Math.round((run.started - run.submitted) * 1000);
 
 export const { version, database, seconds, slots, backlog } = recorded;
 export const lanes = LANES.map((lane) => ({ ...lane, rows: rows(inLane(lane.id)) }));
-export const tenants = ["acme", "globex", "initech"] as const;
+/** The recorded tenants, under names that a visitor understands without the documentation. */
+export const companies = [
+  { tenant: "acme", name: "Company A" },
+  { tenant: "globex", name: "Company B" },
+  { tenant: "initech", name: "Company C" },
+] as const;
+const company = (tenant: string) => companies.find((one) => one.tenant === tenant)?.name;
 
 const replies = inLane("interactive").map(waited);
 const other = inLane("standard").find(({ tenant }) => tenant !== "acme");
@@ -36,7 +42,7 @@ if (!other || !report) throw new Error("The recorded run lacks a job that the ho
 export const facts = {
   replies: { count: replies.length, fastest: Math.min(...replies), slowest: Math.max(...replies) },
   export: {
-    tenant: other.tenant,
+    company: company(other.tenant),
     waited: waited(other),
     ahead:
       backlog -
@@ -44,8 +50,7 @@ export const facts = {
         .length,
   },
   report: {
-    tenant: report.tenant,
+    company: company(report.tenant),
     waited: waited(report),
-    seconds: (report.ended - report.started).toFixed(1),
   },
 };
