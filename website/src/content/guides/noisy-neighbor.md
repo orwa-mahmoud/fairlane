@@ -33,7 +33,9 @@ The tenant with the fewest running jobs goes first, however many jobs another on
 
 ![Two plans for three slots. By arrival, the job of globex runs after all twelve jobs of acme. In turns, it runs in the next free slot after the first three.](/images/turns.svg)
 
-The [example with two tenants](/docs/examples/#tenants) shows it on your own computer.
+The [example with two tenants](/docs/examples/#tenants) shows it on your own computer. Behind 1,500 waiting jobs of one tenant, with a
+[free slot for others](#long-jobs-set-a-limit), the job of a second tenant started after 12 ms on PostgreSQL. The
+[performance page](/docs/performance/#what-was-measured) has the other databases.
 
 ## Long jobs: set a limit
 
