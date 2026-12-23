@@ -45,7 +45,7 @@ function written(value) {
   if (value === null || value === undefined || value === false) return "";
   if (value instanceof Markup) return value.text;
   if (Array.isArray(value)) return value.map(written).join("");
-  const plain = String(/** @type {string | number | true} */ (value));
+  const plain = typeof value === "string" ? value : JSON.stringify(value);
   return plain.replace(/[&<>"']/g, (sign) => ESCAPES[/** @type {"&"} */ (sign)]);
 }
 

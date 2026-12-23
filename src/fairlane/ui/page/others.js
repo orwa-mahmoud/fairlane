@@ -69,8 +69,8 @@ export const scheduleKey = ({ tenant, name }) => JSON.stringify([tenant, name]);
 
 /** @param {Schedule} schedule @param {number} now */
 const nextRun = ({ paused, next_run_at: next }, now) => {
-  if (paused) return "Paused";
-  return next === null ? "Never" : at(next, "ago", now);
+  if (paused) return html`Paused`;
+  return next === null ? html`Never` : at(next, "ago", now);
 };
 
 const MISSED = /** @type {Record<string, string>} */ ({
