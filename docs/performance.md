@@ -26,12 +26,12 @@ Median and 95th percentile, from the call that submits a job to the start of its
 
 | Measurement | SQLite | PostgreSQL | MySQL | SQL Server |
 | --- | --- | --- | --- | --- |
-| Start of a job submitted in the worker's process | 4 / 9 ms | 9 / 14 ms | 22 / 39 ms | 31 / 101 ms |
-| The same from another process, 0.5 s poll | 488 / 566 ms | 9 / 15 ms | 468 / 553 ms | 489 / 586 ms |
-| The same with Redis | 15 / 39 ms | 14 / 51 ms | 39 / 100 ms | 55 / 82 ms |
-| Start for a second tenant behind 1,500 jobs, with a free place | 4 / 9 ms | 12 / 26 ms | 26 / 55 ms | 36 / 66 ms |
-| The same without a free place | 87 / 110 ms | 82 / 117 ms | 85 / 120 ms | 73 / 207 ms |
-| Start of a delayed job after its due time | 3 / 6 ms | 12 / 28 ms | 29 / 97 ms | 29 / 84 ms |
+| Start of a job submitted in the worker's process | 4 / 9 ms | 8 / 12 ms | 22 / 39 ms | 31 / 101 ms |
+| The same from another process, 0.5 s poll | 488 / 566 ms | 8 / 14 ms | 468 / 553 ms | 489 / 586 ms |
+| The same with Redis | 15 / 39 ms | 7 / 10 ms | 39 / 100 ms | 55 / 82 ms |
+| Start for a second tenant behind 1,500 jobs, with a free place | 4 / 9 ms | 12 / 20 ms | 26 / 55 ms | 36 / 66 ms |
+| The same without a free place | 87 / 110 ms | 85 / 111 ms | 85 / 120 ms | 73 / 207 ms |
+| Start of a delayed job after its due time | 3 / 6 ms | 10 / 20 ms | 29 / 97 ms | 29 / 84 ms |
 
 PostgreSQL wakes workers by itself, so Redis adds nothing there. On the others it replaces the wait
 for the next poll.
@@ -46,8 +46,8 @@ can finish more than 800 of them a second.
 
 | Jobs | SQLite | PostgreSQL | MySQL | SQL Server |
 | --- | --- | --- | --- | --- |
-| As they are | 533 | 485 | 360 | 241 |
-| Each reports its progress once | 514 | 444 | 321 | 242 |
+| As they are | 533 | 493 | 360 | 241 |
+| Each reports its progress once | 514 | 485 | 321 | 242 |
 
 Every start and every end of a job is stored durably.
 
@@ -79,8 +79,8 @@ the runs the limit for 95% of replies was set to 130 ms.
 | --- | --- | --- | --- |
 | SQLite, one shared worker | 8 ms | 19 ms | 3 of 3 |
 | SQLite, one worker per lane | 114 ms | 376 ms | 0 of 3 |
-| PostgreSQL, one shared worker | 24 ms | 42 ms | 3 of 3 |
-| PostgreSQL, one worker per lane | 8 ms | 24 ms | 3 of 3 |
+| PostgreSQL, one shared worker | 23 ms | 53 ms | 3 of 3 |
+| PostgreSQL, one worker per lane | 8 ms | 21 ms | 3 of 3 |
 | MySQL, one shared worker | 26 ms | 111 ms | 3 of 3 |
 | MySQL, one worker per lane | 70 ms | 390 ms | 0 of 3 |
 | MySQL with Redis, one shared worker | 24 ms | 93 ms | 3 of 3 |

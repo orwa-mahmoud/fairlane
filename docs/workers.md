@@ -67,7 +67,7 @@ worker = Worker(client, jobs, role=role, policy=policy)
 ```
 
 Behind 1,500 waiting jobs of 100 ms, the job of a second tenant then started after 12 ms instead of
-82 ms on PostgreSQL. The free place stays unused while only one tenant has work.
+85 ms on PostgreSQL. The free place stays unused while only one tenant has work.
 
 ## Take jobs ahead
 
