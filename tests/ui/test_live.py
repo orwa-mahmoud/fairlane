@@ -1,6 +1,7 @@
 """How an open page hears about changed jobs."""
 
 import asyncio
+import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
@@ -110,13 +111,15 @@ async def test_page_hears_only_about_the_work_that_it_shows(client: Client) -> N
         assert await mine.hears_nothing()
 
 
-async def test_hundred_changes_at_once_are_told_a_few_times(client: Client) -> None:
+async def test_changes_are_told_at_most_once_per_look(client: Client) -> None:
     async with opened(client, all_tenants="true") as page:
+        begin = time.monotonic()
         await asyncio.gather(*(client.enqueue(reply, Message("a")) for _ in range(100)))
         assert await page.hears() == CHANGED
         await page.hears_nothing()
         told = 1 + page.heard.qsize()
-    assert told < 20
+        looks = (time.monotonic() - begin) / SECONDS_BETWEEN_LOOKS
+    assert told <= looks + 1
 
 
 async def test_hundred_pages_need_the_connections_and_queries_of_one(client: Client) -> None:
