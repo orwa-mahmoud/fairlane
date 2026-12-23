@@ -47,16 +47,23 @@ LONGEST_RECONNECT_SECONDS: Final = 30.0
 LISTENER_CHECK_SECONDS: Final = 30.0
 _FEW_TENANTS: Final = (
     "WITH RECURSIVE found AS ("
-    "(SELECT j.tenant, j.lane FROM fairlane_jobs j WHERE j.state = 'waiting' AND j.lane = ?"
-    " ORDER BY j.tenant LIMIT 1)"
+    "(SELECT n.tenant, n.lane FROM"
+    " (SELECT j.state, j.lane, j.tenant FROM fairlane_jobs j"
+    " WHERE (j.state, j.lane) >= ('waiting', ?) ORDER BY j.state, j.lane, j.tenant LIMIT 1) n"
+    " WHERE n.state = 'waiting' AND n.lane = ?)"
     " UNION ALL SELECT n.tenant, n.lane FROM found f CROSS JOIN LATERAL"
-    " (SELECT j.tenant, j.lane FROM fairlane_jobs j WHERE j.state = 'waiting' AND j.lane = f.lane"
-    " AND j.tenant > f.tenant ORDER BY j.tenant LIMIT 1) n)"
+    " (SELECT j.state, j.lane, j.tenant FROM fairlane_jobs j"
+    " WHERE (j.state, j.lane, j.tenant) > ('waiting', f.lane, f.tenant)"
+    " ORDER BY j.state, j.lane, j.tenant LIMIT 1) n"
+    " WHERE n.state = 'waiting' AND n.lane = f.lane)"
     " SELECT t.tenant, t.lane, t.last_started_at FROM (SELECT * FROM found LIMIT ?) f"
     " JOIN fairlane_tenants t ON t.tenant = f.tenant AND t.lane = f.lane"
 )
-"""Goes from one tenant with waiting jobs to the next through the index. However many jobs each
-of them has, PostgreSQL reads one."""
+"""Goes from one tenant with waiting jobs to the next, reading one entry of an index for each.
+
+The next entry is compared as a whole and its lane is checked afterwards. With a condition on the
+lane alone, PostgreSQL may walk through all jobs of the other lanes to learn that one is empty.
+"""
 _EXACT: Final = 'TEXT COLLATE "C"'
 """Text that compares by its exact characters."""
 _MIGRATION_LOCK: Final = 0x666169726C616E65
@@ -298,7 +305,8 @@ class PostgresStore(SqlStore):
         """Collect the tenants one by one while they are few, which a deep queue does not slow."""
         tenants = []
         for lane in work.lanes:
-            found = await session.rows(_FEW_TENANTS, lane.value, TENANTS_PER_ROUND + 1)
+            limit = TENANTS_PER_ROUND + 1
+            found = await session.rows(_FEW_TENANTS, lane.value, lane.value, limit)
             if len(found) > TENANTS_PER_ROUND:
                 found = await self._longest_without_a_start(session, lane)
             tenants += found
