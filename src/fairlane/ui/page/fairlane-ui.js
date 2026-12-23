@@ -423,6 +423,8 @@ export class FairlaneUi extends Element {
         ? await this._request("job/data", { query: { id, tenant }, signal })
         : this._content;
     if (this._job?.id !== id) return;
+    // What was said about an action is old news once the job has ended.
+    if (answer.job.state !== this._job.state && answer.job.finished_at) this._message = undefined;
     this._job = answer.job;
     this._content = content;
     this._allowed = answer.actions;
@@ -1061,7 +1063,7 @@ export class FairlaneUi extends Element {
     });
     this._job = changed;
     if (action === "cancel" && changed.state === "running") return "The job was asked to stop.";
-    return `Saved. The job is ${changed.state} now.`;
+    return "Saved.";
   }
 
   /** Run a schedule once, change its times or add more. */
