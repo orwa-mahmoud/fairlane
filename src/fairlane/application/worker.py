@@ -105,6 +105,8 @@ class WorkerRunner:
         self._stop_reasons: dict[str, StopReason] = {}
         self._ended: set[str] = set()
         """Ids of the jobs whose outcome is being stored, which nothing may stop any more."""
+        self._leaving: dict[str, Job] = {}
+        """Jobs whose work has ended and whose outcome is being stored. Their places are free."""
         self._finished: dict[str, Settlement] = {}
         """How the running handlers that ended their jobs themselves did so."""
         self._leases = LeaseKeeper(store, lease_seconds=timing.lease_seconds, on_lost=self._abandon)
@@ -122,6 +124,7 @@ class WorkerRunner:
             owner=name,
             lease_seconds=timing.lease_seconds,
             unfinished=self._tasks,
+            leaving=self._leaving,
             jobs_ahead=jobs_ahead,
         )
 
@@ -300,6 +303,7 @@ class WorkerRunner:
         finally:
             self._stop_reasons.pop(job.id, None)
             self._ended.discard(job.id)
+            self._leaving.pop(job.id, None)
             self._leases.drop(job.id)
             self._progress.drop(job.id)
             self._ledger.release(job.id)  # For an attempt that could not begin.
@@ -313,6 +317,7 @@ class WorkerRunner:
     def _make_room(self, job: Job) -> None:
         """Let other jobs start while the outcome of an ended attempt is stored."""
         self._ended.add(job.id)
+        self._leaving[job.id] = job
         self._ledger.release(job.id)
         self._start_ahead()
         self._announce_capacity()

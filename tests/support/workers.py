@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
-from fairlane import Client, Job, JobRegistry, Resources, Worker
+from fairlane import Client, Job, JobRegistry, Resources, SchedulingPolicy, Worker
 from fairlane.domain.jobs.entities import Lane
 from fairlane.domain.scheduling.budget import WorkerBudget
 from fairlane.domain.scheduling.roles import WorkerRole
@@ -23,10 +23,14 @@ STANDARD_ROLE = role()
 
 @asynccontextmanager
 async def running(
-    client: Client, registry: JobRegistry, *, role: WorkerRole | None = None
+    client: Client,
+    registry: JobRegistry,
+    *,
+    role: WorkerRole | None = None,
+    policy: SchedulingPolicy | None = None,
 ) -> AsyncIterator[Worker]:
     """Run a worker for the length of a block, then drain it."""
-    worker = Worker(client, registry, role=role or STANDARD_ROLE)
+    worker = Worker(client, registry, role=role or STANDARD_ROLE, policy=policy)
     task = asyncio.create_task(worker.run())
     try:
         yield worker

@@ -283,6 +283,7 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         owner: str,
         lease_seconds: float,
         tenant_limits: Mapping[Lane, int] | None = None,
+        ended: Collection[str] = (),
     ) -> Mapping[str, Job]:
         """Start an attempt of each job in one write. Jobs missing from the answer did not start.
 
@@ -290,6 +291,9 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         candidates chosen from an old view are safe to claim. A job that may no longer start does
         not keep the others from starting. Where a tenant has room for some of its jobs only, the
         first of them in ``job_ids`` start.
+
+        ``ended`` names jobs of this owner whose work is over while their outcome is being
+        stored. They leave room under the limits, because the limits are about work in progress.
         """
         ...
 

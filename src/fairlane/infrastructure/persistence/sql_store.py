@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from itertools import batched
-from typing import ClassVar, Final
+from typing import ClassVar, Final, NamedTuple
 from uuid import uuid4
 
 from fairlane.domain.idempotency.entities import fingerprint
@@ -118,6 +118,11 @@ HISTORY: Final = (
     "INSERT INTO fairlane_history"
     " (job_id, tenant, at, event, generation, attempt, actor, note, started_at) "
 )
+_RUNNING_OF_TENANTS: Final = (
+    "SELECT tenant, lane, COUNT(*) AS jobs FROM fairlane_jobs"
+    " WHERE state = 'running' AND lane IN (?) AND tenant IN (?)"
+)
+_NOT_OVER: Final = " AND NOT (lease_owner = ? AND id IN (?))"
 _HISTORY_ROW: Final = "".join((HISTORY, "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"))
 
 
@@ -235,6 +240,7 @@ class SqlStore(
         owner: str,
         lease_seconds: float,
         tenant_limits: Mapping[Lane, int] | None = None,
+        ended: Collection[str] = (),
     ) -> Mapping[str, Job]:
         async def work(session: Session) -> dict[str, Job]:
             if not tenant_limits:
@@ -243,7 +249,8 @@ class SqlStore(
             found = await self._waiting_jobs(session, job_ids)
             by_id = {row["id"]: row for row in found}
             chosen = [by_id[job_id] for job_id in job_ids if job_id in by_id]
-            chosen = await self._within_limits(session, chosen, tenant_limits)
+            over = _Over(owner, tuple(ended))
+            chosen = await self._within_limits(session, chosen, tenant_limits, over)
             await self._mark_started(session, chosen, owner, lease_seconds)
             return {row["id"]: _started(row, owner, lease_seconds) for row in chosen}
 
@@ -258,7 +265,11 @@ class SqlStore(
         started: dict[str, Job] = {}
         for job_id in job_ids:
             started |= await self.claim(
-                [job_id], owner=owner, lease_seconds=lease_seconds, tenant_limits=tenant_limits
+                [job_id],
+                owner=owner,
+                lease_seconds=lease_seconds,
+                tenant_limits=tenant_limits,
+                ended=ended,
             )
         return started
 
@@ -671,21 +682,21 @@ class SqlStore(
         return await self._candidates(session, work, tenants, room), last_started
 
     async def _within_limits(
-        self, session: Session, chosen: Sequence[Row], limits: Mapping[Lane, int]
+        self, session: Session, chosen: Sequence[Row], limits: Mapping[Lane, int], over: "_Over"
     ) -> list[Row]:
-        """Keep the first jobs of each tenant that its limits have room for."""
+        """Keep the first jobs of each tenant that its limits have room for.
+
+        Jobs whose work is ``over`` do not count, though the database still has them as running.
+        """
         limited = [row for row in chosen if Lane(row["lane"]) in limits]
         if not limited:
             return list(chosen)
         tenants = tuple(sorted({row["tenant"] for row in limited}))
         lanes = tuple(sorted({row["lane"] for row in limited}))
         await session.rows(self.limited_tenants, tenants, lanes)
-        counted = await session.rows(
-            "SELECT tenant, lane, COUNT(*) AS jobs FROM fairlane_jobs"
-            " WHERE state = 'running' AND lane IN (?) AND tenant IN (?) GROUP BY tenant, lane",
-            lanes,
-            tenants,
-        )
+        over_or_none = (_NOT_OVER, *over) if over.job_ids else ("",)
+        statement = "".join((_RUNNING_OF_TENANTS, over_or_none[0], " GROUP BY tenant, lane"))
+        counted = await session.rows(statement, lanes, tenants, *over_or_none[1:])
         running = Counter({(row["tenant"], row["lane"]): row["jobs"] for row in counted})
         kept = []
         for row in chosen:
@@ -972,6 +983,13 @@ def fence(job: Job) -> tuple[str, str, int]:
     if job.lease is None:
         raise LeaseLostError(job.id)
     return job.id, job.lease.owner, job.lease.generation
+
+
+class _Over(NamedTuple):
+    """Jobs of one worker whose work has ended while their outcome is being stored."""
+
+    owner: str
+    job_ids: tuple[str, ...]
 
 
 def _scope(row: Row) -> tuple[str | None, Lane]:

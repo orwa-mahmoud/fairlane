@@ -209,6 +209,19 @@ async def test_tenant_limit_holds_across_workers(store: JobStore, other_store: J
     assert sum(job is not None for job in claims) == 2
 
 
+async def test_ended_work_of_the_claiming_worker_leaves_room_under_the_limit(
+    store: JobStore, other_store: JobStore
+) -> None:
+    first, second, third = [await add(store) for _ in range(3)]
+    limit: dict[str, Any] = {"lease_seconds": LEASE, "tenant_limits": {Lane.STANDARD: 1}}
+    await claim(store, first)
+    assert await store.claim([second], owner="worker", **limit) == {}
+    # Only the worker that runs a job can say that its work has ended.
+    assert await other_store.claim([second], owner="other", ended=[first], **limit) == {}
+    assert set(await store.claim([second], owner="worker", ended=[first], **limit)) == {second}
+    assert await store.claim([third], owner="worker", ended=[first], **limit) == {}
+
+
 async def test_flood_does_not_hide_small_tenants_or_old_jobs(store: JobStore) -> None:
     old = await add(store, tenant="flood", priority=-5)
     for _ in range(30):

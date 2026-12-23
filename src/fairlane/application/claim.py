@@ -5,6 +5,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Container, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from itertools import islice
 from typing import Final
 
 from fairlane import _jitter
@@ -45,6 +46,7 @@ class Intake:
         owner: str,
         lease_seconds: float,
         unfinished: Container[str],
+        leaving: Mapping[str, Job],
         jobs_ahead: int = 0,
     ) -> None:
         self._store = store
@@ -56,6 +58,8 @@ class Intake:
         self._lease_seconds = lease_seconds
         self._unfinished = unfinished
         """Ids of the jobs whose last attempt this worker has not put away yet."""
+        self._leaving = leaving
+        """Those of them whose work has ended. Their outcome is being stored."""
         self._most_ahead = jobs_ahead
         self._ahead: dict[str, _Taken] = {}
         self._last_started: dict[tuple[str | None, Lane], datetime] = {}
@@ -107,7 +111,8 @@ class Intake:
         """
         view = await self._store.ready(self._work, room=self._ledger.free.tasks + self.wanted_ahead)
         waiting = {c.job_id: c for c in view.candidates if c.job_id not in self._unfinished}
-        running = Counter(view.running)
+        ended = tuple(islice(self._leaving.values(), LARGEST_GROUP))
+        running = _in_progress(view.running, ended)
         last_started = dict(view.last_started)
         taken_keys: set[tuple[str | None, str]] = set()
         started = refused = False
@@ -119,7 +124,7 @@ class Intake:
             if not (chosen or early):
                 break
             claimed_at = time.monotonic()
-            jobs = await self._claim(chosen, early)
+            jobs = await self._claim(chosen, early, ended)
             for candidate in (*chosen, *early):
                 del waiting[candidate.job_id]
                 if candidate.ordering_key is not None:
@@ -210,7 +215,7 @@ class Intake:
             self.oldest_wait_seconds[candidate.lane] = max(longest, waited)
 
     async def _claim(
-        self, chosen: Sequence[Candidate], early: Sequence[Candidate]
+        self, chosen: Sequence[Candidate], early: Sequence[Candidate], ended: Sequence[Job]
     ) -> Mapping[str, Job]:
         """Hold the capacity first, so that a job claimed to start always has room to run."""
         jobs: Mapping[str, Job] = {}
@@ -222,12 +227,28 @@ class Intake:
                 owner=self._owner,
                 lease_seconds=self._lease_seconds,
                 tenant_limits=self._policy.tenant_limits,
+                ended=[job.id for job in ended] if self._policy.tenant_limits else (),
             )
         finally:
             for candidate in chosen:
                 if candidate.job_id not in jobs:
                     self._ledger.release(candidate.job_id)
         return jobs
+
+
+def _in_progress(
+    running: Mapping[tuple[str | None, Lane], int], ended: Sequence[Job]
+) -> Counter[tuple[str | None, Lane]]:
+    """Count the running jobs without those whose work has ended in this worker.
+
+    The database has them as running until their outcome is stored, but their places are free.
+    """
+    counted = Counter(running)
+    for job in ended:
+        scope = job.submission.tenant, job.submission.lane
+        if counted[scope] > 0:
+            counted[scope] -= 1
+    return counted
 
 
 @dataclass(frozen=True, slots=True)

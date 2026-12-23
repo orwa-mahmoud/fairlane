@@ -41,7 +41,9 @@ UNSETTLED = [JobState.WAITING, JobState.RUNNING, JobState.RETRYING, JobState.UNC
 class Fleet:
     """Worker processes that are replaced under the same name after each loss."""
 
-    def __init__(self, url: str, *, jobs_ahead: int = 0) -> None:
+    def __init__(self, url: str, *, jobs_ahead: int = 0, tenant_limit: int = 0) -> None:
+        self._url = url
+        self._tenant_limit = tenant_limit
         self._environment = {
             **os.environ,
             **PYTHON_ENVIRONMENT,
@@ -55,16 +57,15 @@ class Fleet:
         self.interruptions: dict[int, float] = {}
 
     async def start(self, name: str) -> None:
+        """Run the worker command, or a program with a limit for each tenant, which it lacks."""
+        command = ["fairlane", "worker", "support.fault_jobs:jobs", "--name", name, "--tasks", "12"]
+        if self._tenant_limit:
+            limit = str(self._tenant_limit)
+            command = ["support.worker_process", self._url, "support.fault_jobs", limit]
         self._processes[name] = await asyncio.create_subprocess_exec(
             PYTHON,
             "-m",
-            "fairlane",
-            "worker",
-            "support.fault_jobs:jobs",
-            "--name",
-            name,
-            "--tasks",
-            "12",
+            *command,
             cwd=TESTS,
             env=self._environment,
             stdout=asyncio.subprocess.DEVNULL,
@@ -96,8 +97,8 @@ class Fleet:
 
 
 @asynccontextmanager
-async def fleet(url: str, *, jobs_ahead: int = 0) -> AsyncIterator[Fleet]:
-    chosen = Fleet(url, jobs_ahead=jobs_ahead)
+async def fleet(url: str, *, jobs_ahead: int = 0, tenant_limit: int = 0) -> AsyncIterator[Fleet]:
+    chosen = Fleet(url, jobs_ahead=jobs_ahead, tenant_limit=tenant_limit)
     for number in range(WORKERS):
         await chosen.start(f"worker-{number}")
     try:
@@ -159,16 +160,19 @@ async def settle_everything(client: Client, trace: Path) -> None:
     await until(all_settled, timeout_seconds=SETTLE_SECONDS)
 
 
-@pytest.mark.parametrize(("seed", "jobs_ahead"), [(1, 0), (2, 0), (3, 0), (4, 6)])
+@pytest.mark.parametrize(
+    ("seed", "jobs_ahead", "tenant_limit"), [(1, 0, 0), (2, 0, 0), (3, 0, 0), (4, 6, 0), (5, 0, 3)]
+)
 async def test_every_job_is_accounted_for_after_worker_losses(
-    database: Database, tmp_path: Path, seed: int, jobs_ahead: int
+    database: Database, tmp_path: Path, seed: int, jobs_ahead: int, tenant_limit: int
 ) -> None:
     trace = tmp_path / "trace"
     trace.touch()
     async with Client.connect(database.url) as first, Client.connect(database.url) as second:
         await first.migrate()
         await create_effects(database)
-        async with fleet(database.url, jobs_ahead=jobs_ahead) as workers:
+        setup = {"jobs_ahead": jobs_ahead, "tenant_limit": tenant_limit}
+        async with fleet(database.url, **setup) as workers:
             submitted, _ = await asyncio.gather(
                 submit([first, second], trace, random.Random(seed)),
                 disturb(workers, random.Random(-seed)),
@@ -189,7 +193,8 @@ async def test_every_job_is_accounted_for_after_worker_losses(
         paid = sorted(job.id for job in jobs.values() if job.submission.kind == "pay")
         assert await effects(database) == paid, "Each change is made once, with its job's end."
         assert findings.lost_attempts > 0, "No worker was lost during a job, so nothing was tested."
-        assert findings.slowest_recovery_seconds < 2 * LEASE_SECONDS + 20 * POLL_SECONDS
+        if not tenant_limit:  # A lost job of a tenant at its limit also waits for a place.
+            assert findings.slowest_recovery_seconds < 2 * LEASE_SECONDS + 20 * POLL_SECONDS
 
 
 async def test_expired_key_accepts_the_request_as_new_work(

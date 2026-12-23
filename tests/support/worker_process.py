@@ -1,9 +1,9 @@
 """A worker in its own operating system process, so that a test can kill it.
 
-    python -m support.worker_process DATABASE_URL MODULE
+    python -m support.worker_process DATABASE_URL MODULE [TENANT_LIMIT]
 
-It runs the module's ``jobs``. The handlers below append to an effects file, which stands in for
-the outside world.
+It runs the module's ``jobs``. With a limit, a tenant runs at most that many standard jobs at
+once. The handlers below append to an effects file, which stands in for the outside world.
 """
 
 import asyncio
@@ -12,7 +12,15 @@ from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 
-from fairlane import Client, JobContext, JobRegistry, Settings, Worker
+from fairlane import (
+    Client,
+    JobContext,
+    JobRegistry,
+    Lane,
+    SchedulingPolicy,
+    Settings,
+    Worker,
+)
 from support.workers import role
 
 LEASE_SECONDS = 1.0
@@ -60,10 +68,12 @@ async def send_once(context: JobContext, payload: Task) -> int:
     return context.attempt
 
 
-async def main(url: str, registry: str) -> None:
+async def main(url: str, registry: str, tenant_limit: str = "") -> None:
     chosen: JobRegistry = import_module(registry).jobs
+    limits = {Lane.STANDARD: int(tenant_limit)} if tenant_limit else {}
+    policy = SchedulingPolicy(tenant_limits=limits)
     async with Client.connect(url, settings=SETTINGS) as client:
-        await Worker(client, chosen, role=role(processes=2)).run()
+        await Worker(client, chosen, role=role(processes=2), policy=policy).run()
 
 
 if __name__ == "__main__":
