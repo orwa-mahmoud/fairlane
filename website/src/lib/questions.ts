@@ -9,7 +9,7 @@ export const QUESTIONS: { question: string; answer: string }[] = [
   {
     question: "Which databases and Python versions work?",
     answer:
-      "Python 3.12 or newer. Version 0.1.0 is verified on SQLite, PostgreSQL 17, MySQL 8.4 and SQL Server 2022, with and without Redis. [Compare the databases](/databases/).",
+      "Python 3.12 or newer. Version 0.1 is verified on SQLite, PostgreSQL 17, MySQL 8.4 and SQL Server 2022, with and without Redis. [Compare the databases](/databases/).",
   },
   {
     question: "Is a job run exactly once?",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 (2026-12-24)
+
+The same library as 0.1.0. `fairlane` and `fairlane-ui` are published together from the repository.
+
 ## 0.1.0 (2026-12-23)
 
 Background jobs for asyncio in the database your application already uses.

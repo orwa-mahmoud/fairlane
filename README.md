@@ -87,7 +87,7 @@ fairlane show JOB_ID --tenant acme --content
 
 `fairlane[redis]` adds wake-ups through Redis to any of them.
 
-**Status:** version 0.1.0 is verified on SQLite, PostgreSQL 17, MySQL 8.4 and SQL Server 2022, with
+**Status:** version 0.1 is verified on SQLite, PostgreSQL 17, MySQL 8.4 and SQL Server 2022, with
 and without Redis. The [database guide](https://fairlane.orwamahmoud.com/docs/databases/) says what differs between them.
 
 ## Learn more
