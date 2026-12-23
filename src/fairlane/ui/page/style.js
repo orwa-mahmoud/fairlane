@@ -86,7 +86,7 @@ input:not([type="checkbox"], [type="radio"]) { width: 100%; }
 
 /* Head: where you are, and how fresh it is. */
 .top { display: flex; align-items: center; gap: 1.5rem; min-height: 3.25rem;
-  padding: 0 max(1.25rem, (100% - 100rem) / 2 + 1.25rem);
+  padding: 0 1.25rem;
   background: var(--_panel); border-bottom: 1px solid var(--_line); }
 .tabs { display: flex; align-self: stretch; gap: 0.25rem; margin-inline-start: -0.75rem; }
 slot[name="brand"]::slotted(*) { flex: none; }
@@ -101,7 +101,7 @@ slot[name="brand"]::slotted(*) { flex: none; }
 .age::before { content: ""; width: 0.4375rem; height: 0.4375rem; border-radius: 50%; background: var(--_edge); }
 .age.live::before { background: var(--_good); box-shadow: 0 0 0 3px color-mix(in oklab, var(--_good) 20%, transparent); }
 main { display: flex; flex-direction: column; min-height: inherit; }
-.content { flex: 1; display: flex; flex-direction: column; box-sizing: border-box; width: 100%; max-width: 100rem; margin-inline: auto; padding: 1.25rem; }
+.content { flex: 1; display: flex; flex-direction: column; box-sizing: border-box; width: 100%; padding: 1.25rem; }
 
 .notice { padding: 0.625rem 0.875rem; border-radius: var(--_radius); background: var(--_chosen);
   box-shadow: inset 3px 0 var(--_accent); }
@@ -208,7 +208,6 @@ main > .notice { margin: 1rem 1.25rem 0; }
 .list table { transition: opacity 0.15s 0.25s; }
 .list[aria-busy="true"] table { opacity: 0.5; }
 table { width: 100%; border-collapse: separate; border-spacing: 0; }
-.plain { border: 1px solid var(--_line); border-radius: calc(var(--_radius) + 4px); background: var(--_panel); }
 thead th { position: sticky; top: 0; z-index: 2; height: 2.125rem; padding: 0 0.75rem; text-align: start; white-space: nowrap;
   font-size: 0.75rem; font-weight: 500; color: var(--_quiet); border-bottom: 1px solid var(--_line);
   background: color-mix(in oklab, var(--_page) 55%, var(--_panel)); }

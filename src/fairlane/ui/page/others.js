@@ -11,13 +11,13 @@ import { capital } from "./states.js";
 /** @param {View} view */
 export const schedulesView = (view) => html`
   <div class="split ${view.schedule ? "opened" : ""}">
-    <div class="list">${table(view)}</div>
+    <div class="list">${schedulesTable(view)}</div>
     ${scheduleView(view)}
   </div>
 `;
 
 /** @param {View} view */
-function table({ schedules, schedule: open, shows, now }) {
+function schedulesTable({ schedules, schedule: open, shows, now }) {
   if (!schedules) return html`<p class="empty">Loading schedules…</p>`;
   if (schedules.length === 0) {
     return html`<p class="empty">
@@ -120,7 +120,12 @@ function scheduleView({ schedule, actions, now, message }) {
 }
 
 /** @param {View} view */
-export function workersView({ workers, now }) {
+export const workersView = (view) => html`
+  <div class="split"><div class="list">${workersTable(view)}</div></div>
+`;
+
+/** @param {View} view */
+function workersTable({ workers, now }) {
   if (!workers) return html`<p class="empty">Loading workers…</p>`;
   if (workers.length === 0) {
     return html`<p class="empty">
@@ -128,7 +133,7 @@ export function workersView({ workers, now }) {
     </p>`;
   }
   return html`
-    <table class="workers plain">
+    <table class="workers">
       <thead>
         <tr>
           <th scope="col">Worker</th>
