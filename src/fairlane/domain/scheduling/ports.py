@@ -51,6 +51,8 @@ class Candidate:
     ready_at: datetime
     priority: int = 0
     ordering_key: str | None = None
+    last_attempt: bool = False
+    """Whether losing its worker once more would make the job fail."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

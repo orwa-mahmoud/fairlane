@@ -41,7 +41,7 @@ UNSETTLED = [JobState.WAITING, JobState.RUNNING, JobState.RETRYING, JobState.UNC
 class Fleet:
     """Worker processes that are replaced under the same name after each loss."""
 
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, *, jobs_ahead: int = 0) -> None:
         self._environment = {
             **os.environ,
             **PYTHON_ENVIRONMENT,
@@ -49,6 +49,7 @@ class Fleet:
             "FAIRLANE_LEASE_SECONDS": str(LEASE_SECONDS),
             "FAIRLANE_POLL_SECONDS": str(POLL_SECONDS),
             "FAIRLANE_POOL_SIZE": "3",
+            "FAIRLANE_JOBS_AHEAD": str(jobs_ahead),
         }
         self._processes: dict[str, asyncio.subprocess.Process] = {}
         self.interruptions: dict[int, float] = {}
@@ -95,8 +96,8 @@ class Fleet:
 
 
 @asynccontextmanager
-async def fleet(url: str) -> AsyncIterator[Fleet]:
-    chosen = Fleet(url)
+async def fleet(url: str, *, jobs_ahead: int = 0) -> AsyncIterator[Fleet]:
+    chosen = Fleet(url, jobs_ahead=jobs_ahead)
     for number in range(WORKERS):
         await chosen.start(f"worker-{number}")
     try:
@@ -158,16 +159,16 @@ async def settle_everything(client: Client, trace: Path) -> None:
     await until(all_settled, timeout_seconds=SETTLE_SECONDS)
 
 
-@pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.parametrize(("seed", "jobs_ahead"), [(1, 0), (2, 0), (3, 0), (4, 6)])
 async def test_every_job_is_accounted_for_after_worker_losses(
-    database: Database, tmp_path: Path, seed: int
+    database: Database, tmp_path: Path, seed: int, jobs_ahead: int
 ) -> None:
     trace = tmp_path / "trace"
     trace.touch()
     async with Client.connect(database.url) as first, Client.connect(database.url) as second:
         await first.migrate()
         await create_effects(database)
-        async with fleet(database.url) as workers:
+        async with fleet(database.url, jobs_ahead=jobs_ahead) as workers:
             submitted, _ = await asyncio.gather(
                 submit([first, second], trace, random.Random(seed)),
                 disturb(workers, random.Random(-seed)),

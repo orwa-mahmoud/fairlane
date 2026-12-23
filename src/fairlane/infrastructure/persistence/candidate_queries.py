@@ -29,7 +29,8 @@ MAX_PARAMETERS: Final = 2000
 
 _JOBS: Final = (
     "SELECT * FROM (SELECT j.id, j.sequence, j.tenant, j.lane, j.priority, j.due_at,"
-    " j.cpu_millicores, j.memory_mib, j.processes, j.ordering_key, j.active_key"
+    " j.cpu_millicores, j.memory_mib, j.processes, j.ordering_key, j.active_key,"
+    " j.attempts, j.attempt_limit"
     " FROM fairlane_jobs j"
 )
 _WAITING: Final = (
@@ -210,4 +211,5 @@ def _candidate(row: Row) -> Candidate:
         ready_at=from_micros(row["due_at"]),
         priority=row["priority"],
         ordering_key=row["ordering_key"],
+        last_attempt=row["attempts"] + 1 >= row["attempt_limit"],
     )

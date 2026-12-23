@@ -38,10 +38,18 @@ class Settings:
     """How often a worker reports its load. It counts as lost after missing three reports."""
     drain_seconds: float = 30.0
     """How long a stopping worker lets running jobs finish."""
+    jobs_ahead: int = 0
+    """How many jobs a worker with no free slot takes in advance.
+
+    They start the moment a slot is free, which helps with many short jobs. Until then no other
+    worker can run them, and more urgent work submitted meanwhile starts after them.
+    """
 
     def __post_init__(self) -> None:
         for field in fields(self):
             value = getattr(self, field.name)
+            if field.default == 0 and type(value) is int and value == 0:
+                continue
             if type(value) not in (int, float) or not is_positive(value):
                 raise ConfigurationError(f"{field.name} must be a number greater than zero.")
 

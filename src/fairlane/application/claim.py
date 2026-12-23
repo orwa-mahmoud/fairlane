@@ -2,8 +2,9 @@
 
 import time
 from collections import Counter
-from collections.abc import Callable, Container, Mapping, Sequence
-from datetime import datetime
+from collections.abc import Callable, Collection, Container, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Final
 
 from fairlane import _jitter
@@ -28,6 +29,9 @@ class Intake:
 
     The queue is read once per round and the decision is made without a connection. The chosen
     jobs are claimed together, in a separate short transaction that checks each choice again.
+
+    A worker without a free slot may also claim jobs ahead. They are kept here and start without
+    another look at the queue.
     """
 
     def __init__(
@@ -41,6 +45,7 @@ class Intake:
         owner: str,
         lease_seconds: float,
         unfinished: Container[str],
+        jobs_ahead: int = 0,
     ) -> None:
         self._store = store
         self._scheduler = scheduler
@@ -51,18 +56,56 @@ class Intake:
         self._lease_seconds = lease_seconds
         self._unfinished = unfinished
         """Ids of the jobs whose last attempt this worker has not put away yet."""
+        self._most_ahead = jobs_ahead
+        self._ahead: dict[str, _Taken] = {}
+        self._last_started: dict[tuple[str | None, Lane], datetime] = {}
         self._refusals = 0
         self.waiting: Counter[tuple[Lane, WaitReason]] = Counter()
         self.oldest_wait_seconds: dict[Lane, float] = {}
 
-    async def fill(self, start: Callable[[Job, float], None]) -> float | None:
+    @property
+    def ahead(self) -> Collection[str]:
+        """Ids of the jobs that were claimed ahead and have not started."""
+        return self._ahead.keys()
+
+    @property
+    def wanted_ahead(self) -> int:
+        """How many jobs to claim ahead: none until half of them are used up, then all of those."""
+        room = self._most_ahead - len(self._ahead)
+        return room if 2 * room >= self._most_ahead else 0
+
+    def drop_ahead(self, job_id: str) -> Job | None:
+        """Forget a job that was claimed ahead, and return it."""
+        taken = self._ahead.pop(job_id, None)
+        return None if taken is None else taken.job
+
+    def start_ahead(self) -> Iterator[tuple[Job, float]]:
+        """Reserve capacity for the jobs claimed ahead that fit now, in the usual order.
+
+        Yields each with the seconds that it was kept. Tenant limits counted it when it was claimed.
+        """
+        if not self._ahead:
+            return
+        candidates = [taken.candidate for taken in self._ahead.values()]
+        now = datetime.now(UTC)
+        load = self._load(now, Counter(), self._last_started, set())
+        for candidate in self._scheduler.pick(candidates, load).starts:
+            taken = self._ahead.pop(candidate.job_id)
+            self._ledger.reserve(candidate.job_id, candidate.lane, candidate.demand)
+            self._last_started[candidate.tenant, candidate.lane] = now
+            yield taken.job, time.monotonic() - taken.claimed_at
+
+    async def fill(
+        self, start: Callable[[Job, float], None], keep: Callable[[Job, float], None]
+    ) -> float | None:
         """Read the queue once and start every job that may start.
 
         ``start`` receives each job with the monotonic time just before its claim, from which
-        its lease is safe to count. Returns the seconds until another look is worthwhile: none
-        when jobs were started, because more may be ready, and None when no delayed job waits.
+        its lease is safe to count, and ``keep`` those that were claimed ahead. Returns the
+        seconds until another look is worthwhile: none when jobs were started, because more may
+        be ready, and None when no delayed job waits.
         """
-        view = await self._store.ready(self._work, room=self._ledger.free.tasks)
+        view = await self._store.ready(self._work, room=self._ledger.free.tasks + self.wanted_ahead)
         waiting = {c.job_id: c for c in view.candidates if c.job_id not in self._unfinished}
         running = Counter(view.running)
         last_started = dict(view.last_started)
@@ -72,28 +115,56 @@ class Intake:
             load = self._load(view.now, running, last_started, taken_keys)
             decision = self._scheduler.pick(list(waiting.values()), load)
             chosen = decision.starts[:LARGEST_GROUP]
-            if not chosen:
+            early = self._choose_ahead(waiting, chosen, load)
+            if not (chosen or early):
                 break
             claimed_at = time.monotonic()
-            jobs = await self._claim(chosen)
-            for candidate in chosen:
+            jobs = await self._claim(chosen, early)
+            for candidate in (*chosen, *early):
                 del waiting[candidate.job_id]
                 if candidate.ordering_key is not None:
                     taken_keys.add((candidate.tenant, candidate.ordering_key))
                 if job := jobs.get(candidate.job_id):
                     running[candidate.tenant, candidate.lane] += 1
                     last_started[candidate.tenant, candidate.lane] = view.now
-                    started = True
-                    start(job, claimed_at)
+                    if candidate in early:
+                        self._ahead[job.id] = _Taken(candidate, job, claimed_at)
+                        keep(job, claimed_at)
+                    else:
+                        started = True
+                        start(job, claimed_at)
                 else:
                     refused = True
-            if len(jobs) == len(decision.starts):
+            if len(jobs) == len(decision.starts) + len(early):
                 break  # Everything went as decided, so nothing else can start.
+        self._last_started = last_started
         self._remember(waiting, decision, view.now)
         due_in = None
         if view.next_due_at is not None:
             due_in = (view.next_due_at - view.now).total_seconds()
         return self._next_look(started=started, refused=refused, due_in=due_in)
+
+    def _choose_ahead(
+        self, waiting: Mapping[str, Candidate], chosen: Sequence[Candidate], load: WorkerLoad
+    ) -> Sequence[Candidate]:
+        """Choose what comes next once every slot is taken, as if the running jobs had ended.
+
+        A job that would fail with its worker is left alone, because it may not have run at all.
+        """
+        wanted = min(self.wanted_ahead, LARGEST_GROUP - len(chosen))
+        if wanted <= 0 or load.free.tasks > len(chosen):
+            return ()
+        starting = {candidate.job_id for candidate in chosen}
+        others = [
+            candidate
+            for candidate in waiting.values()
+            if candidate.job_id not in starting and not candidate.last_attempt
+        ]
+        running = Counter(load.running)
+        running.update((candidate.tenant, candidate.lane) for candidate in chosen)
+        free = replace(self._ledger.usable, tasks=wanted)
+        later = replace(load, free=free, used={}, running=running)
+        return self._scheduler.pick(others, later).starts
 
     def _next_look(self, *, started: bool, refused: bool, due_in: float | None) -> float | None:
         self._refusals = self._refusals + 1 if refused and not started else 0
@@ -128,7 +199,9 @@ class Intake:
     ) -> None:
         """Keep a summary of the jobs passed over, for the next report."""
         self.waiting = Counter(
-            (candidates[job_id].lane, wait.reason) for job_id, wait in decision.waits.items()
+            (candidates[job_id].lane, wait.reason)
+            for job_id, wait in decision.waits.items()
+            if job_id in candidates  # The others have been claimed ahead.
         )
         self.oldest_wait_seconds = {}
         for candidate in candidates.values():
@@ -136,14 +209,16 @@ class Intake:
             longest = self.oldest_wait_seconds.get(candidate.lane, 0.0)
             self.oldest_wait_seconds[candidate.lane] = max(longest, waited)
 
-    async def _claim(self, chosen: Sequence[Candidate]) -> Mapping[str, Job]:
-        """Hold the capacity first, so a claimed job always has room to run."""
+    async def _claim(
+        self, chosen: Sequence[Candidate], early: Sequence[Candidate]
+    ) -> Mapping[str, Job]:
+        """Hold the capacity first, so that a job claimed to start always has room to run."""
         jobs: Mapping[str, Job] = {}
         for candidate in chosen:
             self._ledger.reserve(candidate.job_id, candidate.lane, candidate.demand)
         try:
             jobs = await self._store.claim(
-                [candidate.job_id for candidate in chosen],
+                [candidate.job_id for candidate in (*chosen, *early)],
                 owner=self._owner,
                 lease_seconds=self._lease_seconds,
                 tenant_limits=self._policy.tenant_limits,
@@ -153,3 +228,12 @@ class Intake:
                 if candidate.job_id not in jobs:
                     self._ledger.release(candidate.job_id)
         return jobs
+
+
+@dataclass(frozen=True, slots=True)
+class _Taken:
+    """A job that was claimed ahead."""
+
+    candidate: Candidate
+    job: Job
+    claimed_at: float

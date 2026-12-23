@@ -80,6 +80,7 @@ class WorkerRunner:
         name: str,
         executors: Mapping[Profile, Executor],
         max_result_bytes: int,
+        jobs_ahead: int = 0,
         transport: WakeTransport | None = None,
         observers: Sequence[Observer] = (),
     ) -> None:
@@ -121,6 +122,7 @@ class WorkerRunner:
             owner=name,
             lease_seconds=timing.lease_seconds,
             unfinished=self._tasks,
+            jobs_ahead=jobs_ahead,
         )
 
     @property
@@ -154,6 +156,7 @@ class WorkerRunner:
             for task in (*self._tasks.values(), *background):
                 task.cancel()
             await asyncio.gather(*self._tasks.values(), *background, return_exceptions=True)
+            await self._give_back_ahead()
             await self._outcomes.close()
             for executor in self._executors.values():
                 await executor.close()
@@ -217,10 +220,11 @@ class WorkerRunner:
             if news:
                 soon = self._last_upkeep + UPKEEP_PAUSE_SECONDS
                 self._upkeep_at = min(self._upkeep_at, soon)
-            if not (overdue or news or self._ledger.free.tasks):
+            if not (overdue or news or self._ledger.free.tasks or self._intake.wanted_ahead):
                 # Nothing could start. The next job to end asks for as many as fit by then.
                 return self._upkeep_at - time.monotonic()
-            due_in = await self._intake.fill(self._start)
+            due_in = await self._intake.fill(self._start, self._keep)
+            self._start_ahead()  # A slot may have become free during the claim.
         except StoreError as exc:
             return self._wait_out_outage(exc)
         if self._failed_rounds:
@@ -249,8 +253,10 @@ class WorkerRunner:
         """
         self._last_upkeep = time.monotonic()
         await self._store.reclaim(limit=RECLAIMED_PER_ROUND)
-        if self._tasks:
+        if self._tasks or self._intake.ahead:
             for job_id in await self._store.cancel_requests(self.name):
+                if job := self._intake.drop_ahead(job_id):
+                    await self._end_unstarted([job], JobState.CANCELLED)
                 self._stop_job(job_id, StopReason.CANCELLED)
         run_in = await self._store.run_schedules(limit=SCHEDULES_PER_ROUND)
         pause = self._timing.poll_seconds * _jitter.between(0.8, 1.2)
@@ -258,11 +264,17 @@ class WorkerRunner:
 
     def _start(self, job: Job, claimed_at: float) -> None:
         self._leases.hold(job, claimed_at=claimed_at)
+        self._begin(job)
+
+    def _keep(self, job: Job, claimed_at: float) -> None:
+        """Own a job that was claimed ahead until a slot is free."""
+        self._leases.hold(job, claimed_at=claimed_at)
+
+    def _begin(self, job: Job, *, kept_seconds: float = 0.0) -> None:
         self._progress.hold(job)
         waited = job.started_at - job.due_at if job.started_at else timedelta()
-        self._events.emit(
-            AttemptStarted(job=_reference(job), waited_seconds=max(0.0, waited.total_seconds()))
-        )
+        waited_seconds = max(0.0, waited.total_seconds()) + kept_seconds
+        self._events.emit(AttemptStarted(job=_reference(job), waited_seconds=waited_seconds))
         self._tasks[job.id] = asyncio.create_task(self._run(job), name=f"fairlane-job-{job.id}")
 
     async def _run(self, job: Job) -> None:
@@ -302,7 +314,31 @@ class WorkerRunner:
         """Let other jobs start while the outcome of an ended attempt is stored."""
         self._ended.add(job.id)
         self._ledger.release(job.id)
+        self._start_ahead()
         self._announce_capacity()
+
+    def _start_ahead(self) -> None:
+        if not self.stopping:
+            for job, kept_seconds in self._intake.start_ahead():
+                self._begin(job, kept_seconds=kept_seconds)
+
+    async def _give_back_ahead(self) -> None:
+        """Return the jobs claimed ahead to the queue as if they had not been claimed."""
+        jobs = [self._intake.drop_ahead(job_id) for job_id in tuple(self._intake.ahead)]
+        await self._end_unstarted([job for job in jobs if job is not None], JobState.WAITING)
+
+    async def _end_unstarted(self, jobs: Sequence[Job], state: JobState) -> None:
+        if not jobs:
+            return
+        try:
+            await self._store.settle([(job, Settlement(state=state)) for job in jobs])
+        except StoreError:
+            logger.exception(
+                "%d jobs stay with worker %s until their lease ends.", len(jobs), self.name
+            )
+        finally:
+            for job in jobs:
+                self._leases.drop(job.id)
 
     async def _settle(self, job: Job, settlement: Settlement) -> Settlement | None:
         """Store an outcome and return it, or None when the job was lost before that worked."""
@@ -356,10 +392,11 @@ class WorkerRunner:
 
     def _abandon(self, job_id: str) -> None:
         """Stop a job whose lease is gone. Another worker may be running it by now."""
-        if self._stop_job(job_id, StopReason.LEASE_LOST):
+        if self._intake.drop_ahead(job_id) or self._stop_job(job_id, StopReason.LEASE_LOST):
             logger.warning("Worker %s lost the lease of job %s and stops it.", self.name, job_id)
 
     async def _drain(self) -> None:
+        await self._give_back_ahead()
         if self._tasks:
             await asyncio.wait(self._tasks.values(), timeout=self._timing.drain_seconds)
 
