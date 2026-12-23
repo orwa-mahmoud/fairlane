@@ -35,7 +35,7 @@ installing the earlier release is enough.
 5. Compare the status in the [README](../README.md) and the [database guide](databases.md) with the
    evidence.
 6. Push the tag of the version, such as `v0.1.0`. The workflow `publish.yml` builds the archives from
-   it, repeats step 4 and uploads them to PyPI. `npm publish` in `ui/` uploads the web component.
+   it, repeats step 4 and uploads them to PyPI, and the web component to npm.
 
 ## Withdraw a release
 
