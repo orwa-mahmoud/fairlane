@@ -64,6 +64,8 @@ class Intake:
         self._ahead: dict[str, _Taken] = {}
         self._last_started: dict[tuple[str | None, Lane], datetime] = {}
         self._refusals = 0
+        self._likely_room = 0
+        """How many jobs the last round started, and the places it could not fill."""
         self.waiting: Counter[tuple[Lane, WaitReason]] = Counter()
         self.oldest_wait_seconds: dict[Lane, float] = {}
 
@@ -109,13 +111,17 @@ class Intake:
         seconds until another look is worthwhile: none when jobs were started, because more may
         be ready, and None when no delayed job waits.
         """
-        view = await self._store.ready(self._work, room=self._ledger.free.tasks + self.wanted_ahead)
+        # Short jobs end during the look. A worker that just started some may start as many again.
+        room = max(self._ledger.free.tasks, self._likely_room) + self.wanted_ahead
+        view = await self._store.ready(self._work, room=room)
         waiting = {c.job_id: c for c in view.candidates if c.job_id not in self._unfinished}
+        seen = {(candidate.tenant, candidate.lane) for candidate in waiting.values()}
         ended = tuple(islice(self._leaving.values(), LARGEST_GROUP))
         running = _in_progress(view.running, ended)
         last_started = dict(view.last_started)
         taken_keys: set[tuple[str | None, str]] = set()
         started = refused = False
+        begun = 0
         while True:
             load = self._load(view.now, running, last_started, taken_keys)
             decision = self._scheduler.pick(list(waiting.values()), load)
@@ -137,17 +143,26 @@ class Intake:
                         keep(job, claimed_at)
                     else:
                         started = True
+                        begun += 1
                         start(job, claimed_at)
                 else:
                     refused = True
             if len(jobs) == len(decision.starts) + len(early):
                 break  # Everything went as decided, so nothing else can start.
         self._last_started = last_started
+        self._likely_room = begun if waiting else begun + self._ledger.free.tasks
         self._remember(waiting, decision, view.now)
         due_in = None
         if view.next_due_at is not None:
             due_in = (view.next_due_at - view.now).total_seconds()
-        return self._next_look(started=started, refused=refused, due_in=due_in)
+        limited = {
+            (candidate.tenant, candidate.lane)
+            for candidate in waiting.values()
+            if _waits_for_limit(decision, candidate)
+        }
+        # Nothing of a tenant at its limit starts until one of its jobs ends, which wakes a worker.
+        again = started and limited != seen
+        return self._next_look(again=again, refused=refused and not started, due_in=due_in)
 
     def _choose_ahead(
         self, waiting: Mapping[str, Candidate], chosen: Sequence[Candidate], load: WorkerLoad
@@ -171,11 +186,12 @@ class Intake:
         later = replace(load, free=free, used={}, running=running)
         return self._scheduler.pick(others, later).starts
 
-    def _next_look(self, *, started: bool, refused: bool, due_in: float | None) -> float | None:
-        self._refusals = self._refusals + 1 if refused and not started else 0
+    def _next_look(self, *, again: bool, refused: bool, due_in: float | None) -> float | None:
+        """Say when to look next. ``again`` is whether a look right away could start more jobs."""
+        self._refusals = self._refusals + 1 if refused else 0
         if not self._ledger.free.tasks:
             return due_in
-        if started:
+        if again:
             return 0.0
         if self._refusals:
             # Another worker was quicker. Its jobs leave the queue once its claim is stored.
@@ -234,6 +250,11 @@ class Intake:
                 if candidate.job_id not in jobs:
                     self._ledger.release(candidate.job_id)
         return jobs
+
+
+def _waits_for_limit(decision: Decision, candidate: Candidate) -> bool:
+    wait = decision.waits.get(candidate.job_id)
+    return wait is not None and wait.reason is WaitReason.TENANT_LIMIT
 
 
 def _in_progress(
