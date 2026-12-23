@@ -206,11 +206,16 @@ class WorkerRunner:
         right after that.
         """
         try:
-            if time.monotonic() >= self._upkeep_at:
+            overdue = time.monotonic() >= self._upkeep_at
+            if overdue:
                 await self._upkeep()
-            if self._signal.take_news():
+            news = self._signal.take_news()
+            if news:
                 soon = self._last_upkeep + UPKEEP_PAUSE_SECONDS
                 self._upkeep_at = min(self._upkeep_at, soon)
+            if not (overdue or news or self._ledger.free.tasks):
+                # Nothing could start. The next job to end asks for as many as fit by then.
+                return self._upkeep_at - time.monotonic()
             due_in = await self._intake.fill(self._start)
         except StoreError as exc:
             return self._wait_out_outage(exc)

@@ -64,6 +64,30 @@ async def test_jobs_that_end_together_share_a_write(
     assert settlements == [MANY]
 
 
+async def test_places_that_become_free_together_are_filled_together(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = JobRegistry()
+    claims: list[int] = []
+    claim = client.store.claim
+
+    async def counted_claim(job_ids: Sequence[str], **options: Any) -> Mapping[str, Job]:
+        claims.append(len(job_ids))
+        return await claim(job_ids, **options)
+
+    monkeypatch.setattr(client.store, "claim", counted_claim)
+
+    @jobs.job("empty", Message)
+    async def empty(context: JobContext, payload: Message) -> None: ...
+
+    submitted = [await client.enqueue(empty, Message("a"), tenant="acme") for _ in range(200)]
+    async with running(client, jobs, role=role(tasks=20)):
+        for job in submitted:
+            await finished(client, job.job_id)
+    assert sum(claims) == 200
+    assert len(claims) <= 12, "Ten claims are enough for ten times twenty jobs."
+
+
 async def test_outcome_that_cannot_be_stored_fails_alone(
     client: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
