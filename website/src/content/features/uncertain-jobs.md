@@ -27,7 +27,9 @@ class Message:
 
 @jobs.job("post-letter", Message)
 async def post_letter(context: JobContext, message: Message) -> None:
-    await context.step("send", lambda: mail.send(message.text), repeatable=False)
+    await context.step(
+        "send", lambda: mail.send(message.text), repeatable=False
+    )
 ```
 
 `mail` stands for your own mail client. Fairlane records the step before it acts:
@@ -69,7 +71,9 @@ The same from Python:
 from fairlane import Resolution
 
 job = await client.get(job_id, tenant="acme")
-await client.resolve(job, Resolution.CONTINUE, actor="orla", reason="found in the sent folder")
+await client.resolve(
+    job, Resolution.CONTINUE, actor="orla", reason="found in the sent folder"
+)
 ```
 
 The [history](/features/job-history/) keeps who answered and why.
