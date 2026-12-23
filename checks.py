@@ -23,6 +23,10 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).parent
 PYTHON = sys.executable
 CODE = ("src", "tests", "tools", "benchmarks", "examples", "checks.py")
+TYPED: tuple[str, ...] = CODE
+if sys.platform == "win32":
+    # The benchmarks measure with functions that only Unix has.
+    TYPED = ("src", "tests", "tools", "examples", "checks.py", "--exclude", "^tests/benchmarks/")
 DOCUMENT_SUFFIXES = (".md",)
 DOCUMENT_FOLDERS = ("docs", "examples")
 
@@ -60,7 +64,7 @@ def engine(name: str, variable: str, module: str) -> Group:
 STYLE = (
     (PYTHON, "-m", "ruff", "format", "--check", *CODE),
     (PYTHON, "-m", "ruff", "check", *CODE),
-    (PYTHON, "-m", "mypy", *CODE),
+    (PYTHON, "-m", "mypy", *TYPED),
 )
 
 GROUPS = {
