@@ -188,3 +188,14 @@ from PyPI or your system's.
   nothing, and `Missed.ALL` runs each, up to the 100 most recent.
 
 `fairlane schedules preview "30 8 * * MON-FRI" Europe/London` shows coming runs.
+
+An operator can change a schedule while the application stays as it is:
+
+- `client.change_schedule` gives it other times. They stay in force when the application calls
+  `schedule` again, until `client.restore_schedule`.
+- `client.add_schedule` runs the same job at more times, as a schedule of its own. It gets the same
+  input, and also a new one that the application saves later.
+- `client.run_schedule` runs the job once, now, and records who did.
+
+`fairlane schedules change`, `restore`, `add` and `run` do the same, and so does the
+[admin page](operations.md#use-the-admin-page).

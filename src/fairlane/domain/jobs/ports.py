@@ -320,6 +320,12 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         """Ids of the jobs ``owner`` is running that were asked to stop."""
         ...
 
+    async def run_schedule(
+        self, name: str, *, tenant: str | None, action: OperatorAction
+    ) -> Submitted:
+        """Submit a schedule's job once, now. Its next run stays, and a paused one runs too."""
+        ...
+
     async def retry(
         self, job_id: str, *, tenant: str | None, generation: int, action: OperatorAction
     ) -> Job:

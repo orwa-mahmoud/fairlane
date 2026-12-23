@@ -21,6 +21,7 @@ type Whose = str | All | None
 type Asked = tuple[Action, Whose, Whose]
 
 PRIVATE = "a private text"
+TIMES = {"rule": "0 14 * * *", "zone": "UTC"}
 
 
 @dataclass
@@ -41,6 +42,7 @@ class Browser:
     guard: Guard
     origins: tuple[str, ...] = ()
     mounted_at: str = ""
+    disabled: tuple[str, ...] = ()
 
     async def send(
         self,
@@ -69,7 +71,10 @@ class Browser:
         async def keep(message: Any) -> None:
             sent.append(message)
 
-        await fairlane_ui(self.client, guard=self.guard, origins=self.origins)(scope, receive, keep)
+        page = fairlane_ui(
+            self.client, guard=self.guard, disabled=self.disabled, origins=self.origins
+        )
+        await page(scope, receive, keep)
         start, end = sent
         return Answer(start["status"], end["body"].decode())
 
@@ -267,6 +272,11 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
         ("POST", "/api/job/cancel", None, named),
         ("DELETE", "/api/schedule", None, {"name": "a/b"}),
         ("POST", "/api/schedule/pause", None, {"name": "a/b"}),
+        ("POST", "/api/schedule/change", TIMES, {"name": "a/b"}),
+        ("POST", "/api/schedule/restore", None, {"name": "a/b"}),
+        ("POST", "/api/schedule/add", {"name": "c", **TIMES}, {"name": "a/b"}),
+        ("POST", "/api/schedule/run", None, {"name": "a/b"}),
+        ("GET", "/api/schedule/preview", None, {"name": "a/b", **TIMES}),
         ("POST", "/api/clean-up", {"failed_days": 0}, {"all_tenants": "true"}),
         ("GET", "/api/jobs", None, {"tenant": "acme"}),
         ("GET", "/api/jobs/page", None, {"tenant": "acme"}),
@@ -293,7 +303,7 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
 
     for name in ("jobs", "page", "span", "counts", "schedules", "workers", "clean_up", "activity"):
         monkeypatch.setattr(client.store, name, read)
-    for method, path, body, query in requests[5:]:
+    for method, path, body, query in requests[10:]:
         assert (await refused.send(method, path, body, **query)).status == 403
 
 
@@ -415,6 +425,40 @@ async def test_request_that_another_website_sends_is_refused(
     job = await client.get(submitted.job_id)
     assert job is not None
     assert job.state is (JobState.CANCELLED if accepted else JobState.WAITING)
+
+
+async def test_schedule_is_changed_added_and_run_as_the_guard_allows(client: Client) -> None:
+    await client.schedule(reply, Message("a"), name="a/b", rule="0 13 * * *", zone="UTC")
+    browser = Browser(client, Rules(everything))
+    preview = await browser.get("/api/schedule/preview", name="a/b", **TIMES)
+    assert [run[10:16] for run in preview.document["runs"]] == ["T14:00"] * 3
+    added = await browser.post("/api/schedule/add", {"name": "c", **TIMES}, name="a/b")
+    assert added.document["schedule"]["copy_of"] == "a/b"
+    twice = await browser.post("/api/schedule/change", TIMES, name="a/b")
+    assert (twice.status, "same times" in twice.document["error"]) == (409, True)
+    changed = await browser.post("/api/schedule/change", {**TIMES, "rule": "0 9 * * *"}, name="a/b")
+    assert changed.document["schedule"]["app_rule"] == "0 13 * * *"
+    restored = await browser.post("/api/schedule/restore", name="a/b")
+    assert restored.document["schedule"]["rule"] == "0 13 * * *"
+    ran = await browser.post("/api/schedule/run", {"reason": "Now"}, name="c")
+    job = await browser.get("/api/job", id=ran.document["job_id"])
+    assert [entry["actor"] for entry in job.document["history"]] == ["orla"]
+    for wrong in ({"rule": "0 25 * * *"}, {"zone": "Mars/Base"}, {"rule": ""}):
+        assert (
+            await browser.post("/api/schedule/change", {**TIMES, **wrong}, name="c")
+        ).status == 400
+
+
+async def test_disabled_action_is_refused_and_not_offered(client: Client) -> None:
+    await client.schedule(reply, Message("a"), name="files", rule="0 13 * * *", zone="UTC")
+    browser = Browser(client, Rules(everything), disabled=("change_schedule", "add_schedule"))
+    shown = await browser.get("/api/schedule", name="files")
+    assert shown.document["actions"] == ["run_schedule", "pause_schedule", "delete_schedule"]
+    assert "change_schedule" not in (await browser.get("/api/actions")).document["actions"]
+    assert (await browser.post("/api/schedule/change", TIMES, name="files")).status == 403
+    assert (await browser.post("/api/schedule/restore", name="files")).status == 403
+    with pytest.raises(ConfigurationError, match="edit_schedule"):
+        fairlane_ui(client, guard=Rules(everything), disabled=["edit_schedule"])
 
 
 async def test_schedule_with_a_slash_is_paused_resumed_and_deleted_by_name(

@@ -240,7 +240,7 @@
      "name": "schedule",
      "text": [
       "Create or replace a recurring job, named within its tenant.",
-      "``rule`` is a cron rule with five fields, in the named time ``zone``. An application can call this on every start: storing the same rule again keeps the next run and catches up on missed ones, while a changed rule counts from now."
+      "``rule`` is a cron rule with five fields, in the named time ``zone``. An application can call this on every start: storing the same rule again keeps the next run and catches up on missed ones, while a changed rule counts from now. Times that ``change_schedule`` set stay in force."
      ],
      "signature": "await schedule(\n    job: JobDefinition[PayloadT, Any],\n    payload: PayloadT,\n    *,\n    name: str,\n    tenant: str | None = None,\n    owner: str | None = None,\n    rule: str,\n    zone: str,\n    missed: Missed = Missed.LATEST,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n) -> StoredSchedule",
      "arguments": [
@@ -299,6 +299,36 @@
       "Restart a schedule from now. Times that passed during the pause do not run."
      ],
      "signature": "await resume_schedule(\n    name: str,\n    *,\n    tenant: str | None = None,\n) -> StoredSchedule"
+    },
+    {
+     "name": "change_schedule",
+     "text": [
+      "Run a schedule at other times, from now on.",
+      "They stay in force when the application calls ``schedule`` again, until ``restore_schedule`` goes back to the application's own."
+     ],
+     "signature": "await change_schedule(\n    name: str,\n    *,\n    tenant: str | None = None,\n    rule: str,\n    zone: str,\n) -> StoredSchedule"
+    },
+    {
+     "name": "restore_schedule",
+     "text": [
+      "Run a schedule at the times the application gave it."
+     ],
+     "signature": "await restore_schedule(\n    name: str,\n    *,\n    tenant: str | None = None,\n) -> StoredSchedule"
+    },
+    {
+     "name": "add_schedule",
+     "text": [
+      "Run the job of the schedule ``copy_of`` at more times, as a schedule of its own.",
+      "It gets the same input, and also the new one when the application changes it."
+     ],
+     "signature": "await add_schedule(\n    name: str,\n    *,\n    copy_of: str,\n    tenant: str | None = None,\n    rule: str,\n    zone: str,\n) -> StoredSchedule"
+    },
+    {
+     "name": "run_schedule",
+     "text": [
+      "Run a schedule's job once, now. The schedule itself goes on as before."
+     ],
+     "signature": "await run_schedule(\n    name: str,\n    *,\n    tenant: str | None = None,\n    actor: str,\n    reason: str | None = None,\n) -> Submitted"
     },
     {
      "name": "delete_schedule",
@@ -778,6 +808,11 @@
      "name": "RESOLVED",
      "value": "resolved",
      "text": "An operator decided what an uncertain outcome was."
+    },
+    {
+     "name": "RUN_BY_HAND",
+     "value": "run_by_hand",
+     "text": "An operator ran a schedule's job outside its times."
     }
    ]
   },
@@ -1152,6 +1187,13 @@
      "signature": "Recurrence.parse(rule: str, zone: str) -> Self"
     },
     {
+     "name": "same_times",
+     "text": [
+      "Tell whether both run at the same times, however their rules are written."
+     ],
+     "signature": "same_times(other: Self) -> bool"
+    },
+    {
      "name": "after",
      "text": [
       "Yield every run later than ``instant``, in order and in UTC."
@@ -1495,6 +1537,18 @@
      "name": "next_run_at",
      "type": "datetime",
      "text": "When it submits its next job."
+    },
+    {
+     "name": "app_recurrence",
+     "type": "Recurrence | None",
+     "text": "When the application wants it to run, while an operator's times are in force instead.",
+     "default": "None"
+    },
+    {
+     "name": "copy_of",
+     "type": "str | None",
+     "text": "The application's schedule whose job this one runs, if an operator added it.",
+     "default": "None"
     }
    ],
    "methods": []
@@ -1793,6 +1847,21 @@
      "text": "Pause a schedule or resume it."
     },
     {
+     "name": "CHANGE_SCHEDULE",
+     "value": "change_schedule",
+     "text": "Give a schedule other times, or go back to the application's."
+    },
+    {
+     "name": "ADD_SCHEDULE",
+     "value": "add_schedule",
+     "text": "Run the job of an existing schedule at more times."
+    },
+    {
+     "name": "RUN_SCHEDULE",
+     "value": "run_schedule",
+     "text": "Run a schedule's job once, now."
+    },
+    {
      "name": "DELETE_SCHEDULE",
      "value": "delete_schedule",
      "text": "End a schedule."
@@ -2071,10 +2140,11 @@
     "Return the admin page and its API as an ASGI application, to mount at your own address.",
     "The page is at that address, and the API is below ``api/``. The page's files hold no jobs, so they are sent to everybody. Everything about a job comes from the API.",
     "``guard`` is asked before every action whether the user behind the request may take it. An error that it raises goes on to your framework, so it can also send a user to your login.",
+    "``disabled`` names actions that nobody may take, whatever the guard says, such as ``[\"change_schedule\", \"add_schedule\", \"run_schedule\"]``. The page does not show them.",
     "Requests that a page of another website sends are refused. When your own pages have another address than the API, name theirs in ``origins``, such as ``https://app.example.com``.",
     "``live`` says how an open page learns about changes. ``Live.SSE`` keeps one connection open for each visible page. A server that stops waits for open connections, so give it a limit, for example ``uvicorn --timeout-graceful-shutdown 5``. The pages connect again by themselves."
    ],
-   "signature": "fairlane_ui(\n    client: Client,\n    *,\n    guard: Guard,\n    origins: Collection[str] = (),\n    live: Live = Live.POLL,\n) -> Application"
+   "signature": "fairlane_ui(\n    client: Client,\n    *,\n    guard: Guard,\n    disabled: Collection[Action | str] = (),\n    origins: Collection[str] = (),\n    live: Live = Live.POLL,\n) -> Application"
   }
  ],
  "errors": [
@@ -2167,6 +2237,13 @@
    "base": "FairlaneError",
    "text": [
     "The tenant has no schedule of this name, or no schedule without a tenant has it."
+   ]
+  },
+  {
+   "name": "ScheduleConflictError",
+   "base": "FairlaneError",
+   "text": [
+    "The tenant has a schedule of this name, or the same job at the same times, already."
    ]
   },
   {
@@ -2778,6 +2855,56 @@
    ]
   },
   {
+   "name": "fairlane schedules restore",
+   "text": [
+    "go back to the times the application gave"
+   ],
+   "options": [
+    {
+     "name": "NAME",
+     "text": "the name of the schedule",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
+     "value": "TENANT"
+    }
+   ]
+  },
+  {
+   "name": "fairlane schedules run",
+   "text": [
+    "run a schedule's job once, now"
+   ],
+   "options": [
+    {
+     "name": "NAME",
+     "text": "the name of the schedule",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
+     "value": "TENANT"
+    },
+    {
+     "name": "--actor",
+     "text": "who does this, for the job's history",
+     "required": true,
+     "value": "ACTOR"
+    },
+    {
+     "name": "--reason",
+     "text": "why, for the job's history",
+     "required": false,
+     "value": "REASON"
+    }
+   ]
+  },
+  {
    "name": "fairlane schedules delete",
    "text": [
     "end a schedule"
@@ -2793,6 +2920,70 @@
      "text": "the company or workspace it belongs to, if it belongs to one",
      "required": false,
      "value": "TENANT"
+    }
+   ]
+  },
+  {
+   "name": "fairlane schedules change",
+   "text": [
+    "run a schedule at other times"
+   ],
+   "options": [
+    {
+     "name": "NAME",
+     "text": "the name of the schedule",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
+     "value": "TENANT"
+    },
+    {
+     "name": "RULE",
+     "text": "for example '30 8 * * MON-FRI'",
+     "required": true
+    },
+    {
+     "name": "ZONE",
+     "text": "for example Europe/London",
+     "required": true
+    }
+   ]
+  },
+  {
+   "name": "fairlane schedules add",
+   "text": [
+    "run a schedule's job at more times"
+   ],
+   "options": [
+    {
+     "name": "NAME",
+     "text": "a new name",
+     "required": true
+    },
+    {
+     "name": "--copy-of",
+     "text": "whose job to run",
+     "required": true,
+     "value": "SCHEDULE"
+    },
+    {
+     "name": "--tenant",
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
+     "value": "TENANT"
+    },
+    {
+     "name": "RULE",
+     "text": "for example '30 8 * * MON-FRI'",
+     "required": true
+    },
+    {
+     "name": "ZONE",
+     "text": "for example Europe/London",
+     "required": true
     }
    ]
   },
@@ -2883,7 +3074,7 @@
   {
    "name": "fairlane ui",
    "text": [
-    "show the jobs in a browser until stopped. Set a password in FAIRLANE_UI_PASSWORD, and a name in FAIRLANE_UI_USER if it is not to be admin."
+    "show the jobs in a browser until stopped. Set a password in FAIRLANE_UI_PASSWORD, and a name in FAIRLANE_UI_USER if it is not to be admin. Name what nobody may do in FAIRLANE_UI_DISABLED, for example change_schedule,add_schedule."
    ],
    "options": [
     {

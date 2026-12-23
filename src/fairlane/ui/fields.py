@@ -153,6 +153,12 @@ class Body:
         validate_name(name, value, limit=MAX_KEY_LENGTH)
         return str(value)
 
+    def required(self, name: str) -> str:
+        value = self.text(name)
+        if value is None:
+            raise _wrong(f"{name} is missing.")
+        return value
+
     def number(self, name: str) -> int:
         value = self._fields.get(name)
         if type(value) is not int:

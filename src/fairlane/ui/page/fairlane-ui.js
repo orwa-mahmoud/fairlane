@@ -10,6 +10,7 @@ import { jobsView } from "./jobs.js";
 import { Live } from "./live.js";
 import { CHANGEABLE, Many, every, these } from "./many.js";
 import { scheduleKey, schedulesView, workersView } from "./others.js";
+import { readTimes, toRule, toTimes } from "./recurrence.js";
 import { inForce, oldestFirst } from "./pages.js";
 import { STATES, TROUBLE } from "./states.js";
 import { STYLE } from "./style.js";
@@ -18,12 +19,19 @@ import { between, fromField } from "./time.js";
 
 /** @typedef {import("./api.js").Job} Job */
 /** @typedef {import("./api.js").Schedule} Schedule */
+/** @typedef {import("./recurrence.js").Times} Times */
 
 /**
  * @typedef {object} Question What the open dialog asks about.
  * @property {string} action
  * @property {Job} [job]
  * @property {Schedule} [schedule]
+ * @property {Schedule[]} [choices] The schedules to choose from, when none is open.
+ * @property {string} [name] What a new schedule is called.
+ * @property {boolean} [named] Somebody has written that name.
+ * @property {Times} [times]
+ * @property {string[]} [runs] When it runs next at these times.
+ * @property {string} [wrong] What is wrong with these times.
  * @property {Record<string, number | null>} periods
  * @property {string} [found]
  * @property {string} [error]
@@ -500,6 +508,8 @@ export class FairlaneUi extends Element {
       countsStopAt: COUNTS_STOP_AT,
       schedules: this._schedules,
       workers: this._workers,
+      canRun: this._actions.includes("run_schedule"),
+      canAdd: this._actions.includes("add_schedule"),
       canCleanUp: this._actions.includes("clean_up") && !this._scope().owner,
       actions: this._allowed,
       schedule: this._schedule,
@@ -602,10 +612,13 @@ export class FairlaneUi extends Element {
         return this._showContent();
       case "ask":
         return this._ask(about);
+      case "askAboutSchedules":
+        return this._askAboutSchedules(about.action ?? "");
       case "closeQuestion":
         return this._closeQuestion();
       case "pause":
       case "resume":
+      case "restore":
         return this._changeSchedule(name);
     }
   }
@@ -847,6 +860,16 @@ export class FairlaneUi extends Element {
     await this._try(() => this._loadJob(job));
   }
 
+  /** Open the job that somebody has just run. @param {Pick<Job, "id" | "tenant">} ran */
+  async _showRun({ id, tenant }) {
+    const message = this._message;
+    await this._try(async () => {
+      const { job } = await this._request("job", { query: { id, tenant } });
+      await this._open(job);
+      this._message = message;
+    });
+  }
+
   /** @param {string | undefined} key */
   async _openSchedule(key) {
     const schedule = this._schedules?.find((each) => scheduleKey(each) === key);
@@ -891,8 +914,86 @@ export class FairlaneUi extends Element {
   /** @param {DOMStringMap} about */
   _ask({ action = "" }) {
     this._question = { action, job: this._job, schedule: this._schedule, periods: PERIODS };
+    this._chooseSchedule(this._schedule);
     this._draw();
     this._dialog.showModal();
+  }
+
+  /** Ask which schedule it is about first. @param {string} action */
+  async _askAboutSchedules(action) {
+    await this._try(async () => {
+      const { schedules } = await this._request("schedules", { query: this._scope() });
+      this._schedules = schedules;
+      this._question = { action, choices: schedules, periods: PERIODS };
+      this._chooseSchedule(schedules[0]);
+      this._draw();
+      this._dialog.showModal();
+    });
+  }
+
+  /** Fill in what is known about the schedule that a question is about. @param {Schedule | undefined} schedule */
+  _chooseSchedule(schedule) {
+    const question = this._question;
+    if (!question || !schedule) return;
+    question.schedule = schedule;
+    if (!["add_schedule", "change_schedule"].includes(question.action)) return;
+    if (!question.named) question.name = this._freeName(schedule);
+    question.times ??= toTimes(schedule.rule, schedule.zone);
+    this._checkTimes(question);
+  }
+
+  /** @param {Schedule} schedule */
+  _freeName({ name, tenant, copy_of: original }) {
+    const taken = new Set(
+      this._schedules?.filter((each) => each.tenant === tenant).map((each) => each.name),
+    );
+    let next = 2;
+    while (taken.has(`${original ?? name} ${next}`)) next += 1;
+    return `${original ?? name} ${next}`;
+  }
+
+  /** Take over what was typed into a question about a schedule. @param {Question} question @param {HTMLFormElement} form @param {string} field */
+  _answered(question, form, field) {
+    const said = new FormData(form);
+    question.error = undefined;
+    if (field === "schedule") {
+      const chosen = question.choices?.find((each) => scheduleKey(each) === said.get("schedule"));
+      this._chooseSchedule(chosen);
+    } else if (field === "name") {
+      question.name = String(said.get("name"));
+      question.named = question.name !== "";
+    } else if (question.times && field !== "reason") {
+      const before = question.times;
+      question.times = readTimes(before, said);
+      // Somebody who turns to the rule starts from what the fields said.
+      if (field === "often" && question.times.often === "rule") {
+        question.times.rule = toRule(before) || before.rule;
+      }
+      clearTimeout(this._typing);
+      this._typing = setTimeout(() => this._checkTimes(question), TYPING_PAUSE);
+    }
+    this._draw();
+  }
+
+  /** Let the server say when these times come next, or what is wrong with them. @param {Question} question */
+  async _checkTimes(question) {
+    const { schedule, times } = question;
+    if (!schedule || !times) return;
+    const rule = toRule(times);
+    try {
+      if (!rule || !times.zone) throw new RequestError(0, "Fill in every field.");
+      const { runs } = await this._request("schedule/preview", {
+        query: { name: schedule.name, tenant: schedule.tenant, rule, zone: times.zone },
+      });
+      if (question.times !== times) return;
+      question.runs = runs;
+      question.wrong = undefined;
+    } catch (error) {
+      if (!(error instanceof RequestError)) throw error;
+      if (question.times !== times) return;
+      question.wrong = error.message;
+    }
+    this._draw();
   }
 
   _closeQuestion() {
@@ -926,7 +1027,13 @@ export class FairlaneUi extends Element {
       this._busy = false;
       this._draw();
     }
-    if (!this._question) await this.reload();
+    if (this._question) return;
+    const ran = this._ran;
+    this._ran = undefined;
+    if (ran && this._section === "jobs") await this._showRun(ran);
+    const { _schedule: open } = this;
+    if (open) await this._try(() => this._loadSchedule(open));
+    await this.reload();
   }
 
   /**
@@ -936,6 +1043,7 @@ export class FairlaneUi extends Element {
   async _carryOut(question, said) {
     const { action, job, schedule } = question;
     if (action === "clean_up") return this._cleanUp(question, said);
+    if (schedule && action !== "delete_schedule") return this._changeTimes(question, said);
     if (schedule) {
       await this._request("schedule", {
         method: "DELETE",
@@ -953,6 +1061,28 @@ export class FairlaneUi extends Element {
     this._job = changed;
     if (action === "cancel" && changed.state === "running") return "The job was asked to stop.";
     return `Saved. The job is ${changed.state} now.`;
+  }
+
+  /** Run a schedule once, change its times or add more. */
+  async _changeTimes(
+    /** @type {Question} */ { action, schedule, times, name },
+    /** @type {Record<string, FormDataEntryValue>} */ { reason },
+  ) {
+    if (!schedule) return undefined;
+    const query = { name: schedule.name, tenant: schedule.tenant };
+    if (action === "run_schedule") {
+      const { job_id: id } = await this._request("schedule/run", { query, body: { reason } });
+      this._ran = { id, tenant: schedule.tenant };
+      return `${schedule.name} was submitted to run once.`;
+    }
+    const adds = action === "add_schedule";
+    const wanted = times && { rule: toRule(times), zone: times.zone };
+    const { schedule: saved } = await this._request(`schedule/${adds ? "add" : "change"}`, {
+      query,
+      body: { ...wanted, ...(adds && { name }) },
+    });
+    this._schedule = saved;
+    return adds ? `Added ${saved.name}.` : "Saved the new times.";
   }
 
   /** Count first, and delete only after the numbers were seen. */
@@ -979,13 +1109,14 @@ export class FairlaneUi extends Element {
     return undefined;
   }
 
-  /** @param {"pause" | "resume"} change */
+  /** @param {"pause" | "resume" | "restore"} change */
   async _changeSchedule(change) {
     const { name, tenant } = /** @type {Schedule} */ (this._schedule);
     await this._try(async () => {
       const query = { name, tenant };
       const { schedule } = await this._request(`schedule/${change}`, { method: "POST", query });
       this._schedule = schedule;
+      this._message = undefined;
     });
     await this.reload();
   }
@@ -1009,6 +1140,11 @@ export class FairlaneUi extends Element {
   /** @param {Event} event */
   _typed(event) {
     const input = event.target;
+    const about = this._question?.schedule && this._question;
+    if (about && (input instanceof HTMLInputElement || input instanceof HTMLSelectElement)) {
+      if (input.form) this._answered(about, input.form, input.name);
+      return;
+    }
     if (input instanceof HTMLSelectElement) return this._picked(input);
     if (!(input instanceof HTMLInputElement)) return;
     if (this._question) {
@@ -1116,6 +1252,23 @@ export class FairlaneUi extends Element {
   }
 }
 
+/**
+ * A button of the head. A narrow page has room for its picture only.
+ * @param {string} does @param {string} action @param {string} label @param {string} look @param {string} path
+ */
+const tool = (does, action, label, look, path) => html`
+  <button
+    type="button"
+    class="tool ${look}"
+    data-do="${does}"
+    data-action="${action}"
+    aria-label="${label}"
+  >
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="${path}" /></svg>
+    <span>${label}</span>
+  </button>
+`;
+
 /** @param {View} view */
 const frame = (view) => html`
   <header class="top">
@@ -1157,10 +1310,24 @@ const frame = (view) => html`
       </button>
       ${
         view.section === "jobs" &&
+        view.canRun &&
+        tool("askAboutSchedules", "run_schedule", "Run a job…", "", "M5 3.5v9l7.5-4.5Z")
+      }
+      ${
+        view.section === "schedules" &&
+        view.canAdd &&
+        tool("askAboutSchedules", "add_schedule", "Add times…", "", "M8 3.5v9M3.5 8h9")
+      }
+      ${
+        view.section === "jobs" &&
         view.canCleanUp &&
-        html`<button type="button" class="quiet" data-do="ask" data-action="clean_up">
-          Clean up…
-        </button>`
+        tool(
+          "ask",
+          "clean_up",
+          "Clean up…",
+          "quiet",
+          "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5",
+        )
       }
     </p>
   </header>

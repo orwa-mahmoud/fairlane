@@ -162,6 +162,7 @@ const EVENTS = /** @type {Record<string, string>} */ ({
   cancel_requested: "Asked to stop",
   retried: "Allowed to run again",
   resolved: "Resolved",
+  run_by_hand: "Run by hand",
 });
 
 /** @param {View["history"]} history @param {number} now */

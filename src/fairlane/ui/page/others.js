@@ -3,6 +3,7 @@
 import { at, nameOrNone } from "./format.js";
 import { html } from "./html.js";
 import { fact, heading, moment } from "./job.js";
+import { inWords } from "./recurrence.js";
 import { capital } from "./states.js";
 
 /** @typedef {import("./api.js").Schedule} Schedule */
@@ -54,7 +55,11 @@ function schedulesTable({ schedules, schedule: open, shows, now }) {
               </td>
               ${shows.tenant && html`<td class="is-tenant">${nameOrNone(schedule.tenant)}</td>`}
               ${shows.owner && html`<td class="is-owner">${nameOrNone(schedule.owner)}</td>`}
-              <td><code>${schedule.rule}</code> <span class="zone">${schedule.zone}</span></td>
+              <td>
+                ${inWords(schedule.rule)} <span class="zone">${schedule.zone}</span>
+                ${schedule.app_rule && html`<span class="tag">Changed</span>`}
+                ${schedule.copy_of && html`<span class="tag">Added</span>`}
+              </td>
               <td class="is-when end">${nextRun(schedule, now)}</td>
             </tr>
           `;
@@ -79,6 +84,15 @@ const MISSED = /** @type {Record<string, string>} */ ({
   all: "Each one runs",
 });
 
+/** What the app's code says, and the way back to it. @param {Schedule} schedule @param {string[]} actions */
+const appTimes = ({ app_rule: rule, app_zone: zone }, actions) => html`
+  ${inWords(rule ?? "")} <span class="zone">${zone}</span>
+  ${
+    actions.includes("change_schedule") &&
+    html`<button type="button" class="copy" data-do="restore">Go back to them</button>`
+  }
+`;
+
 /** @param {View} view */
 function scheduleView({ schedule, actions, now, message }) {
   if (!schedule) return null;
@@ -93,12 +107,24 @@ function scheduleView({ schedule, actions, now, message }) {
       ${heading(name, html`<span>${!paused && "Next run "}${nextRun(schedule, now)}</span>`, message)}
       <div class="actions">
         ${
+          actions.includes("run_schedule") &&
+          html`<button type="button" class="primary" data-do="ask" data-action="run_schedule">
+            Run now…
+          </button>`
+        }
+        ${
+          actions.includes("change_schedule") &&
+          html`<button type="button" data-do="ask" data-action="change_schedule">
+            Change times…
+          </button>`
+        }
+        ${
+          actions.includes("add_schedule") &&
+          html`<button type="button" data-do="ask" data-action="add_schedule">Add times…</button>`
+        }
+        ${
           actions.includes("pause_schedule") &&
-          html`<button
-            type="button"
-            class="${paused ? "primary" : ""}"
-            data-do="${paused ? "resume" : "pause"}"
-          >
+          html`<button type="button" data-do="${paused ? "resume" : "pause"}">
             ${paused ? "Resume" : "Pause"}
           </button>`
         }
@@ -111,8 +137,10 @@ function scheduleView({ schedule, actions, now, message }) {
       </div>
       <dl>
         ${fact("Job", schedule.kind)} ${fact("Tenant", schedule.tenant)}
-        ${fact("Owner", schedule.owner)} ${fact("Runs", html`<code>${schedule.rule}</code>`)}
-        ${fact("Time zone", schedule.zone)} ${!paused && moment("Next run", next)}
+        ${fact("Owner", schedule.owner)} ${fact("Runs", inWords(schedule.rule))}
+        ${fact("Time zone", schedule.zone)} ${fact("Rule", html`<code>${schedule.rule}</code>`)}
+        ${schedule.app_rule && fact("Your app's times", appTimes(schedule, actions))}
+        ${fact("Added to", schedule.copy_of)} ${!paused && moment("Next run", next)}
         ${fact("Missed runs", MISSED[schedule.missed])}
       </dl>
     </section>

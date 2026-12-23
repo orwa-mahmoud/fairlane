@@ -17,6 +17,8 @@ for a whole list. It needs `fairlane[ui]`.
 - `FAIRLANE_UI_USER` sets another name. `--host 0.0.0.0` listens on every address, and `--port` sets
   the port.
 - `--live sse` shows changes within about a second. Without it an open page asks every few seconds.
+- `FAIRLANE_UI_DISABLED=change_schedule,add_schedule,run_schedule` switches actions off for
+  everybody. Without it the admin can change when jobs run, add times and run one now.
 - `--hide-data` keeps payloads and results out of every answer.
 - The password travels with each request, so put a proxy with HTTPS in front of a page that others
   can reach.

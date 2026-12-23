@@ -3,6 +3,7 @@
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields, replace
+from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
 from http import HTTPMethod, HTTPStatus
@@ -13,11 +14,14 @@ from fairlane.domain.jobs.policies import SETTLED
 from fairlane.domain.jobs.ports import JobSort
 from fairlane.domain.jobs.retention import Retention
 from fairlane.domain.schedules.entities import StoredSchedule
+from fairlane.domain.schedules.recurrence import Recurrence, preview
 from fairlane.errors import (
+    ConfigurationError,
     FairlaneError,
     InvalidJobError,
     InvalidTransitionError,
     JobNotFoundError,
+    ScheduleConflictError,
     ScheduleNotFoundError,
     StaleJobError,
 )
@@ -38,7 +42,14 @@ from fairlane.ui.reasons import reasons
 from fairlane.ui.web import RequestError
 
 JOB_ACTIONS: Final = (Action.VIEW_DATA, Action.RETRY, Action.CANCEL, Action.RESOLVE)
-SCHEDULE_ACTIONS: Final = (Action.PAUSE_SCHEDULE, Action.DELETE_SCHEDULE)
+SCHEDULE_ACTIONS: Final = (
+    Action.RUN_SCHEDULE,
+    Action.CHANGE_SCHEDULE,
+    Action.ADD_SCHEDULE,
+    Action.PAUSE_SCHEDULE,
+    Action.DELETE_SCHEDULE,
+)
+RUNS_PREVIEWED: Final = 3
 JOBS_ON_A_PAGE: Final = 50
 JOBS_SEARCHED_AT_ONCE: Final = 50_000
 SEARCH_SECONDS: Final = 0.1
@@ -60,6 +71,7 @@ STATUS_OF: Final[dict[type[FairlaneError], HTTPStatus]] = {
     InvalidJobError: HTTPStatus.BAD_REQUEST,
     JobNotFoundError: HTTPStatus.NOT_FOUND,
     ScheduleNotFoundError: HTTPStatus.NOT_FOUND,
+    ScheduleConflictError: HTTPStatus.CONFLICT,
     StaleJobError: HTTPStatus.CONFLICT,
     InvalidTransitionError: HTTPStatus.CONFLICT,
 }
@@ -296,6 +308,54 @@ async def resume_schedule(call: Call) -> Document:
     return {"schedule": schedule_document(resumed)}
 
 
+async def preview_schedule(call: Call) -> Document:
+    """Show the coming runs of a rule before it is saved."""
+    await _visible_schedule(call)
+    times = _times(call.query.required("rule"), call.query.required("zone"))
+    runs = preview(times, datetime.now(UTC), RUNS_PREVIEWED)
+    return {"runs": [run.isoformat() for run in runs]}
+
+
+async def change_schedule(call: Call) -> Document:
+    name, tenant, user = await _changeable_schedule(call, Action.CHANGE_SCHEDULE)
+    times = _times(call.body.required("rule"), call.body.required("zone"))
+    changed = await call.client.change_schedule(
+        name, tenant=tenant, rule=times.rule, zone=times.zone
+    )
+    _audit_schedule(f"change to {times.rule} {times.zone}", name, tenant, user)
+    return {"schedule": schedule_document(changed)}
+
+
+async def restore_schedule(call: Call) -> Document:
+    name, tenant, user = await _changeable_schedule(call, Action.CHANGE_SCHEDULE)
+    restored = await call.client.restore_schedule(name, tenant=tenant)
+    _audit_schedule("restore", name, tenant, user)
+    return {"schedule": schedule_document(restored)}
+
+
+async def add_schedule(call: Call) -> Document:
+    """Add times for the job of the schedule in the address, under the name in the body."""
+    copy_of, tenant, user = await _changeable_schedule(call, Action.ADD_SCHEDULE)
+    times, name = (
+        _times(call.body.required("rule"), call.body.required("zone")),
+        call.body.required("name"),
+    )
+    added = await call.client.add_schedule(
+        name, copy_of=copy_of, tenant=tenant, rule=times.rule, zone=times.zone
+    )
+    _audit_schedule(f"add {times.rule} {times.zone}", name, tenant, user)
+    return {"schedule": schedule_document(added)}
+
+
+async def run_schedule(call: Call) -> Document:
+    name, tenant, user = await _changeable_schedule(call, Action.RUN_SCHEDULE)
+    submitted = await call.client.run_schedule(
+        name, tenant=tenant, actor=user, reason=call.body.text("reason")
+    )
+    _audit_schedule("run", name, tenant, user)
+    return {"job_id": submitted.job_id}
+
+
 async def delete_schedule(call: Call) -> Document:
     name, tenant, user = await _changeable_schedule(call, Action.DELETE_SCHEDULE)
     await call.client.delete_schedule(name, tenant=tenant)
@@ -399,6 +459,13 @@ async def _changeable_schedule(call: Call, action: Action) -> tuple[str, str | N
     return name, submission.tenant, user
 
 
+def _times(rule: str, zone: str) -> Recurrence:
+    try:
+        return Recurrence.parse(rule, zone)
+    except ConfigurationError as exc:
+        raise RequestError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+
+
 def _audit_schedule(what: str, name: str, tenant: str | None, user: str) -> None:
     audit_logger.info("%s by %s: schedule %s %s", what, user, name, whose_work(tenant))
 
@@ -429,6 +496,7 @@ _TIME: Final = ("since", "until")
 _FILTERS: Final = (*_WHOSE, *_TIME, "state", "kind", "error", "id")
 _JOB: Final = ("id", "tenant")
 _SCHEDULE: Final = ("name", "tenant")
+_RULE: Final = ("rule", "zone")
 _CLEANUP: Final = ("tenant", "all_tenants")
 _AGES: Final = tuple(field.name for field in fields(Retention))
 
@@ -456,6 +524,11 @@ ROUTES: Final[Mapping[str, Mapping[str, Route]]] = {
         HTTPMethod.GET: Route(show_schedule, _SCHEDULE),
         HTTPMethod.DELETE: Route(delete_schedule, _SCHEDULE),
     },
+    "/api/schedule/preview": {HTTPMethod.GET: Route(preview_schedule, (*_SCHEDULE, *_RULE))},
+    "/api/schedule/change": {HTTPMethod.POST: Route(change_schedule, _SCHEDULE, _RULE)},
+    "/api/schedule/restore": {HTTPMethod.POST: Route(restore_schedule, _SCHEDULE)},
+    "/api/schedule/add": {HTTPMethod.POST: Route(add_schedule, _SCHEDULE, ("name", *_RULE))},
+    "/api/schedule/run": {HTTPMethod.POST: Route(run_schedule, _SCHEDULE, ("reason",))},
     "/api/schedule/pause": {HTTPMethod.POST: Route(pause_schedule, _SCHEDULE)},
     "/api/schedule/resume": {HTTPMethod.POST: Route(resume_schedule, _SCHEDULE)},
     "/api/workers": {HTTPMethod.GET: Route(list_workers)},

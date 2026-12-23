@@ -80,6 +80,8 @@ class JobEvent(StrEnum):
     """An operator allowed new attempts after a failure."""
     RESOLVED = "resolved"
     """An operator decided what an uncertain outcome was."""
+    RUN_BY_HAND = "run_by_hand"
+    """An operator ran a schedule's job outside its times."""
 
 
 class Resolution(StrEnum):

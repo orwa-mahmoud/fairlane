@@ -108,6 +108,10 @@ class ScheduleNotFoundError(FairlaneError):
         self.name = name
 
 
+class ScheduleConflictError(FairlaneError):
+    """The tenant has a schedule of this name, or the same job at the same times, already."""
+
+
 class IdempotencyConflictError(FairlaneError):
     """An idempotency key was reused for different work."""
 

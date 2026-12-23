@@ -72,6 +72,9 @@ button.icon:hover { color: var(--_ink); }
 select, input:not([type="checkbox"], [type="radio"]) { min-height: 2.125rem; padding: 0 0.625rem; color: inherit; font: inherit;
   border: 1px solid var(--_edge); border-radius: var(--_radius); background: var(--_panel); }
 input:not([type="checkbox"], [type="radio"]) { width: 100%; }
+select { appearance: none; padding-inline-end: 1.75rem; background-repeat: no-repeat; background-size: 0.3125rem 0.3125rem;
+  background-image: linear-gradient(45deg, transparent 50%, var(--_quiet) 50%), linear-gradient(-45deg, transparent 50%, var(--_quiet) 50%);
+  background-position: calc(100% - 1rem) 55%, calc(100% - 0.6875rem) 55%; }
 :is(select, input:not([type="checkbox"], [type="radio"])):focus { outline: 0; border-color: var(--_accent);
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--_accent) 22%, transparent); }
 :is([type="checkbox"], [type="radio"]) { appearance: none; flex: none; width: 1rem; height: 1rem; margin: 0;
@@ -96,6 +99,7 @@ slot[name="brand"]::slotted(*) { flex: none; }
 .tabs [aria-current] { color: var(--_ink); font-weight: 600; }
 .tabs [aria-current]::after { content: ""; position: absolute; inset: auto 0.75rem -1px; height: 2px;
   border-radius: 2px 2px 0 0; background: var(--_accent); }
+.tool svg { display: none; }
 .fresh { margin-inline-start: auto; display: flex; align-items: center; gap: 0.125rem; color: var(--_quiet); }
 .age { display: inline-flex; align-items: center; gap: 0.5rem; margin-inline-end: 0.5rem; font-size: 0.75rem; }
 .age::before { content: ""; width: 0.4375rem; height: 0.4375rem; border-radius: 50%; background: var(--_edge); }
@@ -367,7 +371,7 @@ dialog::backdrop { background: rgb(8 18 14 / 48%); backdrop-filter: blur(2px); }
 dialog form { display: grid; gap: 0.875rem; }
 dialog form > * { margin-inline: 1.25rem; }
 dialog form > h2 { margin-top: 1.25rem; margin-bottom: -0.375rem; }
-dialog form > p:not(.notice) { color: var(--_quiet); }
+dialog form > p:not(.notice) { color: var(--_quiet); text-wrap: pretty; }
 dialog footer { display: flex; justify-content: end; gap: 0.5rem; margin: 0.375rem 0 0; padding: 0.75rem 1.25rem;
   border-top: 1px solid var(--_line); background: color-mix(in oklab, var(--_page) 55%, var(--_panel)); }
 .wide, .periods label { display: grid; gap: 0.3125rem; }
@@ -386,6 +390,22 @@ dialog progress { width: auto; height: 0.4375rem; }
 .keys dd { order: -1; }
 kbd { display: inline-block; min-width: 1.625rem; padding: 0.0625rem 0.4375rem; border: 1px solid var(--_edge); border-bottom-width: 2px;
   border-radius: 5px; background: var(--_page); font: 500 0.75rem/1.4 var(--_font); color: var(--_ink); text-align: center; }
+.recurrence { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0.75rem; align-items: end; }
+.recurrence > :is(.whole, .days) { grid-column: 1 / -1; }
+.recurrence:is([data-key="hours"], [data-key="week"], [data-key="month"]) > .wide:first-child { grid-column: 1 / -1; }
+.code { font-family: ui-monospace, monospace; }
+.days { display: flex; gap: 0.25rem; margin: 0; padding: 0; border: 0; }
+.days legend { padding: 0 0 0.3125rem; font-weight: 500; }
+.days label { position: relative; flex: 1; }
+.days input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
+.days span { display: grid; place-items: center; min-height: 2.125rem; border: 1px solid var(--_edge); border-radius: var(--_radius); }
+.days :checked + span { border-color: var(--_accent); background: var(--_chosen); font-weight: 600; }
+.days :focus-visible + span { outline: 2px solid var(--_accent); outline-offset: 1px; }
+.coming:not(.wrong) { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 0.125rem 0.5rem; min-height: 2.5rem; }
+.coming span { grid-column: 1 / -1; }
+.coming b { color: var(--_ink); font-size: 0.75rem; font-weight: 550; }
+dialog .coming.wrong { color: var(--_bad); }
+.tag { margin-inline-start: 0.375rem; padding: 0.0625rem 0.4375rem; border-radius: 1rem; background: var(--_wash); color: var(--_quiet); font-size: 0.75rem; }
 .periods { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
 
 /* A list with less room, also beside an open job. */
@@ -419,6 +439,9 @@ kbd { display: inline-block; min-width: 1.625rem; padding: 0.0625rem 0.4375rem; 
   .tabs [aria-current]::after { inset-inline: 0.5rem; }
   .fresh .keys-help, .age, slot[name="brand"], .is-tenant:has(i), .is-owner:has(i) { display: none !important; }
   .fresh button { white-space: nowrap; }
+  .tool { width: 2.25rem; padding: 0; }
+  .tool svg { display: block; margin: auto; }
+  .tool span { display: none; }
   .activity { grid-template-columns: minmax(0, 1fr); gap: 0.25rem; }
   .activity figcaption { grid-row: auto; display: flex; flex-wrap: wrap; gap: 0 0.75rem; padding-bottom: 0.375rem; }
   .activity h2 { padding: 0; }

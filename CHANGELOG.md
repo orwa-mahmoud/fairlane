@@ -12,6 +12,8 @@ Background jobs for asyncio in the database your application already uses.
 - An admin page to see and repair jobs, with search, dates, sorting and pages: on its own with a
   password, inside your app with your own login and rules, or as a web component in React, Angular
   and Vue. Its API is open to your own frontend.
+- Schedules that an admin can change, repeat at more times or run once, from the page, the command
+  line or `Client`. `disabled` and `FAIRLANE_UI_DISABLED` switch any action of the page off.
 - Live updates of the page, and `client.changes()` to send them over a live connection of your own.
 - Progress of a running job, as a percent and a text.
 - A tenant and an owner for each job, both optional.

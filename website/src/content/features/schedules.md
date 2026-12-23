@@ -31,6 +31,26 @@ fairlane schedules preview "30 8 * * MON-FRI" Europe/London
 
 The command prints the coming runs in UTC.
 
+## Change it without a deployment
+
+```python
+await client.change_schedule("daily", tenant="acme", rule="0 */8 * * *", zone="Europe/London")
+await client.add_schedule("daily at two", copy_of="daily", tenant="acme", rule="0 14 * * *", zone="Europe/London")
+await client.run_schedule("daily", tenant="acme", actor="ada")
+```
+
+| Method | What it does |
+| --- | --- |
+| `change_schedule` | Other times, which stay in force when your application calls `schedule` again |
+| `restore_schedule` | Back to the times that your application gave |
+| `add_schedule` | More times for the same job. It gets the input of the first schedule, and also a new one |
+| `run_schedule` | One run now. The schedule goes on as before |
+
+An admin can do the same in the [browser](/features/admin-page/#change-when-a-job-runs), if you allow it. The commands are `fairlane schedules
+change`, `restore`, `add` and `run`.
+
+Deleting a schedule leaves the ones added to it in place.
+
 ## When clocks change
 
 A fixed time still runs once on the days when clocks change. If the clocks skip it, it runs at the change. If

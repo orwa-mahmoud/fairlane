@@ -37,6 +37,8 @@ from fairlane.ui.live import Live
 ADMIN_VARIABLES: Final = ("FAIRLANE_UI_USER", "FAIRLANE_UI_PASSWORD")
 """The environment variables with the name and the password for the admin page."""
 DEFAULT_USER: Final = "admin"
+DISABLED_VARIABLE: Final = "FAIRLANE_UI_DISABLED"
+"""The environment variable that names what nobody may do on the admin page, with commas."""
 
 JOB_COLUMNS = ("id", "kind", "state", "lane", "attempts", "due_at", "error")
 SCHEDULE_COLUMNS = ("name", "kind", "rule", "zone", "paused", "next_run_at")
@@ -100,7 +102,10 @@ async def serve_ui(client: Client, arguments: Namespace) -> Answer:
     if not password:
         raise ConfigurationError(f"Set a password for the admin page in {ADMIN_VARIABLES[1]}.")
     admin = Admin(name=name or DEFAULT_USER, password=password, sees_data=not arguments.hide_data)
-    server = web_server(protected_page(client, admin, live=Live(arguments.live)))
+    names = (name.strip() for name in os.environ.get(DISABLED_VARIABLE, "").split(","))
+    disabled = [name for name in names if name]
+    page = protected_page(client, admin, disabled=disabled, live=Live(arguments.live))
+    server = web_server(page)
     await client.check_schema()
     listening = open_socket(arguments.host, arguments.port)
 
@@ -231,6 +236,39 @@ async def resume_schedule(client: Client, arguments: Namespace) -> Answer:
     stored = await client.resume_schedule(arguments.name, tenant=arguments.tenant)
     document = schedule_document(stored)
     return Answer(document, f"Resumed {arguments.name}. Next run: {document['next_run_at']}.")
+
+
+async def change_schedule(client: Client, arguments: Namespace) -> Answer:
+    stored = await client.change_schedule(
+        arguments.name, tenant=arguments.tenant, rule=arguments.rule, zone=arguments.zone
+    )
+    document = schedule_document(stored)
+    return Answer(document, f"Changed {arguments.name}. Next run: {document['next_run_at']}.")
+
+
+async def restore_schedule(client: Client, arguments: Namespace) -> Answer:
+    stored = await client.restore_schedule(arguments.name, tenant=arguments.tenant)
+    document = schedule_document(stored)
+    return Answer(document, f"Restored {arguments.name}. Next run: {document['next_run_at']}.")
+
+
+async def add_schedule(client: Client, arguments: Namespace) -> Answer:
+    stored = await client.add_schedule(
+        arguments.name,
+        copy_of=arguments.copy_of,
+        tenant=arguments.tenant,
+        rule=arguments.rule,
+        zone=arguments.zone,
+    )
+    document = schedule_document(stored)
+    return Answer(document, f"Added {arguments.name}. Next run: {document['next_run_at']}.")
+
+
+async def run_schedule(client: Client, arguments: Namespace) -> Answer:
+    submitted = await client.run_schedule(
+        arguments.name, tenant=arguments.tenant, actor=arguments.actor, reason=arguments.reason
+    )
+    return Answer({"job_id": submitted.job_id}, f"Submitted job {submitted.job_id}.")
 
 
 async def delete_schedule(client: Client, arguments: Namespace) -> Answer:

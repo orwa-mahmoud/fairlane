@@ -111,11 +111,20 @@ For one job, tenant and owner come from the database and never from the request,
 | `cancel` | Cancel a job, or ask a running one to stop |
 | `resolve` | Say what happened to an [uncertain job](/features/uncertain-jobs/) |
 | `pause_schedule` | Pause a schedule and resume it |
+| `change_schedule` | Give a schedule other times, or go back to your app's |
+| `add_schedule` | Run the job of an existing schedule at more times |
+| `run_schedule` | Run the job of a schedule once, now |
 | `delete_schedule` | End a schedule |
 | `clean_up` | Count and delete finished work that is old enough |
 
 Fairlane has no roles of its own. The page shows only the buttons that the guard allows, and the API asks the guard again when one is
 pressed.
+
+To switch something off for everybody, name it where you mount the page. The guard is then not asked about it:
+
+```python
+fairlane_ui(client, guard=guard, disabled=["change_schedule", "add_schedule", "run_schedule"])
+```
 
 What a job was given and what it returned can be private. When the guard refuses `view_data`, it never leaves the server.
 The message of an error is part of `view`, so keep private details out of the errors that your handlers raise.

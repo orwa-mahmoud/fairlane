@@ -4,6 +4,7 @@ import base64
 import hmac
 import logging
 import socket
+from collections.abc import Collection
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -74,9 +75,17 @@ class PasswordProtected:
         await self.inside(scope, receive, send)
 
 
-def protected_page(client: Client, admin: Admin, *, live: Live = Live.POLL) -> Application:
+def protected_page(
+    client: Client,
+    admin: Admin,
+    *,
+    disabled: Collection[Action | str] = (),
+    live: Live = Live.POLL,
+) -> Application:
     """Return the page and its API for one admin, for any server that speaks ASGI."""
-    return PasswordProtected(fairlane_ui(client, guard=admin.guard, live=live), admin)
+    return PasswordProtected(
+        fairlane_ui(client, guard=admin.guard, disabled=disabled, live=live), admin
+    )
 
 
 def open_socket(host: str, port: int) -> socket.socket:

@@ -373,7 +373,8 @@ class Client:
 
         ``rule`` is a cron rule with five fields, in the named time ``zone``. An application can
         call this on every start: storing the same rule again keeps the next run and catches up
-        on missed ones, while a changed rule counts from now.
+        on missed ones, while a changed rule counts from now. Times that ``change_schedule`` set
+        stay in force.
         """
         submission = self._submission(
             job,
@@ -413,6 +414,48 @@ class Client:
         resumed = await self.store.pause_schedule(name, tenant=tenant, paused=False)
         self.wake()
         return resumed
+
+    async def change_schedule(
+        self, name: str, *, tenant: str | None = None, rule: str, zone: str
+    ) -> StoredSchedule:
+        """Run a schedule at other times, from now on.
+
+        They stay in force when the application calls ``schedule`` again, until
+        ``restore_schedule`` goes back to the application's own.
+        """
+        recurrence = Recurrence.parse(rule, zone)
+        changed = await self.store.change_schedule(name, tenant=tenant, recurrence=recurrence)
+        self.wake()
+        return changed
+
+    async def restore_schedule(self, name: str, *, tenant: str | None = None) -> StoredSchedule:
+        """Run a schedule at the times the application gave it."""
+        restored = await self.store.change_schedule(name, tenant=tenant, recurrence=None)
+        self.wake()
+        return restored
+
+    async def add_schedule(
+        self, name: str, *, copy_of: str, tenant: str | None = None, rule: str, zone: str
+    ) -> StoredSchedule:
+        """Run the job of the schedule ``copy_of`` at more times, as a schedule of its own.
+
+        It gets the same input, and also the new one when the application changes it.
+        """
+        recurrence = Recurrence.parse(rule, zone)
+        added = await self.store.add_schedule(
+            name, tenant=tenant, copy_of=copy_of, recurrence=recurrence
+        )
+        self.wake()
+        return added
+
+    async def run_schedule(
+        self, name: str, *, tenant: str | None = None, actor: str, reason: str | None = None
+    ) -> Submitted:
+        """Run a schedule's job once, now. The schedule itself goes on as before."""
+        action = OperatorAction(actor=actor, reason=reason)
+        submitted = await self.store.run_schedule(name, tenant=tenant, action=action)
+        self.wake()
+        return submitted
 
     async def delete_schedule(self, name: str, *, tenant: str | None = None) -> None:
         """End a schedule. Cancel jobs it already submitted with ``cancel``."""

@@ -2,6 +2,8 @@
 
 import { number } from "./format.js";
 import { html } from "./html.js";
+import { select, timesFields } from "./recurrence.js";
+import { scheduleKey } from "./others.js";
 
 /** @typedef {import("./fairlane-ui.js").View} View */
 
@@ -117,6 +119,22 @@ const outcomeOfMany = (action, { total, done, changed, refused, running, finishe
   };
 };
 
+const NO_SCHEDULES =
+  "There are no schedules to choose from. Your app adds one with client.schedule.";
+
+/** Which registered job it is about, unless that is clear. @param {NonNullable<View["question"]>} question */
+const chooseSchedule = ({ choices, schedule }) =>
+  choices &&
+  select(
+    "schedule",
+    "Job",
+    choices.map((each) => [
+      scheduleKey(each),
+      each.tenant === null ? each.name : `${each.name} (${each.tenant})`,
+    ]),
+    schedule ? scheduleKey(schedule) : "",
+  );
+
 /** @type {[string, string][]} */
 const KEYS = [
   ["/", "Go to the search"],
@@ -181,9 +199,50 @@ const QUESTIONS = {
     `,
     confirm: "Save",
   }),
+  run_schedule: (question) =>
+    question.choices?.length === 0
+      ? { title: "Run a job now", text: NO_SCHEDULES, back: "Close" }
+      : {
+          title: question.choices ? "Run a job now" : `Run ${question.schedule?.name} now?`,
+          text: "It runs once, with the input that your app gave it. Its schedule stays as it is.",
+          body: html`${chooseSchedule(question)} ${reason}`,
+          confirm: "Run now",
+        },
+  change_schedule: ({ schedule, times, runs, wrong }) => ({
+    title: `When does ${schedule?.name} run?`,
+    text: "These times stay in force when your app starts again.",
+    body: times && timesFields(times, { runs, wrong }),
+    confirm: "Save times",
+  }),
+  add_schedule: (question) =>
+    question.choices?.length === 0
+      ? { title: "Add times", text: NO_SCHEDULES, back: "Close" }
+      : {
+          title: question.choices ? "Add times" : `Add times for ${question.schedule?.name}`,
+          text: "The job runs at these times too, with the input that your app gave it.",
+          body: html`
+            ${chooseSchedule(question)}
+            <label class="wide">
+              <span>Name of the new schedule</span>
+              <input
+                name="name"
+                value="${question.name}"
+                maxlength="100"
+                autocomplete="off"
+                required
+              />
+            </label>
+            ${question.times && timesFields(question.times, question)}
+          `,
+          confirm: "Add",
+        },
   delete_schedule: ({ schedule }) => ({
     title: `Delete the schedule ${schedule?.name}?`,
-    text: "It submits no more jobs. Jobs that it has already submitted still run.",
+    text:
+      "It submits no more jobs. Jobs that it has already submitted still run." +
+      (schedule?.copy_of
+        ? ""
+        : " If your app saves this schedule when it starts, it comes back then. Pause it to stop it for good."),
     confirm: "Delete schedule",
     danger: true,
   }),

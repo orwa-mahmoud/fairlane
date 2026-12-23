@@ -212,6 +212,16 @@ async def test_schedules_are_managed_by_name(operator: Operator, client: Client)
     )
     assert (await operator.ok("schedules", "pause", "daily", *TENANT))["paused"]
     assert not (await operator.ok("schedules", "resume", "daily", *TENANT))["paused"]
+    late = ("0 17 * * *", "Asia/Dubai")
+    changed = await operator.ok("schedules", "change", "daily", *late, *TENANT)
+    assert (changed["rule"], changed["app_rule"]) == ("0 17 * * *", "0 9 * * *")
+    assert (await operator.ok("schedules", "restore", "daily", *TENANT))["rule"] == "0 9 * * *"
+    second = ("schedules", "add", "second", "--copy-of", "daily", *late, *TENANT)
+    assert (await operator.ok(*second))["copy_of"] == "daily"
+    assert (await operator.run(*second)).code == 4
+    ran = await operator.ok("schedules", "run", "second", *TENANT, *ORLA)
+    assert (await operator.ok("show", ran["job_id"], *TENANT))["kind"] == "reply"
+    await operator.ok("schedules", "delete", "second", *TENANT)
     await operator.ok("schedules", "delete", "daily", *TENANT)
     assert (await operator.ok("schedules", "list", *TENANT))["schedules"] == []
     assert (await operator.run("schedules", "delete", "daily", *TENANT)).code == 3

@@ -85,3 +85,7 @@ class StoredSchedule:
     """The schedule as it was saved."""
     next_run_at: datetime
     """When it submits its next job."""
+    app_recurrence: Recurrence | None = None
+    """When the application wants it to run, while an operator's times are in force instead."""
+    copy_of: str | None = None
+    """The application's schedule whose job this one runs, if an operator added it."""

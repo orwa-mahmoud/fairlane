@@ -76,7 +76,7 @@ def history_document(entry: HistoryEntry) -> Document:
 
 
 def schedule_document(stored: StoredSchedule) -> Document:
-    schedule = stored.schedule
+    schedule, app = stored.schedule, stored.app_recurrence
     return {
         "name": schedule.name,
         "tenant": schedule.submission.tenant,
@@ -84,6 +84,9 @@ def schedule_document(stored: StoredSchedule) -> Document:
         "kind": schedule.submission.kind,
         "rule": schedule.recurrence.rule,
         "zone": schedule.recurrence.zone,
+        "app_rule": app and app.rule,
+        "app_zone": app and app.zone,
+        "copy_of": stored.copy_of,
         "missed": schedule.missed.value,
         "paused": schedule.paused,
         "next_run_at": _time(stored.next_run_at),

@@ -26,6 +26,12 @@ class Action(StrEnum):
     """Say what really happened to an uncertain job."""
     PAUSE_SCHEDULE = "pause_schedule"
     """Pause a schedule or resume it."""
+    CHANGE_SCHEDULE = "change_schedule"
+    """Give a schedule other times, or go back to the application's."""
+    ADD_SCHEDULE = "add_schedule"
+    """Run the job of an existing schedule at more times."""
+    RUN_SCHEDULE = "run_schedule"
+    """Run a schedule's job once, now."""
     DELETE_SCHEDULE = "delete_schedule"
     """End a schedule."""
     CLEAN_UP = "clean_up"
@@ -61,17 +67,32 @@ class Whose:
 EVERYONE: Final = Whose(ALL, ALL)
 
 
+def actions_named(names: Iterable[str]) -> frozenset[Action]:
+    """Read the names of actions, so that a wrong one is reported at the start."""
+    named = list(names)
+    for name in named:
+        if name not in tuple(Action):
+            raise ConfigurationError(
+                f"There is no action {name!r}. Choose from: {', '.join(Action)}."
+            )
+    return frozenset(map(Action, named))
+
+
 @dataclass(frozen=True, slots=True)
 class Access:
     """What the user behind one request may do."""
 
     guard: Guard
     request: Request
+    disabled: frozenset[Action] = frozenset()
+    """What nobody may do. The guard is not asked."""
     answers: dict[tuple[Action, Whose], str | None] = field(default_factory=dict)
     """What the guard has said. A request about many jobs asks once for each tenant and owner."""
 
     async def user(self, action: Action, whose: Whose) -> str | None:
         """Return the user's name when the guard allows the action, and None when it refuses."""
+        if action in self.disabled:
+            return None
         if (action, whose) not in self.answers:
             self.answers[action, whose] = await self._ask(action, whose)
         return self.answers[action, whose]

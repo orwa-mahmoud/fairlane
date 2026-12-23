@@ -25,6 +25,7 @@ from fairlane.errors import (
     InvalidJobError,
     InvalidTransitionError,
     JobNotFoundError,
+    ScheduleConflictError,
     ScheduleNotFoundError,
     StaleJobError,
     StoreError,
@@ -54,6 +55,7 @@ _EXIT_CODES: Final[tuple[tuple[type[Exception], int], ...]] = (
     (StaleJobError, EXIT_REFUSED),
     (InvalidTransitionError, EXIT_REFUSED),
     (IdempotencyConflictError, EXIT_REFUSED),
+    (ScheduleConflictError, EXIT_REFUSED),
     (StoreError, EXIT_DATABASE),
     (ConfigurationError, EXIT_CONFIGURATION),
     (InvalidJobError, EXIT_CONFIGURATION),
@@ -241,18 +243,33 @@ def _add_schedules(group: "Group") -> None:
     for name, run, summary in (
         ("pause", commands.pause_schedule, "stop a schedule until it is resumed"),
         ("resume", commands.resume_schedule, "restart a schedule from now"),
+        ("restore", commands.restore_schedule, "go back to the times the application gave"),
+        ("run", commands.run_schedule, "run a schedule's job once, now"),
         ("delete", commands.delete_schedule, "end a schedule"),
     ):
         action = _add(actions, name, run, summary)
         action.add_argument("name", metavar="NAME", help="the name of the schedule")
         _tenant(action)
+        if run is commands.run_schedule:
+            _actor(action)
+    change = _add(actions, "change", commands.change_schedule, "run a schedule at other times")
+    change.add_argument("name", metavar="NAME", help="the name of the schedule")
+    _rule(_tenant(change))
+    add = _add(actions, "add", commands.add_schedule, "run a schedule's job at more times")
+    add.add_argument("name", metavar="NAME", help="a new name")
+    add.add_argument("--copy-of", required=True, metavar="SCHEDULE", help="whose job to run")
+    _rule(_tenant(add))
     preview = actions.add_parser(
         "preview", help="show when a rule would run", description="show when a rule would run"
     )
-    preview.add_argument("rule", metavar="RULE", help="for example '30 8 * * MON-FRI'")
-    preview.add_argument("zone", metavar="ZONE", help="for example Europe/London")
+    _rule(preview)
     preview.add_argument("--count", type=int, default=5, help="how many runs to show")
     preview.set_defaults(run=None)
+
+
+def _rule(command: ArgumentParser) -> None:
+    command.add_argument("rule", metavar="RULE", help="for example '30 8 * * MON-FRI'")
+    command.add_argument("zone", metavar="ZONE", help="for example Europe/London")
 
 
 def _add_cleanup(group: "Group") -> None:
@@ -281,7 +298,8 @@ def _add_ui(group: "Group") -> None:
     name, password = commands.ADMIN_VARIABLES
     page.description = (
         f"{summary}. Set a password in {password}, and a name in {name} if it is not to be "
-        f"{commands.DEFAULT_USER}."
+        f"{commands.DEFAULT_USER}. Name what nobody may do in {commands.DISABLED_VARIABLE}, for "
+        "example change_schedule,add_schedule."
     )
     page.add_argument(
         "--host", default="127.0.0.1", help="the address to listen on, 0.0.0.0 for every one"

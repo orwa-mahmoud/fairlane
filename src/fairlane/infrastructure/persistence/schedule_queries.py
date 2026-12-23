@@ -3,15 +3,18 @@
 import logging
 from abc import abstractmethod
 from collections.abc import Sequence
+from dataclasses import replace
+from typing import Literal
 
-from fairlane.domain.jobs.entities import All, JobSubmission, Lane
-from fairlane.domain.jobs.ports import Submitted
+from fairlane.domain.jobs.entities import All, Job, JobEvent, JobSubmission, Lane
+from fairlane.domain.jobs.ports import OperatorAction, Submitted
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
 from fairlane.errors import (
     ConfigurationError,
     DuplicateRowError,
     IdempotencyConflictError,
+    ScheduleConflictError,
     ScheduleNotFoundError,
     StoreConflictError,
 )
@@ -36,51 +39,107 @@ class ScheduleQueries(SqlBase):
     async def _enqueue(self, session: Session, job: JobSubmission) -> Submitted:
         """Store one job in the session's transaction."""
 
+    @abstractmethod
+    async def _load(self, session: Session, job_id: str) -> Job:
+        """Read one job."""
+
+    @abstractmethod
+    async def _record(
+        self, session: Session, job: Job, event: JobEvent, now: int, actor: str, *, note: str | None
+    ) -> None:
+        """Add an entry to a job's history."""
+
     async def put_schedule(self, schedule: Schedule) -> StoredSchedule:
         async def work(session: Session) -> StoredSchedule:
-            job, rule = schedule.submission, schedule.recurrence
-            tenant = tenant_value(job.tenant)
+            tenant = tenant_value(schedule.submission.tenant)
             now = from_micros(await self._now(session))
             found = await self._lock_schedule(session, schedule.name, tenant)
-            if found is None or found.schedule.recurrence != rule:
-                next_run_at = schedule.next_run(now)
+            stored = StoredSchedule(schedule=schedule, next_run_at=schedule.next_run(now))
+            if found is None:
+                try:
+                    await self._insert_schedule(session, stored)
+                except DuplicateRowError as exc:
+                    raise StoreConflictError(
+                        "The schedule was created at the same moment."
+                    ) from exc
             else:
-                next_run_at = found.next_run_at
-            if found is not None:
-                await session.run(
-                    "DELETE FROM fairlane_schedules WHERE tenant = ? AND name = ?",
-                    tenant,
-                    schedule.name,
-                )
-            paused = schedule.paused if found is None else found.schedule.paused
-            try:
-                await session.run(
-                    "INSERT INTO fairlane_schedules (tenant, name, cron_rule, zone, missed, kind,"
-                    " payload_version, payload, lane, priority, cpu_millicores, memory_mib,"
-                    " processes, max_attempts, ordering_key, paused, next_run_at, owner)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    tenant,
-                    schedule.name,
-                    rule.rule,
-                    rule.zone,
-                    schedule.missed.value,
-                    job.kind,
-                    job.payload_version,
-                    job.payload,
-                    job.lane.value,
-                    job.priority,
-                    job.demand.cpu_millicores,
-                    job.demand.memory_mib,
-                    job.demand.processes,
-                    job.max_attempts,
-                    job.ordering_key,
-                    int(paused),
-                    to_micros(next_run_at),
-                    job.owner,
-                )
-            except DuplicateRowError as exc:
-                raise StoreConflictError("The schedule was created at the same moment.") from exc
+                values = _values(_put_over(found, stored))
+                await self._write_schedules(session, values, "name", schedule.name, tenant)
+            await self._write_schedules(
+                session, _job_values(schedule), "copy_of", schedule.name, tenant
+            )
             return await self._load_schedule(session, schedule.name, tenant)
+
+        return await self._transact(work)
+
+    async def change_schedule(
+        self, name: str, *, tenant: str | None, recurrence: Recurrence | None
+    ) -> StoredSchedule:
+        async def work(session: Session) -> StoredSchedule:
+            stored = tenant_value(tenant)
+            found = await self._lock_schedule(session, name, stored)
+            if found is None:
+                raise ScheduleNotFoundError(name, tenant=tenant)
+            current = found.schedule.recurrence
+            # An operator's own schedule has no other times to go back to.
+            app = None if found.copy_of else found.app_recurrence or current
+            wanted = recurrence or app or current
+            if wanted == current:
+                return found
+            await self._refuse_same_times(session, stored, found.copy_of or name, name, wanted)
+            changed = replace(found.schedule, recurrence=wanted)
+            now = from_micros(await self._now(session))
+            kept = None if app == wanted else app
+            await session.run(
+                "UPDATE fairlane_schedules SET cron_rule = ?, zone = ?, app_rule = ?,"
+                " app_zone = ?, next_run_at = ? WHERE tenant = ? AND name = ?",
+                wanted.rule,
+                wanted.zone,
+                kept and kept.rule,
+                kept and kept.zone,
+                to_micros(changed.next_run(now)),
+                stored,
+                name,
+            )
+            return await self._load_schedule(session, name, stored)
+
+        return await self._transact(work)
+
+    async def add_schedule(
+        self, name: str, *, tenant: str | None, copy_of: str, recurrence: Recurrence
+    ) -> StoredSchedule:
+        async def work(session: Session) -> StoredSchedule:
+            stored = tenant_value(tenant)
+            found = await self._lock_schedule(session, copy_of, stored)
+            if found is None:
+                raise ScheduleNotFoundError(copy_of, tenant=tenant)
+            original = found.copy_of or copy_of
+            await self._refuse_same_times(session, stored, original, name, recurrence)
+            schedule = replace(found.schedule, name=name, recurrence=recurrence, paused=False)
+            next_run_at = schedule.next_run(from_micros(await self._now(session)))
+            added = StoredSchedule(schedule=schedule, next_run_at=next_run_at, copy_of=original)
+            await self._insert_schedule(session, added)
+            return await self._load_schedule(session, name, stored)
+
+        try:
+            return await self._transact(work)
+        except DuplicateRowError as exc:
+            raise ScheduleConflictError(
+                f"There is a schedule named {name!r} already. Choose another name."
+            ) from exc
+
+    async def run_schedule(
+        self, name: str, *, tenant: str | None, action: OperatorAction
+    ) -> Submitted:
+        async def work(session: Session) -> Submitted:
+            rows = await self._schedule_rows(session, name, tenant_value(tenant))
+            if not rows:
+                raise ScheduleNotFoundError(name, tenant=tenant)
+            submitted = await self._enqueue(session, _schedule(rows[0]).schedule.submission)
+            job, now = await self._load(session, submitted.job_id), await self._now(session)
+            event = JobEvent.RUN_BY_HAND
+            await self._record(session, job, event, now, action.actor, note=action.reason)
+            return submitted
 
         return await self._transact(work)
 
@@ -141,7 +200,7 @@ class ScheduleQueries(SqlBase):
             )
         for row in due:
             try:
-                await self._run_schedule(row["name"], row["tenant"])
+                await self._run_due(row["name"], row["tenant"])
             except ConfigurationError:
                 # For example a zone that this host has no data for. The others still run.
                 logger.exception("Schedule %s cannot run on this host.", row["name"])
@@ -154,7 +213,7 @@ class ScheduleQueries(SqlBase):
         next_run_at = upcoming[0]["next_run_at"]
         return None if next_run_at is None else (next_run_at - now) / 1_000_000
 
-    async def _run_schedule(self, name: str, tenant: str) -> None:
+    async def _run_due(self, name: str, tenant: str) -> None:
         async def work(session: Session) -> None:
             # The lock makes competing workers wait, and the fresh row shows what they changed.
             found = await self._lock_schedule(session, name, tenant)
@@ -187,10 +246,104 @@ class ScheduleQueries(SqlBase):
         return await self._load_schedule(session, name, tenant) if locked else None
 
     async def _load_schedule(self, session: Session, name: str, tenant: str) -> StoredSchedule:
-        rows = await session.rows(
+        return _schedule((await self._schedule_rows(session, name, tenant))[0])
+
+    async def _schedule_rows(self, session: Session, name: str, tenant: str) -> Sequence[Row]:
+        return await session.rows(
             "SELECT * FROM fairlane_schedules WHERE tenant = ? AND name = ?", tenant, name
         )
-        return _schedule(rows[0])
+
+    async def _insert_schedule(self, session: Session, stored: StoredSchedule) -> None:
+        values = {
+            "tenant": tenant_value(stored.schedule.submission.tenant),
+            "name": stored.schedule.name,
+            **_values(stored),
+        }
+        columns, marks = ", ".join(values), ", ".join("?" * len(values))
+        statement = ("INSERT INTO fairlane_schedules (", columns, ") VALUES (", marks, ")")
+        await session.run("".join(statement), *values.values())
+
+    async def _write_schedules(
+        self,
+        session: Session,
+        values: dict[str, object],
+        which: Literal["name", "copy_of"],
+        name: str,
+        tenant: str,
+    ) -> None:
+        changes = ", ".join(f"{column} = ?" for column in values)
+        statement = (
+            "UPDATE fairlane_schedules SET ",
+            changes,
+            f" WHERE tenant = ? AND {which} = ?",
+        )
+        await session.run("".join(statement), *values.values(), tenant, name)
+
+    async def _refuse_same_times(
+        self, session: Session, tenant: str, original: str, name: str, wanted: Recurrence
+    ) -> None:
+        """Keep one job from being run twice at each of its times."""
+        rows = await session.rows(
+            "SELECT * FROM fairlane_schedules"
+            " WHERE tenant = ? AND (name = ? OR copy_of = ?) AND name <> ?",
+            tenant,
+            original,
+            original,
+            name,
+        )
+        for other in map(_schedule, rows):
+            if other.schedule.recurrence.same_times(wanted):
+                raise ScheduleConflictError(
+                    f"The schedule {other.schedule.name!r} runs this job at the same times already."
+                )
+
+
+def _values(stored: StoredSchedule) -> dict[str, object]:
+    """Return every column of a schedule but the two that identify it."""
+    schedule, app = stored.schedule, stored.app_recurrence
+    return {
+        "cron_rule": schedule.recurrence.rule,
+        "zone": schedule.recurrence.zone,
+        "paused": int(schedule.paused),
+        "next_run_at": to_micros(stored.next_run_at),
+        "app_rule": app and app.rule,
+        "app_zone": app and app.zone,
+        "copy_of": stored.copy_of,
+        **_job_values(schedule),
+    }
+
+
+def _job_values(schedule: Schedule) -> dict[str, object]:
+    """Return what the application's code decides. An added schedule has the same."""
+    job = schedule.submission
+    return {
+        "missed": schedule.missed.value,
+        "kind": job.kind,
+        "payload_version": job.payload_version,
+        "payload": job.payload,
+        "lane": job.lane.value,
+        "priority": job.priority,
+        "cpu_millicores": job.demand.cpu_millicores,
+        "memory_mib": job.demand.memory_mib,
+        "processes": job.demand.processes,
+        "max_attempts": job.max_attempts,
+        "ordering_key": job.ordering_key,
+        "owner": job.owner,
+    }
+
+
+def _put_over(found: StoredSchedule, wanted: StoredSchedule) -> StoredSchedule:
+    """Keep what an operator decided, and the next run while the times stay the same."""
+    app = wanted.schedule.recurrence
+    schedule = replace(wanted.schedule, paused=found.schedule.paused)
+    if found.app_recurrence is not None:
+        schedule = replace(schedule, recurrence=found.schedule.recurrence)
+    unchanged = schedule.recurrence == found.schedule.recurrence
+    return StoredSchedule(
+        schedule=schedule,
+        next_run_at=found.next_run_at if unchanged else wanted.next_run_at,
+        app_recurrence=None if app == schedule.recurrence else app,
+    )
 
 
 def _schedule(row: Row) -> StoredSchedule:
@@ -213,4 +366,10 @@ def _schedule(row: Row) -> StoredSchedule:
         missed=Missed(row["missed"]),
         paused=bool(row["paused"]),
     )
-    return StoredSchedule(schedule=schedule, next_run_at=from_micros(row["next_run_at"]))
+    app_rule = row["app_rule"]
+    return StoredSchedule(
+        schedule=schedule,
+        next_run_at=from_micros(row["next_run_at"]),
+        app_recurrence=None if app_rule is None else Recurrence.parse(app_rule, row["app_zone"]),
+        copy_of=row["copy_of"],
+    )

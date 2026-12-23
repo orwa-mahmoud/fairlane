@@ -44,6 +44,9 @@
  * @property {string} kind
  * @property {string} rule
  * @property {string} zone
+ * @property {string | null} app_rule The app's own rule, while an operator's is in force.
+ * @property {string | null} app_zone
+ * @property {string | null} copy_of The schedule that an operator added this one to.
  * @property {string} missed
  * @property {boolean} paused
  * @property {string | null} next_run_at

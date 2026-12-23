@@ -108,6 +108,11 @@ They are below the address of the mount, for example `/admin/jobs/api/jobs`.
 | `api/schedules` | GET | whose | |
 | `api/schedule` | GET, DELETE | `name`, `tenant` | |
 | `api/schedule/pause`, `api/schedule/resume` | POST | `name`, `tenant` | |
+| `api/schedule/preview` | GET | `name`, `tenant`, `rule`, `zone` | |
+| `api/schedule/change` | POST | `name`, `tenant` | `rule`, `zone` |
+| `api/schedule/restore` | POST | `name`, `tenant` | |
+| `api/schedule/add` | POST | `name`, `tenant` | `name`, `rule`, `zone` |
+| `api/schedule/run` | POST | `name`, `tenant` | `reason` |
 | `api/workers` | GET | | |
 | `api/clean-up`, `api/clean-up/preview` | POST | `tenant` or `all_tenants` | `succeeded_days`, `failed_days`, `history_days`, `key_days` |
 
@@ -130,6 +135,8 @@ They are below the address of the mount, for example `/admin/jobs/api/jobs`.
 - `jobs` is a list of up to 100 jobs, each with its `id`, `tenant` and `generation`. The answer has a line for each one, with its new state
   or the reason why it was left as it is. The guard is asked about each job.
 - `reason` is optional and goes into the [history](/features/job-history/).
+- `api/schedule/add` runs the job of the schedule in the address at more times, under the name in the body. `api/schedule/run` answers with
+  the `job_id`. A schedule whose times were changed has the app's own in `app_rule` and `app_zone`, and an added one names the first in `copy_of`.
 - `outcome` is `continue`, `repeat`, `succeeded` or `failed`. The [page on uncertain jobs](/features/uncertain-jobs/) says what each one means.
 
 ## When something is refused
@@ -145,7 +152,7 @@ The answer has a status and one sentence that you can show to the user:
 | 400 | A field is missing, misspelled or wrong |
 | 403 | The guard said no, or the request came from another website |
 | 404 | There is no such job or schedule |
-| 409 | The job changed, or its state does not allow this |
+| 409 | The job changed, its state does not allow this, or the schedule's name or times are taken |
 | 503 | The database did not answer |
 
 A user who may see only some of a tenant's jobs gets 403 for a job that does not exist too, so the answer gives nothing away.

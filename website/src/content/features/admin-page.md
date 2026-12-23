@@ -24,6 +24,7 @@ Open `http://127.0.0.1:8000/` and log in as `admin`. Without a password the comm
 | --- | --- |
 | `FAIRLANE_UI_PASSWORD` | The password. It has no default |
 | `FAIRLANE_UI_USER` | The name to log in with, `admin` if you leave it out |
+| `FAIRLANE_UI_DISABLED` | Actions that nobody may take, with commas between them. See [what to switch off](#can-i-switch-parts-of-it-off) |
 | `--host` | The address to listen on, `127.0.0.1` if you leave it out |
 | `--port` | The port, `8000` if you leave it out |
 | `--hide-data` | Never send what a job was given or what it returned |
@@ -37,7 +38,7 @@ The page needs the tables, so run `fairlane migrate` first. It does not need a r
 | --- | --- | --- |
 | Jobs | How many are waiting, running, failed or uncertain, what ended in the last hour, and a list to search by id, kind, error, tenant, owner and time | Retry and cancel, one or many |
 | One job | Its [progress](/features/progress/), its history, why it waits, and its error | Retry, cancel or resolve it, and open its data |
-| Schedules | The rule, the time zone and the next run | Pause, resume and delete |
+| Schedules | When each one runs, its time zone and the next run | Change its times, add more, run it once, pause, resume and delete |
 | Workers | Which are alive and how busy they are | |
 | Clean-up | How much finished work is old enough to delete | Delete it |
 
@@ -58,6 +59,37 @@ reason why they failed. Choose the reason, choose the whole list, and press **Ru
 
 The page works through the list and says how each part ended: which jobs run again, and which were left alone because they have changed in
 the meantime. You can stop at any time. If the server fails half way, **Go on** continues with the next job.
+
+## Run a job once
+
+Press **Run a job…** above the list, choose one of your [schedules](/features/schedules/), for example `clean-files`, and press **Run now**. The job runs once with the
+input that your app gave it. The schedule goes on as before, and the history of the job says who ran it.
+
+## Change when a job runs
+
+![Adding times to the schedule clean-files: every day at 14:00 in UTC, with its next three runs. The list behind shows clean-files every 15 minutes, a line added at 13:00, and a daily report from Monday to Friday.](../../images/admin-schedules.png)
+
+Open a schedule and press **Change times…**. Choose every few minutes or hours, a time of the day, days of the week, a day of the month, or
+write a cron rule. The next three runs are shown before you save.
+
+- **Your times stay.** They are in force when your app starts again with its own. The page shows both, and **Go back to them** returns to
+  your app's times.
+- **More times for one job.** **Add times…** gives a job a second line, such as one at 13:00 and one at 14:00. Both get the same input.
+  When your app changes the input, both get the new one.
+- **Only what your app has registered.** You choose from its schedules. Nobody can type the name of a job or its input.
+
+One job cannot have the same times twice.
+
+## Can I switch parts of it off?
+
+Yes. Name the actions that nobody may take:
+
+```sh
+export FAIRLANE_UI_DISABLED=change_schedule,add_schedule,run_schedule
+```
+
+The page then has no buttons for them and the API refuses them. The [list of actions](/features/admin-page-in-your-app/#which-actions-are-there) has
+every name. In your own app the same setting is `disabled`, and your guard can decide for each user.
 
 ## Send a colleague what you see
 

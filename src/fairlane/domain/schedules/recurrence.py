@@ -91,6 +91,15 @@ class Recurrence:
             raise ConfigurationError(f"{rule!r} names a day that no month has.")
         return recurrence
 
+    def same_times(self, other: Self) -> bool:
+        """Tell whether both run at the same times, however their rules are written."""
+        return self._times == other._times
+
+    @property
+    def _times(self) -> tuple[object, ...]:
+        days = (self._days, self._months, self._weekdays, self._either_day)
+        return (self.zone, self._minutes, self._hours, self._every_hour, *days)
+
     def after(self, instant: datetime) -> Iterator[datetime]:
         """Yield every run later than ``instant``, in order and in UTC."""
         zone = _zone(self.zone)

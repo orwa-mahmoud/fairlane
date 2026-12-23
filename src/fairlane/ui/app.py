@@ -12,7 +12,7 @@ from fairlane.errors import (
 )
 from fairlane.sdk.client import Client
 from fairlane.sdk.documents import Document
-from fairlane.ui.access import Access, Guard
+from fairlane.ui.access import Access, Action, Guard, actions_named
 from fairlane.ui.api import ROUTES, STATUS_OF, Call, Route
 from fairlane.ui.fields import Body, Query
 from fairlane.ui.live import Live, Stream
@@ -33,7 +33,12 @@ logger = logging.getLogger("fairlane.ui")
 
 
 def fairlane_ui(
-    client: Client, *, guard: Guard, origins: Collection[str] = (), live: Live = Live.POLL
+    client: Client,
+    *,
+    guard: Guard,
+    disabled: Collection[Action | str] = (),
+    origins: Collection[str] = (),
+    live: Live = Live.POLL,
 ) -> Application:
     """Return the admin page and its API as an ASGI application, to mount at your own address.
 
@@ -42,6 +47,9 @@ def fairlane_ui(
 
     ``guard`` is asked before every action whether the user behind the request may take it. An
     error that it raises goes on to your framework, so it can also send a user to your login.
+
+    ``disabled`` names actions that nobody may take, whatever the guard says, such as
+    ``["change_schedule", "add_schedule", "run_schedule"]``. The page does not show them.
 
     Requests that a page of another website sends are refused. When your own pages have another
     address than the API, name theirs in ``origins``, such as ``https://app.example.com``.
@@ -58,13 +66,14 @@ def fairlane_ui(
             )
     if live not in tuple(Live):
         raise ConfigurationError(f"live must be one of: {', '.join(Live)}.")
-    return _AdminApi(client, guard, frozenset(origins), Live(live))
+    return _AdminApi(client, guard, actions_named(disabled), frozenset(origins), Live(live))
 
 
 @dataclass(frozen=True, slots=True)
 class _AdminApi:
     client: Client
     guard: Guard
+    disabled: frozenset[Action]
     origins: frozenset[str]
     live: Live
 
@@ -104,7 +113,7 @@ class _AdminApi:
         route = _route(request)
         query = Query(request.scope.get("query_string") or b"", route.query)
         body = Body(await read_body(request, receive), route.body)
-        access = Access(self.guard, request)
+        access = Access(self.guard, request, self.disabled)
         return await route.answer(
             Call(client=self.client, access=access, query=query, body=body, live=self.live)
         )

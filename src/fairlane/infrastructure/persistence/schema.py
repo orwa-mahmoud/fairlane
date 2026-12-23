@@ -182,6 +182,10 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
         # The index above finds the running jobs, and there are never many of them.
         "DROP INDEX fairlane_jobs_leased{of_jobs}",
         "ALTER TABLE fairlane_schedules ADD owner {name} NULL",
+        # The application's own rule and zone, while an operator's are in force.
+        "ALTER TABLE fairlane_schedules ADD app_rule {key} NULL",
+        "ALTER TABLE fairlane_schedules ADD app_zone {name} NULL",
+        "ALTER TABLE fairlane_schedules ADD copy_of {name} NULL",
         "ALTER TABLE fairlane_jobs ADD progress {text} NULL",
     ),
 }
