@@ -67,6 +67,7 @@ class Options:
 class Site:
     """Where a trial runs."""
 
+    engine: str
     url: str
     options: Options
     seed: int

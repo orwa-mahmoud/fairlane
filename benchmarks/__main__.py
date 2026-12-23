@@ -111,6 +111,7 @@ async def _trial(
         await database.create()
         try:
             site = Site(
+                engine=arguments.engine,
                 url=database.url,
                 options=options,
                 seed=arguments.seed,
