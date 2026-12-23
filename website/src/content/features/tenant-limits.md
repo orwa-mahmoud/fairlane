@@ -22,6 +22,12 @@ worker = Worker(
 No tenant now runs more than five standard jobs and one heavy job at the same time. The limit counts the jobs on all workers, not on this
 one alone, so adding workers does not raise it. Give every worker the same policy.
 
+## What counts as running
+
+The limit counts jobs at work. When a job's work ends, its place is free at once and the tenant's next job can start. The end is saved
+in the database right after. For that moment, which is a few milliseconds, the admin page and `client.jobs()` can show more running
+jobs than the limit. If the end cannot be saved, they show it until the job's [lease](/features/crash-recovery/) ends.
+
 ## A larger share for some
 
 ```python

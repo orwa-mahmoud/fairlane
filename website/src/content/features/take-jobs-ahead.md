@@ -32,9 +32,9 @@ Measured on PostgreSQL on 23 December 2026, with 16 jobs at a time:
 
 | | Default | 64 jobs ahead |
 | --- | --- | --- |
-| Jobs without work, a second | 1,809 | 2,119 |
-| Jobs of 20 ms, a second | 530 | 582 |
-| Wait of a second tenant behind 1,500 jobs | 63 ms | 209 ms |
+| Jobs without work, a second | 1,806 | 2,270 |
+| Jobs of 20 ms, a second | 526 | 554 |
+| Wait of a second tenant behind 1,500 jobs | 63 ms | 184 ms |
 
 The worker ran in a container with 4 CPUs and 2 GiB, and PostgreSQL 17 in one with 2 CPUs and 1 GiB. The second tenant's job arrived
 behind 1,500 waiting jobs of 100 ms.

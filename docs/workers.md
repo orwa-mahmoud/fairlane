@@ -66,6 +66,9 @@ policy = SchedulingPolicy(tenant_limits={Lane.STANDARD: 15})
 worker = Worker(client, jobs, role=role, policy=policy)
 ```
 
+The limit counts jobs at work. A place is free the moment a job's work ends, and the end is saved
+right after. For that moment a list of running jobs can show more than the limit.
+
 Behind 1,500 waiting jobs of 100 ms, the job of a second tenant then started after 12 ms instead of
 85 ms on PostgreSQL. The free place stays unused while only one tenant has work.
 
@@ -87,7 +90,7 @@ job. Nothing is stored less safely and no job runs more often. There is a price:
 - A job that was taken shows as running before it starts.
 
 On 23 December 2026, on PostgreSQL in containers, 64 jobs ahead raised jobs without work from
-1,809 to 2,119 a second and jobs of 20 ms from 530 to 582. A second tenant then waited 209 ms instead of 63 ms.
+1,806 to 2,270 a second and jobs of 20 ms from 526 to 554. A second tenant then waited 184 ms instead of 63 ms.
 
 With one worker, short jobs and neither tenants nor priorities, there is little to lose. Jobs taken
 ahead count towards a tenant's limit, so a tenant at its limit gains nothing.
