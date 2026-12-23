@@ -107,11 +107,17 @@ _INSERT_JOB: Final = (
     " CASE WHEN COALESCE(?, clock.now) > clock.now THEN 'scheduled' ELSE 'waiting' END,"
     " COALESCE(?, clock.now), clock.now "
 )
-_HISTORY: Final = (
-    "INSERT INTO fairlane_history"
-    " (job_id, tenant, at, event, generation, attempt, actor, note, started_at)"
-    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+STARTED: Final = (
+    "state = 'running', attempts = attempts + 1, generation = generation + 1,"
+    " active_key = ordering_key, lease_owner = {owner}, lease_expires_at = {expires_at},"
+    " started_at = {now}, progress = NULL"
 )
+"""What a claim changes in a waiting job: its owner, the end of its lease and its start."""
+HISTORY: Final = (
+    "INSERT INTO fairlane_history"
+    " (job_id, tenant, at, event, generation, attempt, actor, note, started_at) "
+)
+_HISTORY_ROW: Final = "".join((HISTORY, "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"))
 
 
 def claimable_jobs(*, hint: str = "", state: str = "j.state", lock: str = "") -> str:
@@ -230,19 +236,20 @@ class SqlStore(
         tenant_limits: Mapping[Lane, int] | None = None,
     ) -> Mapping[str, Job]:
         async def work(session: Session) -> dict[str, Job]:
-            time, value = self._time()
-            statement = self.claimable_jobs.format(time=time)
-            found = await session.rows(statement, *value, _group(job_ids))
+            if not tenant_limits:
+                rows = await self._start_waiting(session, job_ids, owner, lease_seconds)
+                return {row["id"]: _started(row, owner, lease_seconds) for row in rows}
+            found = await self._waiting_jobs(session, job_ids)
             by_id = {row["id"]: row for row in found}
             chosen = [by_id[job_id] for job_id in job_ids if job_id in by_id]
-            if tenant_limits:
-                chosen = await self._within_limits(session, chosen, tenant_limits)
-            return await self._start(session, chosen, owner, lease_seconds) if chosen else {}
+            chosen = await self._within_limits(session, chosen, tenant_limits)
+            await self._mark_started(session, chosen, owner, lease_seconds)
+            return {row["id"]: _started(row, owner, lease_seconds) for row in chosen}
 
         if not job_ids:
             return {}
         try:
-            return await self._transact(work)
+            return await repeated(self._write if tenant_limits else self._write_once, work)
         except DuplicateRowError:
             # The unique active key refuses a second running job of one ordering key.
             if len(job_ids) == 1:
@@ -277,21 +284,9 @@ class SqlStore(
     async def settle(self, endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
         for job, settlement in endings:
             require_transition(job.state, settlement.state)
-        settlements = {job.id: settlement for job, settlement in endings}
-
-        async def work(session: Session) -> list[str]:
-            now, held = await self._hold(session, [job for job, _ in endings])
-            ended = [
-                (
-                    job,
-                    _ended(job, settlements[job.id], now, cancelled=bool(row["cancel_requested"])),
-                )
-                for job, row in held
-            ]
-            await self._end_attempts(session, ended, now)
-            return [job.id for job, _ in held]
-
-        return await self._transact(work)
+        if all(settlement.state is JobState.SUCCEEDED for _, settlement in endings):
+            return await repeated(self._write_once, partial(self._succeed, endings=endings))
+        return await self._transact(partial(self._settle, endings=endings))
 
     async def save_progress(self, reports: Sequence[tuple[Job, Progress]]) -> None:
         newest = {job.id: progress for job, progress in reports}
@@ -300,7 +295,7 @@ class SqlStore(
             _, held = await self._hold(session, group)
             await session.run_each(
                 "UPDATE fairlane_jobs SET progress = ? WHERE id = ?",
-                [(_text(newest[job.id]), job.id) for job, _ in held],
+                [(as_text(newest[job.id]), job.id) for job, _ in held],
             )
 
         for group in batched((job for job, _ in reports), LARGEST_GROUP):
@@ -681,9 +676,25 @@ class SqlStore(
                 kept.append(row)
         return kept
 
-    async def _start(
+    async def _waiting_jobs(self, session: Session, job_ids: Sequence[str]) -> list[Row]:
+        """Lock those of the jobs whose turn it is, and return them with the time."""
+        time, value = self._time()
+        return await session.rows(self.claimable_jobs.format(time=time), *value, group(job_ids))
+
+    async def _start_waiting(
+        self, session: Session, job_ids: Sequence[str], owner: str, lease_seconds: float
+    ) -> list[Row]:
+        """Start those of the jobs whose turn it is, and return them as they waited."""
+        chosen = await self._waiting_jobs(session, job_ids)
+        await self._mark_started(session, chosen, owner, lease_seconds)
+        return chosen
+
+    async def _mark_started(
         self, session: Session, chosen: Sequence[Row], owner: str, lease_seconds: float
-    ) -> dict[str, Job]:
+    ) -> None:
+        """Give locked jobs that still wait to a worker."""
+        if not chosen:
+            return
         now = chosen[0]["now"]
         # In one order, because each row stays locked until the end.
         scopes = sorted({(row["tenant"], row["lane"]) for row in chosen})
@@ -691,32 +702,32 @@ class SqlStore(
             "UPDATE fairlane_tenants SET last_started_at = ? WHERE tenant = ? AND lane = ?",
             [(now, *scope) for scope in scopes],
         )
-        expires_at = now + micros(lease_seconds)
         # The jobs are locked, so they still wait.
         await self._update_jobs(
             session,
-            "state = 'running', attempts = attempts + 1, generation = generation + 1,"
-            " active_key = ordering_key, lease_owner = ?, lease_expires_at = ?, started_at = ?,"
-            " progress = NULL",
-            (owner, expires_at, now),
+            STARTED.format(owner="?", expires_at="?", now="?"),
+            (owner, now + micros(lease_seconds), now),
             [row["id"] for row in chosen],
         )
-        return {
-            job.id: replace(
-                job,
-                state=JobState.RUNNING,
-                attempts=job.attempts + 1,
-                generation=job.generation + 1,
-                lease=Lease(
-                    owner=owner,
-                    generation=job.generation + 1,
-                    expires_at=from_micros(expires_at),
-                ),
-                started_at=from_micros(now),
-                progress=None,
-            )
-            for job in map(stored_job, chosen)
-        }
+
+    async def _settle(
+        self, session: Session, endings: Sequence[tuple[Job, Settlement]]
+    ) -> Collection[str]:
+        """End the attempts that a worker still owns, and return the ids of their jobs."""
+        settlements = {job.id: settlement for job, settlement in endings}
+        now, held = await self._hold(session, [job for job, _ in endings])
+        ended = [
+            (job, _ended(job, settlements[job.id], now, cancelled=bool(row["cancel_requested"])))
+            for job, row in held
+        ]
+        await self._end_attempts(session, ended, now)
+        return [job.id for job, _ in held]
+
+    async def _succeed(
+        self, session: Session, endings: Sequence[tuple[Job, Settlement]]
+    ) -> Collection[str]:
+        """Do the same for attempts that all succeeded, which a database may do in one step."""
+        return await self._settle(session, endings)
 
     async def _update_jobs(
         self,
@@ -727,20 +738,20 @@ class SqlStore(
     ) -> None:
         """Make the same changes to jobs that are locked already."""
         statement = "".join(("UPDATE fairlane_jobs SET ", changes, " WHERE id IN (?)"))
-        await session.run(statement, *values, _group(job_ids))
+        await session.run(statement, *values, group(job_ids))
 
     async def _hold(
         self, session: Session, jobs: Sequence[Job]
     ) -> tuple[int, list[tuple[Job, Row]]]:
         """Lock the jobs that a worker still owns, and return the time and what may have changed."""
-        rows = await session.rows(self.held_jobs, _group([job.id for job in jobs]))
+        rows = await session.rows(self.held_jobs, group([job.id for job in jobs]))
         now = await self._now(session)
         valid = {
             (row["id"], row["lease_owner"], row["generation"]): row
             for row in rows
             if row["lease_expires_at"] is not None and row["lease_expires_at"] > now
         }
-        return now, [(job, valid[_fence(job)]) for job in jobs if _fence(job) in valid]
+        return now, [(job, valid[fence(job)]) for job in jobs if fence(job) in valid]
 
     async def _reclaim(self, job: Job) -> bool:
         async def work(session: Session) -> bool:
@@ -750,7 +761,7 @@ class SqlStore(
                 "UPDATE fairlane_jobs SET revision = revision + 1 WHERE id = ?"
                 " AND state = 'running' AND lease_owner = ? AND generation = ?"
                 " AND lease_expires_at <= ?",
-                *_fence(job),
+                *fence(job),
                 now,
             )
             if not expired:
@@ -779,7 +790,7 @@ class SqlStore(
             "UPDATE fairlane_jobs SET revision = revision + 1 WHERE id = ?"
             " AND state = 'running' AND lease_owner = ? AND generation = ?"
             " AND lease_expires_at > ?",
-            *_fence(job),
+            *fence(job),
             now,
         )
         if not held:
@@ -822,7 +833,7 @@ class SqlStore(
                     ended.attempts,
                     now if ended.state in FINISHED else None,
                     None if ended.state in FINISHED else job.submission.ordering_key,
-                    None if ended.progress is None else _text(ended.progress),
+                    None if ended.progress is None else as_text(ended.progress),
                     job.id,
                 )
                 for job, ended in endings
@@ -834,7 +845,7 @@ class SqlStore(
             started_at = None if job.started_at is None else to_micros(job.started_at)
             entry = _entry(job, ended.event, now, owner, note=ended.note, started_at=started_at)
             entries.append(entry)
-        await session.run_each(_HISTORY, entries)
+        await session.run_each(_HISTORY_ROW, entries)
 
     async def _move(self, session: Session, job: Job, state: JobState, now: int) -> None:
         """Finish a job that is not running."""
@@ -859,7 +870,7 @@ class SqlStore(
     async def _record(
         self, session: Session, job: Job, event: JobEvent, now: int, actor: str, *, note: str | None
     ) -> None:
-        await session.run(_HISTORY, *_entry(job, event, now, actor, note=note, started_at=None))
+        await session.run(_HISTORY_ROW, *_entry(job, event, now, actor, note=note, started_at=None))
 
     async def _load(self, session: Session, job_id: str) -> Job:
         return stored_job(
@@ -936,7 +947,7 @@ class _Ended:
     progress: Progress | None = None
 
 
-def _fence(job: Job) -> tuple[str, str, int]:
+def fence(job: Job) -> tuple[str, str, int]:
     """Identify one attempt: the job, its owner and the generation of its lease."""
     if job.lease is None:
         raise LeaseLostError(job.id)
@@ -963,7 +974,23 @@ def _view(
     )
 
 
-def _group(job_ids: Sequence[str]) -> tuple[str, ...]:
+def _started(row: Row, owner: str, lease_seconds: float) -> Job:
+    """Return the job that a waiting one has become."""
+    job, now = stored_job(row), row["now"]
+    generation = job.generation + 1
+    expires_at = from_micros(now + micros(lease_seconds))
+    return replace(
+        job,
+        state=JobState.RUNNING,
+        attempts=job.attempts + 1,
+        generation=generation,
+        lease=Lease(owner=owner, generation=generation, expires_at=expires_at),
+        started_at=from_micros(now),
+        progress=None,
+    )
+
+
+def group(job_ids: Sequence[str]) -> tuple[str, ...]:
     """Fill an ``IN (?)`` list up to a power of two, so that groups share a few statements.
 
     A database plans every statement text anew. A repeated id changes nothing.
@@ -1006,5 +1033,5 @@ def _entry(
     )
 
 
-def _text(progress: Progress) -> str:
+def as_text(progress: Progress) -> str:
     return json.dumps({"percent": progress.percent, "text": progress.text})

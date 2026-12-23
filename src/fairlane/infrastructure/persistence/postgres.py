@@ -8,7 +8,7 @@ drops it on rollback.
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from inspect import isawaitable
 from typing import Any, Final, cast, override
@@ -17,9 +17,9 @@ import asyncpg
 from asyncpg.pool import PoolConnectionProxy
 
 from fairlane import _jitter
-from fairlane.domain.jobs.entities import JobSubmission
+from fairlane.domain.jobs.entities import Job, JobEvent, JobState, JobSubmission
 from fairlane.domain.jobs.operations import Access, Operation
-from fairlane.domain.jobs.ports import Clock, WorkFilter
+from fairlane.domain.jobs.ports import Clock, Settlement, WorkFilter
 from fairlane.errors import (
     ConfigurationError,
     DuplicateRowError,
@@ -29,11 +29,22 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
-from fairlane.infrastructure.persistence.sql_base import Row, Session, expand, tenant_value
+from fairlane.infrastructure.persistence.sql_base import (
+    Row,
+    Session,
+    expand,
+    micros,
+    tenant_value,
+)
 from fairlane.infrastructure.persistence.sql_store import (
+    HISTORY,
+    STARTED,
     TENANTS_PER_ROUND,
     SqlStore,
+    as_text,
     claimable_jobs,
+    fence,
+    group,
     held_jobs,
     limited_tenants,
 )
@@ -46,23 +57,72 @@ CHANNEL: Final = "fairlane_work"
 LONGEST_RECONNECT_SECONDS: Final = 30.0
 LISTENER_CHECK_SECONDS: Final = 30.0
 _FEW_TENANTS: Final = (
-    "WITH RECURSIVE found AS ("
+    "SELECT t.tenant, t.lane, t.last_started_at FROM unnest(CAST(? AS TEXT[])) AS l (lane)"
+    " CROSS JOIN LATERAL (WITH RECURSIVE found AS ("
     "(SELECT n.tenant, n.lane FROM"
     " (SELECT j.state, j.lane, j.tenant FROM fairlane_jobs j"
-    " WHERE (j.state, j.lane) >= ('waiting', ?) ORDER BY j.state, j.lane, j.tenant LIMIT 1) n"
-    " WHERE n.state = 'waiting' AND n.lane = ?)"
+    " WHERE (j.state, j.lane) >= ('waiting', l.lane) ORDER BY j.state, j.lane, j.tenant LIMIT 1) n"
+    " WHERE n.state = 'waiting' AND n.lane = l.lane)"
     " UNION ALL SELECT n.tenant, n.lane FROM found f CROSS JOIN LATERAL"
     " (SELECT j.state, j.lane, j.tenant FROM fairlane_jobs j"
     " WHERE (j.state, j.lane, j.tenant) > ('waiting', f.lane, f.tenant)"
     " ORDER BY j.state, j.lane, j.tenant LIMIT 1) n"
     " WHERE n.state = 'waiting' AND n.lane = f.lane)"
-    " SELECT t.tenant, t.lane, t.last_started_at FROM (SELECT * FROM found LIMIT ?) f"
+    " SELECT * FROM found LIMIT ?) f"
     " JOIN fairlane_tenants t ON t.tenant = f.tenant AND t.lane = f.lane"
 )
 """Goes from one tenant with waiting jobs to the next, reading one entry of an index for each.
 
 The next entry is compared as a whole and its lane is checked afterwards. With a condition on the
 lane alone, PostgreSQL may walk through all jobs of the other lanes to learn that one is empty.
+"""
+_CLAIM: Final = "".join(
+    (
+        "WITH clock AS MATERIALIZED (SELECT {time} AS now), chosen AS MATERIALIZED ({chosen}),"
+        " seen AS MATERIALIZED (SELECT tenant, lane FROM fairlane_tenants"
+        " WHERE (tenant, lane) IN (SELECT tenant, lane FROM chosen)"
+        " ORDER BY tenant, lane FOR UPDATE),"
+        " turn AS (UPDATE fairlane_tenants t SET last_started_at = clock.now FROM seen, clock"
+        " WHERE t.tenant = seen.tenant AND t.lane = seen.lane),"
+        " started AS (UPDATE fairlane_jobs j SET ",
+        STARTED.format(owner="?", expires_at="clock.now + ?", now="clock.now"),
+        " FROM clock WHERE j.id IN (SELECT id FROM chosen) RETURNING j.id)"
+        " SELECT chosen.* FROM chosen JOIN started ON started.id = chosen.id",
+    )
+)
+"""Starts the chosen jobs and moves their tenants to the end of the line, in one statement.
+
+Tenants are locked in one order, because each row stays locked until the end.
+"""
+_START_LOCKED: Final = _CLAIM.format(
+    time=SqlStore.given_time, chosen="SELECT id, tenant, lane FROM fairlane_jobs WHERE id IN (?)"
+)
+"""The same for jobs that the transaction has locked already."""
+_SUCCEED: Final = "".join(
+    (
+        "WITH ended AS (SELECT * FROM unnest(CAST(? AS TEXT[]), CAST(? AS TEXT[]),"
+        " CAST(? AS INTEGER[]), CAST(? AS TEXT[]), CAST(? AS TEXT[]))"
+        " AS e (id, owner, generation, result, progress)),"
+        " held AS MATERIALIZED (SELECT e.* FROM ended e JOIN fairlane_jobs j ON j.id = e.id"
+        " AND j.lease_owner = e.owner AND j.generation = e.generation"
+        " ORDER BY j.sequence FOR UPDATE OF j),"
+        " clock AS MATERIALIZED (SELECT {time} AS now FROM (SELECT COUNT(*) FROM held) locked),"
+        " done AS (UPDATE fairlane_jobs j SET state = '",
+        JobState.SUCCEEDED.value,
+        "', result = h.result, error = NULL, finished_at = clock.now, active_key = NULL,"
+        " lease_owner = NULL, lease_expires_at = NULL, progress = COALESCE(h.progress, j.progress)"
+        " FROM held h CROSS JOIN clock WHERE j.id = h.id AND j.lease_expires_at > clock.now"
+        " RETURNING j.id, j.tenant, j.generation, j.attempts, j.started_at, h.owner, clock.now) ",
+        HISTORY,
+        "SELECT id, tenant, now, '",
+        JobEvent.SUCCEEDED.value,
+        "', generation, attempts, owner, NULL, started_at FROM done RETURNING job_id",
+    )
+)
+"""Ends attempts that succeeded and are still owned, in one statement.
+
+It locks the jobs in the order in which every write to several of them does. The clock is read
+when they are locked, so that time spent waiting counts.
 """
 _EXACT: Final = 'TEXT COLLATE "C"'
 """Text that compares by its exact characters."""
@@ -303,14 +363,52 @@ class PostgresStore(SqlStore):
     @override
     async def _waiting_tenants(self, session: Session, work: WorkFilter) -> list[Row]:
         """Collect the tenants one by one while they are few, which a deep queue does not slow."""
+        lanes = [lane.value for lane in work.lanes]
+        found = await session.rows(_FEW_TENANTS, lanes, TENANTS_PER_ROUND + 1)
         tenants = []
         for lane in work.lanes:
-            limit = TENANTS_PER_ROUND + 1
-            found = await session.rows(_FEW_TENANTS, lane.value, lane.value, limit)
-            if len(found) > TENANTS_PER_ROUND:
-                found = await self._longest_without_a_start(session, lane)
-            tenants += found
+            mine = [row for row in found if row["lane"] == lane.value]
+            if len(mine) > TENANTS_PER_ROUND:
+                mine = await self._longest_without_a_start(session, lane)
+            tenants += mine
         return tenants
+
+    @override
+    async def _start_waiting(
+        self, session: Session, job_ids: Sequence[str], owner: str, lease_seconds: float
+    ) -> list[Row]:
+        time, value = self._time()
+        chosen = self.claimable_jobs.format(time="(SELECT now FROM clock)")
+        statement = _CLAIM.format(time=time, chosen=chosen)
+        return await session.rows(statement, *value, group(job_ids), owner, micros(lease_seconds))
+
+    @override
+    async def _mark_started(
+        self, session: Session, chosen: Sequence[Row], owner: str, lease_seconds: float
+    ) -> None:
+        if not chosen:
+            return
+        ids = group([row["id"] for row in chosen])
+        now = chosen[0]["now"]
+        await session.rows(_START_LOCKED, now, ids, owner, micros(lease_seconds))
+
+    @override
+    async def _succeed(
+        self, session: Session, endings: Sequence[tuple[Job, Settlement]]
+    ) -> Collection[str]:
+        time, value = self._time()
+        ids, owners, generations = zip(*[fence(job) for job, _ in endings], strict=True)
+        progress = [None if s.progress is None else as_text(s.progress) for _, s in endings]
+        rows = await session.rows(
+            _SUCCEED.format(time=time),
+            list(ids),
+            list(owners),
+            list(generations),
+            [settlement.result for _, settlement in endings],
+            progress,
+            *value,
+        )
+        return [row["job_id"] for row in rows]
 
     @override
     async def _store_job(self, session: Session, job_id: str, job: JobSubmission) -> None:
