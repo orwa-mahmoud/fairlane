@@ -37,6 +37,8 @@ class Call:
     access: Access
     arguments: Sequence[object]
     keywords: Mapping[str, object]
+    ends: bool = False
+    """Whether the job ends as succeeded in the same transaction."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -39,6 +39,10 @@ class Session(Protocol):
         ...
 
 
+type Then[T] = Callable[[Session, T], Awaitable[None]]
+"""What follows an application's operation in the same transaction, given its result."""
+
+
 class SqlBase(ABC):
     """Transactions over any database that provides sessions."""
 

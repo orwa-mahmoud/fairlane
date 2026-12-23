@@ -29,6 +29,14 @@ class WorkerServices(Protocol):
         keywords: Mapping[str, object],
     ) -> ResultT: ...
 
+    async def finish[ResultT](
+        self,
+        job: Job,
+        operation: Operation[..., ResultT],
+        arguments: Sequence[object],
+        keywords: Mapping[str, object],
+    ) -> ResultT: ...
+
     def without_cpu(self, job_id: str) -> AbstractAsyncContextManager[None]: ...
 
     async def step(self, job: Job, name: str) -> Step | None: ...
@@ -74,6 +82,17 @@ class JobContext:
     ) -> ResultT:
         """Run a write operation in its own transaction, committed when this returns."""
         return await self._operate(operation, Access.WRITE, arguments, keywords)
+
+    async def finish[**P, ResultT](
+        self, operation: Operation[P, ResultT], *arguments: P.args, **keywords: P.kwargs
+    ) -> ResultT:
+        """Run a write operation and end the job as succeeded, in one transaction.
+
+        Either both are stored or neither is, so the change is never made twice, even if the
+        worker dies. What the operation returns becomes the job's result. Make this the last
+        thing the handler does: what it returns or raises afterwards changes nothing.
+        """
+        return await self._operate(operation, Access.WRITE, arguments, keywords, ends=True)
 
     def progress(self, percent: float | None = None, text: str | None = None) -> None:
         """Say how far the job is: a percent from 0 to 100, a short text, or both.
@@ -135,6 +154,8 @@ class JobContext:
         access: Access,
         arguments: Sequence[object],
         keywords: Mapping[str, object],
+        *,
+        ends: bool = False,
     ) -> ResultT:
         if operation.access is not access:
             raise ConfigurationError(
@@ -142,6 +163,8 @@ class JobContext:
                 f"Call it with context.{operation.access}()."
             )
         try:
+            if ends:
+                return await self._services.finish(self._job, operation, arguments, keywords)
             result = await self._services.operate(operation, arguments, keywords)
         except FairlaneError:
             raise
@@ -165,7 +188,7 @@ class ComputeContext:
         tenant: str | None,
         owner: str | None,
         attempt: int,
-        operate: Callable[[Operation[..., Any], Sequence[object], Mapping[str, object]], Any],
+        operate: Callable[[Operation[..., Any], Sequence[object], Mapping[str, object], bool], Any],
         report: Callable[[Progress], None],
     ) -> None:
         self.job_id = job_id
@@ -199,13 +222,23 @@ class ComputeContext:
         self, operation: Operation[P, ResultT], *arguments: P.args, **keywords: P.kwargs
     ) -> ResultT:
         """Ask the worker to run a read operation."""
-        return cast("ResultT", self._operate(operation, arguments, keywords))
+        return cast("ResultT", self._operate(operation, arguments, keywords, False))
 
     def write[**P, ResultT](
         self, operation: Operation[P, ResultT], *arguments: P.args, **keywords: P.kwargs
     ) -> ResultT:
         """Ask the worker to run a write operation in its own transaction."""
-        return cast("ResultT", self._operate(operation, arguments, keywords))
+        return cast("ResultT", self._operate(operation, arguments, keywords, False))
+
+    def finish[**P, ResultT](
+        self, operation: Operation[P, ResultT], *arguments: P.args, **keywords: P.kwargs
+    ) -> ResultT:
+        """Ask the worker to run a write operation and end the job in the same transaction.
+
+        Either both are stored or neither is. What the operation returns becomes the job's
+        result. Make this the last thing the handler does.
+        """
+        return cast("ResultT", self._operate(operation, arguments, keywords, True))
 
 
 def _json(name: str, value: JsonInput) -> str:

@@ -26,7 +26,7 @@ from fairlane.domain.events import (
 )
 from fairlane.domain.jobs.context import JobContext
 from fairlane.domain.jobs.entities import Job, JobEvent, JobState, Profile, Progress
-from fairlane.domain.jobs.operations import Operation
+from fairlane.domain.jobs.operations import Operation, require_plain
 from fairlane.domain.jobs.policies import EVENT_OF_STATE
 from fairlane.domain.jobs.ports import JobStore, Settlement, Step, WorkFilter
 from fairlane.domain.jobs.registration import JobRegistry
@@ -79,6 +79,7 @@ class WorkerRunner:
         signal: WakeSignal,
         name: str,
         executors: Mapping[Profile, Executor],
+        max_result_bytes: int,
         transport: WakeTransport | None = None,
         observers: Sequence[Observer] = (),
     ) -> None:
@@ -89,6 +90,7 @@ class WorkerRunner:
         self._timing = timing
         self._signal = signal
         self._executors = executors
+        self._max_result_bytes = max_result_bytes
         self._transport = transport
         self._events = EventStream(observers)
         self._policy = policy
@@ -101,7 +103,9 @@ class WorkerRunner:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._stop_reasons: dict[str, StopReason] = {}
         self._ended: set[str] = set()
-        """Ids of the jobs whose handler has ended and whose outcome is being stored."""
+        """Ids of the jobs whose outcome is being stored, which nothing may stop any more."""
+        self._finished: dict[str, Settlement] = {}
+        """How the running handlers that ended their jobs themselves did so."""
         self._leases = LeaseKeeper(store, lease_seconds=timing.lease_seconds, on_lost=self._abandon)
         self._progress = ProgressKeeper(store)
         self._outcomes = OutcomeWriter(store)
@@ -302,6 +306,10 @@ class WorkerRunner:
 
     async def _settle(self, job: Job, settlement: Settlement) -> Settlement | None:
         """Store an outcome and return it, or None when the job was lost before that worked."""
+        if finished := self._finished.pop(job.id, None):
+            if settlement.state is not JobState.SUCCEEDED:
+                logger.warning("Job %s stays succeeded: its handler had finished it.", job.id)
+            return finished
         settlement = replace(settlement, progress=self._progress.newest(job.id))
         try:
             stored = await self._write_outcome(job, settlement)
@@ -364,6 +372,34 @@ class WorkerRunner:
         keywords: Mapping[str, object],
     ) -> ResultT:
         return await self._store.operate(operation, arguments, keywords)
+
+    async def finish[ResultT](
+        self,
+        job: Job,
+        operation: Operation[..., ResultT],
+        arguments: Sequence[object],
+        keywords: Mapping[str, object],
+    ) -> ResultT:
+        definition = self._registry.resolve(job.submission.kind, job.submission.payload_version)
+        ending = Settlement(state=JobState.SUCCEEDED, progress=self._progress.newest(job.id))
+
+        def settlement(result: ResultT) -> Settlement:
+            require_plain(operation.name, result)
+            text = definition.results.encode(result, max_bytes=self._max_result_bytes)
+            return replace(ending, result=text)
+
+        # From here on the database decides. A renewal that no longer finds the lease is no loss.
+        self._ended.add(job.id)
+        try:
+            result = await self._store.finish(
+                job, operation, arguments, keywords, settlement=settlement
+            )
+        except BaseException:
+            self._ended.discard(job.id)
+            raise
+        self._leases.drop(job.id)
+        self._finished[job.id] = ending
+        return result
 
     async def step(self, job: Job, name: str) -> Step | None:
         return await self._store.step(job, name)

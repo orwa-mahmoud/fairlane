@@ -34,6 +34,7 @@ from support.compute_jobs import (
     identify,
     inspect,
     jobs,
+    record_and_finish,
     refuse,
     spin,
     total,
@@ -211,3 +212,11 @@ async def test_busy_child_ends_with_a_killed_worker(
         worker.kill()
         await worker.wait()
         await eventually(lambda: not is_alive(child))
+
+
+async def test_child_ends_its_job_with_its_change(client: Client, database: SqliteDatabase) -> None:
+    async with running(client, jobs, role=ONE_CHILD):
+        submitted = await client.enqueue(record_and_finish, Order(7), tenant="acme")
+        ended = await finished(client, submitted.job_id)
+    assert (ended.state, ended.attempts, ended.outcome.result) == (JobState.SUCCEEDED, 1, "7")
+    assert await database.rows("SELECT number FROM orders") == [(7,)]

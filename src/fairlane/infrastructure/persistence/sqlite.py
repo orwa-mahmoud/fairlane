@@ -22,7 +22,7 @@ from fairlane.errors import (
 from fairlane.infrastructure.persistence.blocking_pool import Lent
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames, to_micros
-from fairlane.infrastructure.persistence.sql_base import Row, Session, expand
+from fairlane.infrastructure.persistence.sql_base import Row, Session, Then, expand
 from fairlane.infrastructure.persistence.sql_store import SqlStore
 from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 
@@ -96,6 +96,8 @@ class SqliteStore(SqlStore):
         operation: Operation[..., ResultT],
         arguments: Sequence[object],
         keywords: Mapping[str, object],
+        *,
+        then: Then[ResultT] | None = None,
     ) -> ResultT:
         function = operation.function
         if iscoroutinefunction(function):
@@ -113,7 +115,10 @@ class SqliteStore(SqlStore):
 
         transaction = self._pool.write() if writes else self._pool.transaction(_begin_read)
         async with transaction as lent:
-            return await lent.call(work)
+            value = await lent.call(work)
+            if then is not None:
+                await then(_PooledSession(lent), value)
+            return value
 
     @override
     @asynccontextmanager

@@ -32,6 +32,7 @@ from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import (
     Row,
     Session,
+    Then,
     expand,
     micros,
     tenant_value,
@@ -236,6 +237,8 @@ class PostgresStore(SqlStore):
         operation: Operation[..., ResultT],
         arguments: Sequence[object],
         keywords: Mapping[str, object],
+        *,
+        then: Then[ResultT] | None = None,
     ) -> ResultT:
         async with (
             self._pool.lend(to_application=True) as connection,
@@ -248,7 +251,10 @@ class PostgresStore(SqlStore):
                 raise ConfigurationError(
                     f"Operation {operation.name!r} must be an async function on PostgreSQL."
                 )
-            return cast("ResultT", await result)
+            value = cast("ResultT", await result)
+            if then is not None:
+                await then(_Session(connection), value)
+            return value
 
     @override
     async def listen(self, wake: Callable[[], None]) -> None:

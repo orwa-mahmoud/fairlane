@@ -73,6 +73,7 @@ from fairlane.infrastructure.persistence.schema import (
 from fairlane.infrastructure.persistence.sql_base import (
     Row,
     Session,
+    Then,
     instant,
     micros,
     repeated,
@@ -288,6 +289,22 @@ class SqlStore(
             return await repeated(self._write_once, partial(self._succeed, endings=endings))
         return await self._transact(partial(self._settle, endings=endings))
 
+    async def finish[ResultT](
+        self,
+        job: Job,
+        operation: Operation[..., ResultT],
+        arguments: Sequence[object],
+        keywords: Mapping[str, object],
+        *,
+        settlement: Callable[[ResultT], Settlement],
+    ) -> ResultT:
+        async def end(session: Session, result: ResultT) -> None:
+            # Last, because renewing the leases of a worker waits for the row that this locks.
+            if not await self._succeed(session, [(job, settlement(result))]):
+                raise LeaseLostError(job.id)
+
+        return await self.operate(operation, arguments, keywords, then=end)
+
     async def save_progress(self, reports: Sequence[tuple[Job, Progress]]) -> None:
         newest = {job.id: progress for job, progress in reports}
 
@@ -484,7 +501,10 @@ class SqlStore(
         operation: Operation[..., ResultT],
         arguments: Sequence[object],
         keywords: Mapping[str, object],
-    ) -> ResultT: ...
+        *,
+        then: Then[ResultT] | None = None,
+    ) -> ResultT:
+        """Run an application's operation in a transaction, and ``then`` before it commits."""
 
     @property
     @abstractmethod

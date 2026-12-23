@@ -375,6 +375,21 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         """Run an application's operation in one short transaction of its own."""
         ...
 
+    async def finish[ResultT](
+        self,
+        job: Job,
+        operation: Operation[..., ResultT],
+        arguments: Sequence[object],
+        keywords: Mapping[str, object],
+        *,
+        settlement: Callable[[ResultT], Settlement],
+    ) -> ResultT:
+        """Run an application's operation and end a job as succeeded, in one transaction.
+
+        Raises ``LeaseLostError``, and keeps nothing of the operation, when the job was lost.
+        """
+        ...
+
     async def listen(self, wake: Callable[[], None]) -> None:
         """Call ``wake`` when the database reports new work, until cancelled.
 

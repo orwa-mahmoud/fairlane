@@ -68,6 +68,7 @@ class Worker:
             transport=client.transport,
             observers=observers,
             name=self.name,
+            max_result_bytes=settings.max_payload_bytes,
             executors=_executors(registry, chosen, settings.max_payload_bytes),
         )
 

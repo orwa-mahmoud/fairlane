@@ -108,7 +108,8 @@ class ProcessExecutor:
         """Run an operation the child asked for by its registered name."""
         try:
             operation = self._registry.operation(call.operation)
-            run = context.read if call.access is Access.READ else context.write
+            write = context.finish if call.ends else context.write
+            run = context.read if call.access is Access.READ else write
             return Answer(value=await run(operation, *call.arguments, **call.keywords))
         except FairlaneError:
             logger.exception("Operation %r failed for job %s", call.operation, context.job_id)

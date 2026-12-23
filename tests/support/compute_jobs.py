@@ -115,3 +115,15 @@ def hoard(context: ComputeContext, order: Order) -> int:
     block = bytearray(order.number * 1024 * 1024)
     block[::4096] = b"x" * len(block[::4096])
     return os.getpid()
+
+
+@jobs.writes("record")
+def record(connection: sqlite3.Connection, number: int) -> int:
+    connection.execute("CREATE TABLE orders (number INTEGER)")
+    connection.execute("INSERT INTO orders VALUES (?)", (number,))
+    return number
+
+
+@jobs.job("record-and-finish", Order, profile=Profile.COMPUTE)
+def record_and_finish(context: ComputeContext, order: Order) -> int:
+    return context.finish(record, order.number)

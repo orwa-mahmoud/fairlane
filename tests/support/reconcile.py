@@ -91,7 +91,7 @@ def reconcile(
 def _check_outcome(job: Job, effects: int, findings: Findings) -> None:
     if job.state is not JobState.SUCCEEDED:
         findings.unfinished.append(job.id)
-    elif effects == 0:
+    elif effects == 0 and job.submission.kind != "pay":  # This one acts in the database only.
         findings.lost_effects.append(job.id)
     if job.submission.kind == "send-once" and effects > 1:
         findings.duplicate_effects.append(job.id)

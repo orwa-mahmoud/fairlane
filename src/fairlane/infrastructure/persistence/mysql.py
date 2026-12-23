@@ -30,7 +30,7 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
-from fairlane.infrastructure.persistence.sql_base import Row, Session, expand
+from fairlane.infrastructure.persistence.sql_base import Row, Session, Then, expand
 from fairlane.infrastructure.persistence.sql_store import (
     SqlStore,
     claimable_jobs,
@@ -216,6 +216,8 @@ class MysqlStore(SqlStore):
         operation: Operation[..., ResultT],
         arguments: Sequence[object],
         keywords: Mapping[str, object],
+        *,
+        then: Then[ResultT] | None = None,
     ) -> ResultT:
         read_only = operation.access is Access.READ
         async with self._pool.transaction(read_only=read_only) as connection:
@@ -224,7 +226,10 @@ class MysqlStore(SqlStore):
                 raise ConfigurationError(
                     f"Operation {operation.name!r} must be an async function on MySQL."
                 )
-            return cast("ResultT", await result)
+            value = cast("ResultT", await result)
+            if then is not None:
+                await then(_Session(connection), value)
+            return value
 
     @override
     async def listen(self, wake: Callable[[], None]) -> None:

@@ -14,8 +14,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from fairlane import JobContext, JobRegistry, RetryPolicy
+from support.effects import add_effect
 
 jobs = JobRegistry()
+add = jobs.writes("add-effect")(add_effect)
 
 
 @dataclass
@@ -72,3 +74,10 @@ async def send_once(context: JobContext, payload: Work) -> None:
 
     with _traced(payload, context):
         await context.step("send", send, repeatable=False)
+
+
+@jobs.job("pay", Work, max_attempts=50, retry=RetryPolicy(first_delay_seconds=0.05))
+async def pay(context: JobContext, payload: Work) -> None:
+    with _traced(payload, context):
+        await asyncio.sleep(payload.seconds)
+        await context.finish(add, context.job_id)

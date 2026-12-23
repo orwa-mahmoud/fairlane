@@ -19,7 +19,8 @@ import pytest
 
 from fairlane import Client, Job, JobState, Resolution, Retention
 from support.databases import Database
-from support.fault_jobs import Work, read_trace, repeatable, send_once
+from support.effects import create_effects, effects
+from support.fault_jobs import Work, pay, read_trace, repeatable, send_once
 from support.processes import PYTHON, PYTHON_ENVIRONMENT, TESTS, pause, resume
 from support.reconcile import reconcile
 from support.workers import until
@@ -108,7 +109,7 @@ async def submit(clients: list[Client], trace: Path, choose: random.Random) -> l
     """Submit every job twice, through two connections at the same moment."""
     accepted = []
     for number in range(JOBS):
-        kind = send_once if number % 3 == 0 else repeatable
+        kind = (send_once, repeatable, pay)[number % 3]
         payload = Work(str(trace), choose.uniform(0.1, 1.2))
         options: dict[str, Any] = {
             "tenant": choose.choice(TENANTS),
@@ -165,6 +166,7 @@ async def test_every_job_is_accounted_for_after_worker_losses(
     trace.touch()
     async with Client.connect(database.url) as first, Client.connect(database.url) as second:
         await first.migrate()
+        await create_effects(database)
         async with fleet(database.url) as workers:
             submitted, _ = await asyncio.gather(
                 submit([first, second], trace, random.Random(seed)),
@@ -183,6 +185,8 @@ async def test_every_job_is_accounted_for_after_worker_losses(
         findings = reconcile(submitted, jobs, histories, read_trace(trace), workers.interruptions)
         logger.info("seed %d: %s", seed, findings)
         assert findings.violations == {}
+        paid = sorted(job.id for job in jobs.values() if job.submission.kind == "pay")
+        assert await effects(database) == paid, "Each change is made once, with its job's end."
         assert findings.lost_attempts > 0, "No worker was lost during a job, so nothing was tested."
         assert findings.slowest_recovery_seconds < 2 * LEASE_SECONDS + 20 * POLL_SECONDS
 

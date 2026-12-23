@@ -76,13 +76,17 @@ def serve(connection: Pipe, paths: Mapping[tuple[str, int], HandlerPath], max_by
 
 def _run(connection: Pipe, definition: JobDefinition[Any, Any], job: Run, max_bytes: int) -> Done:
     def operate(
-        operation: Operation[..., Any], arguments: Sequence[object], keywords: Mapping[str, object]
+        operation: Operation[..., Any],
+        arguments: Sequence[object],
+        keywords: Mapping[str, object],
+        ends: bool,
     ) -> Any:
         call = Call(
             operation=operation.name,
             access=operation.access,
             arguments=arguments,
             keywords=keywords,
+            ends=ends,
         )
         send(connection, call, max_bytes=max_bytes)
         answer = receive(connection, max_bytes=max_bytes)

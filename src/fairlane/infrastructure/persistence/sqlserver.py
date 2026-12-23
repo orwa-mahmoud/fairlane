@@ -27,7 +27,7 @@ from fairlane.errors import (
 from fairlane.infrastructure.persistence.blocking_pool import BlockingPool, Lent
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
-from fairlane.infrastructure.persistence.sql_base import Row, Session, expand
+from fairlane.infrastructure.persistence.sql_base import Row, Session, Then, expand
 from fairlane.infrastructure.persistence.sql_store import (
     SqlStore,
     claimable_jobs,
@@ -164,6 +164,8 @@ class SqlServerStore(SqlStore):
         operation: Operation[..., ResultT],
         arguments: Sequence[object],
         keywords: Mapping[str, object],
+        *,
+        then: Then[ResultT] | None = None,
     ) -> ResultT:
         function = operation.function
         if iscoroutinefunction(function):
@@ -171,9 +173,12 @@ class SqlServerStore(SqlStore):
                 f"Operation {operation.name!r} must be a plain function on SQL Server."
             )
         async with self._pool.transaction() as lent:
-            return await lent.call(
+            value = await lent.call(
                 lambda connection: cast("ResultT", function(connection, *arguments, **keywords))
             )
+            if then is not None:
+                await then(_PooledSession(lent), value)
+            return value
 
     @override
     async def listen(self, wake: Callable[[], None]) -> None:
