@@ -4,6 +4,8 @@ The admin page of [Fairlane](https://fairlane.orwamahmoud.com/) as one web compo
 
 It has no dependencies and works in React, Angular, Vue and plain HTML.
 
+![An admin opens a failed job, reads that a file was not found, runs the job again and watches it succeed.](https://raw.githubusercontent.com/orwa-mahmoud/fairlane/main/.github/images/admin-page.gif)
+
 ```sh
 npm install fairlane-ui
 ```
