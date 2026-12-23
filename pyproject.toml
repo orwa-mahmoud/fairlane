@@ -1,6 +1,6 @@
 [project]
 name = "fairlane"
-version = "0.1.1"
+version = "0.1.2"
 description = "Fair, resource-aware background jobs for asyncio on the database you already run."
 readme = "README.md"
 license = "Apache-2.0"

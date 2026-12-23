@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 (2026-12-24)
+
+- The admin page no longer says that a job is waiting after the job has ended.
+
 ## 0.1.1 (2026-12-24)
 
 The same library as 0.1.0. `fairlane` and `fairlane-ui` are published together from the repository.

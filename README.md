@@ -2,6 +2,8 @@
 
 Background jobs for asyncio that are fair to every tenant, kept in your own SQL database.
 
+![Company A sends 1,500 jobs. Jobs of companies B and C still get their turn: a quick reply starts after 3 to 8 ms, company B's export after 128 ms and company C's long report after 7 ms.](https://raw.githubusercontent.com/orwa-mahmoud/fairlane/main/.github/images/fair-turns.gif)
+
 - **Submit a job inside your own transaction.** It exists when you commit and never if you roll
   back. Repeating a request returns the same job.
 - **Replies stay fast while exports run.** Each kind of work has guaranteed CPU, memory and slots.
