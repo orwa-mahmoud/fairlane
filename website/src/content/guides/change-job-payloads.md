@@ -41,15 +41,11 @@ async def send_invoice(context: JobContext, invoice: Invoice) -> None:
 
 
 @jobs.job("send-invoice", InvoiceInCurrency, version=2)
-async def send_invoice_in_currency(
-    context: JobContext, invoice: InvoiceInCurrency
-) -> None:
+async def send_invoice_in_currency(context: JobContext, invoice: InvoiceInCurrency) -> None:
     await send(invoice.number, invoice.currency)
 
 
-await client.enqueue(
-    send_invoice_in_currency, InvoiceInCurrency(7, "USD"), tenant="shop"
-)
+await client.enqueue(send_invoice_in_currency, InvoiceInCurrency(7, "USD"), tenant="shop")
 ```
 
 ## In which order to deploy

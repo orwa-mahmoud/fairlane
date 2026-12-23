@@ -33,9 +33,7 @@ async def notify(context: JobContext, event: Event) -> None: ...
 
 
 for name in ("paid", "shipped"):
-    await client.enqueue(
-        notify, Event(order=7, name=name), tenant="shop", ordering_key="order-7"
-    )
+    await client.enqueue(notify, Event(order=7, name=name), tenant="shop", ordering_key="order-7")
 ```
 
 Jobs of the same tenant with the same key never overlap. Choose the smallest thing that needs order: one order rather than one customer, and one
