@@ -1,25 +1,32 @@
 ---
-import { backlog, database, facts, lanes, seconds, slots, version } from "../lib/run";
+import { backlog, companies, database, facts, lanes, seconds, slots, version } from "../lib/run";
 
 const share = (value: number) => `${((Math.min(value, seconds) / seconds) * 100).toFixed(2)}%`;
 const number = new Intl.NumberFormat("en");
 const reserved = slots / 4;
 const summary =
-  `Timeline of ${seconds} seconds with all ${slots} slots of the worker. Exports of the tenant acme fill the ` +
-  `standard lane. Replies in the interactive lane and a long report in the heavy lane run beside them.`;
+  `Timeline of ${seconds} seconds. Exports of company A fill the middle rows, and four exports of company B run ` +
+  `between them. Quick replies for all three companies and a long report for company C run in rows of their own.`;
 ---
 
 <figure>
   <div class="bar">
-    <p>One worker, {slots} slots, {database}</p>
+    <div>
+      <p>Company A sends {number.format(backlog)} jobs. B and C still get their turn.</p>
+      <p>{seconds} seconds of one Fairlane worker. Each bar is one job.</p>
+    </div>
     <button type="button" data-replay>Replay</button>
   </div>
+
+  <ul class="legend" aria-label="Companies">
+    {companies.map(({ tenant, name }) => <li><i class={tenant}></i>{name}</li>)}
+  </ul>
 
   <div class="plot live" data-trace role="img" aria-label={summary}>
     {
       lanes.map((lane) => (
         <div class="lane">
-          <p>{lane.label}</p>
+          <p>{lane.label}<span>{lane.about}</span></p>
           <div class="slots">
             {Array.from({ length: Math.max(lane.rows.length, reserved) }, (_, index) => (
               <div class="slot">
@@ -43,34 +50,31 @@ const summary =
     {Array.from({ length: seconds / 2 + 1 }, (_, index) => <span>{index * 2} s</span>)}
   </div>
 
-  <ul class="legend" aria-label="Tenants">
-    <li><i class="acme"></i>acme, {number.format(backlog)} exports waiting</li>
-    <li><i class="globex"></i>globex</li>
-    <li><i class="initech"></i>initech</li>
-  </ul>
-
   <figcaption>
     <dl>
       <div>
         <dt>{facts.replies.fastest} to {facts.replies.slowest} ms</dt>
-        <dd>until each of {facts.replies.count} replies started</dd>
+        <dd>until a quick reply started</dd>
       </div>
       <div>
         <dt>{facts.export.waited} ms</dt>
-        <dd>until {facts.export.tenant}'s export started, ahead of {number.format(facts.export.ahead)} from acme</dd>
+        <dd>until {facts.export.company}'s export started, with {number.format(facts.export.ahead)} of A's still waiting</dd>
       </div>
       <div>
         <dt>{facts.report.waited} ms</dt>
-        <dd>until a {facts.report.seconds} second report started</dd>
+        <dd>until {facts.report.company}'s long report started</dd>
       </div>
     </dl>
-    <p>Recorded with Fairlane {version} and played at its real speed. Each lane keeps {reserved} slots that others cannot take.</p>
+    <p>
+      A real recording, played at its real speed. The worker runs up to {slots} jobs at the same time, one in each row,
+      and keeps rows free for quick and for long jobs. Fairlane {version} on {database}.
+    </p>
   </figcaption>
 </figure>
 
 <style>
   figure {
-    --label: 6.5rem;
+    --label: 8rem;
     border: 1px solid var(--panel-line);
     border-radius: 14px;
     background: var(--panel);
@@ -84,12 +88,19 @@ const summary =
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0.7rem 0.8rem 0.7rem 1.25rem;
+    gap: 1rem;
+    padding: 0.8rem 0.8rem 0.85rem 1.25rem;
     border-bottom: 1px solid var(--panel-line);
   }
 
-  .bar p {
-    font-weight: 550;
+  .bar p:first-child {
+    font-size: 0.9375rem;
+    font-weight: 600;
+  }
+
+  .bar p + p {
+    color: var(--panel-quiet);
+    font-size: 0.8125rem;
   }
 
   .bar button {
@@ -122,8 +133,14 @@ const summary =
   }
 
   .lane p {
+    line-height: 1.15;
+  }
+
+  .lane p span {
+    display: block;
+    margin-top: 0.2rem;
     color: var(--panel-quiet);
-    line-height: 1;
+    font-size: 0.75rem;
   }
 
   .slot {
@@ -217,7 +234,7 @@ const summary =
   .time {
     display: flex;
     justify-content: space-between;
-    margin: 0.6rem 1.25rem 0 calc(1.25rem + var(--label));
+    margin: 0.6rem 1.25rem 1.1rem calc(1.25rem + var(--label));
     color: var(--panel-quiet);
     font-size: 0.75rem;
     font-variant-numeric: tabular-nums;
@@ -227,9 +244,9 @@ const summary =
     display: flex;
     flex-wrap: wrap;
     gap: 0.3rem 1.25rem;
-    margin: 0.9rem 1.25rem 1.1rem;
+    margin: 0.9rem 1.25rem 0;
     padding: 0;
-    color: var(--panel-quiet);
+    color: var(--panel-ink);
     font-size: 0.8125rem;
     list-style: none;
   }
@@ -283,6 +300,11 @@ const summary =
     .lane {
       grid-template-columns: minmax(0, 1fr);
       gap: 0.45rem;
+    }
+
+    .lane p span {
+      display: inline;
+      margin-left: 0.4rem;
     }
 
     .slot {
