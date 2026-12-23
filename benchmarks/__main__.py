@@ -37,6 +37,7 @@ WORKLOADS: dict[str, Workload] = {
     "idle-steps": steps.idle_steps,
     "idle-start": workloads.idle_start,
     "waits": workloads.waits,
+    "sustained": workloads.sustained,
     "second-tenant": workloads.second_tenant,
     "ordering": workloads.ordering,
     "delayed": workloads.delayed,

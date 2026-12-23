@@ -13,7 +13,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Final
 
-from benchmarks.measure import Trial, measured
+from benchmarks.measure import Trial, measured, resident_mib
 from fairlane import (
     ALL,
     Client,
@@ -37,6 +37,7 @@ from support.fault_jobs import Work, read_trace, repeatable
 TESTS: Final = Path(__file__).parents[1] / "tests"
 ATTEMPTS_AFTER_LOSS: Final = 2
 SECONDS_BETWEEN_COUNTS: Final = 0.1
+SECONDS_A_MINUTE: Final = 60
 WAIT_SECONDS: Final = 0.02
 """Stands in for a call to another service."""
 
@@ -52,6 +53,11 @@ class Options:
     """How long a job of ``steps``, ``waits`` and ``second-tenant`` waits."""
     tenant_limit: int = 0
     """The most jobs one tenant may run at once. 0 sets no limit."""
+    progress_reports: int = 0
+    """How often each of these jobs reports its progress."""
+    arrivals_a_second: int = 100
+    minutes: int = 10
+    """How often and how long ``sustained`` submits a job."""
     pool_size: int = 5
     poll_seconds: float = 0.5
     lease_seconds: float = 2.0
@@ -113,7 +119,11 @@ def registry(site: Site) -> JobRegistry:
     @jobs.job("wait", Task)
     async def wait(context: JobContext, payload: Task) -> None:
         site.started[context.job_id] = time.monotonic()
-        await asyncio.sleep(payload.seconds)
+        parts = site.options.progress_reports + 1
+        for part in range(1, parts):
+            await asyncio.sleep(payload.seconds / parts)
+            context.progress(100 * part // parts)
+        await asyncio.sleep(payload.seconds / parts)
 
     @jobs.job("fail", Task, max_attempts=1, retry=RetryPolicy(first_delay_seconds=0))
     async def fail(context: JobContext, payload: Task) -> None:
@@ -254,6 +264,33 @@ async def waits(site: Site, trial: Trial) -> None:
         for _, job_id in submitted:
             if job_id in site.started:
                 trial.add("start after the worker began", site.started[job_id] - began)
+
+
+async def sustained(site: Site, trial: Trial) -> None:
+    """Submit jobs evenly for minutes, and compare the memory after one minute and at the end."""
+    jobs, options = registry(site), site.options
+    trial.expected_samples = options.arrivals_a_second * SECONDS_A_MINUTE * options.minutes
+    submitted: dict[str, float] = {}
+    async with site.client() as client:
+        await client.migrate()
+        async with working(client, jobs, tasks=options.concurrency):
+            await warm_up(site, client, jobs)
+            with measured(trial, [client]):
+                began = time.monotonic()
+                for number in range(trial.expected_samples):
+                    await asyncio.sleep(
+                        began + number / options.arrivals_a_second - time.monotonic()
+                    )
+                    before = time.monotonic()
+                    ((_, job_id),) = await submit(client, jobs, [Request("a", None)])
+                    submitted[job_id] = before
+                    if number == options.arrivals_a_second * SECONDS_A_MINUTE:
+                        trial.figures["memory after one minute, MiB"] = resident_mib(os.getpid())
+                trial.completed_jobs = await _finished(client, len(submitted) + site.warmup)
+                trial.completed_jobs -= site.warmup
+    for job_id, before in submitted.items():
+        if job_id in site.started:
+            trial.add("start delay", site.started[job_id] - before)
 
 
 async def second_tenant(site: Site, trial: Trial) -> None:

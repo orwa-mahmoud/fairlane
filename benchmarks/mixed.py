@@ -184,8 +184,17 @@ async def mixed(site: Site, trial: Trial, roles: Sequence[WorkerRole]) -> None:
 
 async def _queue_bulk(site: Site, client: Client) -> None:
     """Queue the bulk work first, so that everything else meets a busy system."""
+    transaction = await site.database.begin()
     for number in range(site.options.queue_depth):
-        await client.enqueue(bulk, Part(number), tenant="bulk", priority=100)
+        await client.enqueue(
+            bulk,
+            Part(number),
+            tenant="bulk",
+            priority=100,
+            connection=transaction.connection,
+        )
+    await transaction.commit()
+    await transaction.close()
 
 
 async def _add_schedules(client: Client) -> None:
