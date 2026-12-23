@@ -10,6 +10,11 @@
     "web-component"
   ],
   "homepage": "https://fairlane.orwamahmoud.com/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/orwa-mahmoud/fairlane.git",
+    "directory": "ui"
+  },
   "license": "Apache-2.0",
   "type": "module",
   "exports": {

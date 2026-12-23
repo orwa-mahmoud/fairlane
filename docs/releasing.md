@@ -30,10 +30,12 @@ installing the earlier release is enough.
 2. Set the `FAIRLANE_TEST_*` variables to servers that are set aside for tests.
 3. Run `uv run --locked --all-extras python checks.py release`. It ends with `every check passed`,
    or names what has no proof. Do not release without the first answer.
-4. Run `uv run --locked python -m tools.distribution --keep FOLDER` on the commit to be released. It
-   stores both archives with `SHA256SUMS`. Publish these files and no others.
+4. Run `uv run --locked python -m tools.distribution`. It builds both archives and installs them
+   outside the repository.
 5. Compare the status in the [README](../README.md) and the [database guide](databases.md) with the
    evidence.
+6. Push the tag of the version, such as `v0.1.0`. The workflow `publish.yml` builds the archives from
+   it, repeats step 4 and uploads them to PyPI. `npm publish` in `ui/` uploads the web component.
 
 ## Withdraw a release
 
