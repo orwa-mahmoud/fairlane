@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 
 from fairlane import Client, JobContext, JobRegistry, JobState, Settings
+from fairlane.domain.jobs.ports import Settlement
 from fairlane.errors import StoreError
 from fairlane.infrastructure.persistence.sqlserver import SqlServerPool
 from support.claims import claim_one
@@ -71,6 +72,48 @@ async def test_claims_pass_over_locked_jobs(
             assert await claim_one(client.store, second.job_id)
         await locker.rollback()
         await locker.close()
+
+
+@pytest.mark.parametrize("refused", [0, 30, 99])
+async def test_refused_row_undoes_its_whole_group(
+    database: SqlServerDatabase, refused: int
+) -> None:
+    """The statements of a group travel together, and a failure in any of them has to be seen."""
+    async with Client.connect(database.url) as client:
+        await client.migrate()
+        await database.rows(
+            "ALTER TABLE fairlane_jobs ADD CONSTRAINT refuses CHECK (result <> 'refused')"
+        )
+        for number in range(100):
+            await client.enqueue(reply, Message(str(number)), tenant="acme")
+        ids = [job.id for job in await client.jobs(tenant="acme", limit=100)]
+        claimed = list((await client.store.claim(ids, owner="worker", lease_seconds=60)).values())
+        results = [str(number) for number in range(100)]
+
+        with pytest.raises(StoreError):
+            await client.store.settle(
+                [
+                    (
+                        job,
+                        Settlement(
+                            state=JobState.SUCCEEDED,
+                            result="refused" if number == refused else result,
+                        ),
+                    )
+                    for number, (job, result) in enumerate(zip(claimed, results, strict=True))
+                ]
+            )
+        running_jobs = await client.jobs(tenant="acme", states=[JobState.RUNNING], limit=100)
+        assert len(running_jobs) == 100
+
+        await client.store.settle(
+            [
+                (job, Settlement(state=JobState.SUCCEEDED, result=result))
+                for job, result in zip(claimed, results, strict=True)
+            ]
+        )
+        stored = await database.rows("SELECT id, result FROM fairlane_jobs")
+        assert dict(stored) == dict(zip((job.id for job in claimed), results, strict=True))
 
 
 async def test_lost_connection_is_replaced_without_an_open_transaction(

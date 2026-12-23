@@ -59,6 +59,8 @@ _LINK_FAILURE: Final = "08"
 _EXACT: Final = "COLLATE Latin1_General_100_BIN2"
 _BY_ID: Final = "FORCESEEK (fairlane_jobs_id (id))"
 """Finds chosen jobs by their ids. Otherwise the server may read, and lock, every job there is."""
+MOST_ROWS: Final = 64
+"""Rows whose statements are sent together, a power of two. A request holds 2,100 values."""
 _TABLE: Final = re.compile(r"\b(?:FROM|JOIN) fairlane_\w+(?: [a-z]\b)?")
 """A table that a query reads, with its alias."""
 _LOCK_DEADLOCK: Final = -3
@@ -395,18 +397,6 @@ def _sizes(values: Sequence[object]) -> list[tuple[int, int, int]] | None:
     ]
 
 
-def _column_sizes(rows: Sequence[Sequence[object]]) -> list[tuple[int, int, int]] | None:
-    """Declare one type for each column of values, or None when some text is too long for it."""
-    if any(_sizes(values) is None for values in rows):
-        return None
-    return _sizes(
-        [
-            next((value for value in column if value is not None), None)
-            for column in zip(*rows, strict=True)
-        ]
-    )
-
-
 def _units(text: str) -> int:
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
@@ -420,17 +410,20 @@ def _run(connection: Any, sql: str, values: Sequence[object]) -> int:
 
 
 def _run_each(connection: Any, sql: str, rows: Sequence[Sequence[object]]) -> None:
-    if not rows:
-        return
-    sizes = _column_sizes(rows)
-    if sizes is None:
-        for values in rows:
-            _run(connection, sql, values)
-        return
-    text, _ = _statement(sql, rows[0])
-    with connection.cursor() as cursor:
-        cursor.setinputsizes(sizes)
-        cursor.executemany(text, rows)
+    """Send the statements of several rows together.
+
+    The driver's own way for several rows takes many times the processor time of a small group.
+    Groups come in few sizes, because SQL Server plans each size once. Without the row counts, an
+    error in any of the statements is raised.
+    """
+    size, start = MOST_ROWS, 0
+    while start < len(rows):
+        while size > len(rows) - start:
+            size //= 2
+        group = rows[start : start + size]
+        statements = ";".join([sql] * size)
+        _run(connection, f"SET NOCOUNT ON;{statements}", [v for values in group for v in values])
+        start += size
 
 
 def _rows(connection: Any, sql: str, values: Sequence[object]) -> list[Row]:
