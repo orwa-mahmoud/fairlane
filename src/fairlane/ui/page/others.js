@@ -1,6 +1,6 @@
 /** The lists of schedules and workers. */
 
-import { at } from "./format.js";
+import { at, nameOrNone } from "./format.js";
 import { html } from "./html.js";
 import { fact, heading, moment } from "./job.js";
 import { capital } from "./states.js";
@@ -52,14 +52,8 @@ function table({ schedules, schedule: open, shows, now }) {
                 </button>
                 <span>${schedule.kind}</span>
               </td>
-              ${
-                shows.tenant &&
-                html`<td class="is-tenant">${schedule.tenant ?? html`<i>none</i>`}</td>`
-              }
-              ${
-                shows.owner &&
-                html`<td class="is-owner">${schedule.owner ?? html`<i>none</i>`}</td>`
-              }
+              ${shows.tenant && html`<td class="is-tenant">${nameOrNone(schedule.tenant)}</td>`}
+              ${shows.owner && html`<td class="is-owner">${nameOrNone(schedule.owner)}</td>`}
               <td><code>${schedule.rule}</code> <span class="zone">${schedule.zone}</span></td>
               <td class="is-when end">${nextRun(schedule, now)}</td>
             </tr>
@@ -74,8 +68,10 @@ function table({ schedules, schedule: open, shows, now }) {
 export const scheduleKey = ({ tenant, name }) => JSON.stringify([tenant, name]);
 
 /** @param {Schedule} schedule @param {number} now */
-const nextRun = ({ paused, next_run_at: next }, now) =>
-  paused || next === null ? (paused ? "Paused" : "Never") : at(next, "ago", now);
+const nextRun = ({ paused, next_run_at: next }, now) => {
+  if (paused) return "Paused";
+  return next === null ? "Never" : at(next, "ago", now);
+};
 
 const MISSED = /** @type {Record<string, string>} */ ({
   latest: "One run for all of them",

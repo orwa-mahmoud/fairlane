@@ -16,4 +16,4 @@ export const inlineHtml = (text: string) =>
  * the site's own files shows in words.
  */
 export const withOrigin = (markdown: string) =>
-  markdown.replace(/!\[([^\]]+)\]\(\.[^)]+\)/g, "$1").replace(/\]\(\//g, `](${ORIGIN}/`);
+  markdown.replace(/!\[([^\]]+)\]\(\.[^)]+\)/g, "$1").replaceAll("](/", `](${ORIGIN}/`);

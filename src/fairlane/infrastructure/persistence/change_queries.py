@@ -25,6 +25,7 @@ DUE_SOON_SECONDS: Final = 10.0
 DUE_SOON: Final = 500
 
 _FIELDS: Final = "j.id, j.kind, j.state, j.tenant, j.owner"
+_SELECT_FIELDS: Final = "".join(("SELECT ", _FIELDS))
 
 
 class ChangeQueries(SqlBase):
@@ -84,8 +85,7 @@ class _Finder:
         rows = await session.rows(
             "".join(
                 (
-                    "SELECT ",
-                    _FIELDS,
+                    _SELECT_FIELDS,
                     ", j.generation, j.progress FROM fairlane_jobs j WHERE j.state = 'running'",
                 )
             )
@@ -109,8 +109,7 @@ class _Finder:
         return await session.rows(
             "".join(
                 (
-                    "SELECT ",
-                    _FIELDS,
+                    _SELECT_FIELDS,
                     " FROM fairlane_jobs j WHERE j.id IN (?)"
                     " AND j.state NOT IN ('scheduled', 'retrying')",
                 )

@@ -55,9 +55,9 @@ const QUIET_PAUSE = 15_000;
 /** Days after which finished work may go, as in Python's ``Retention``. */
 const PERIODS = { succeeded_days: 7, failed_days: 30, history_days: 30, key_days: 30 };
 /** Answers after which asking again is of no use. */
-const REFUSED = [401, 403];
+const REFUSED = new Set([401, 403]);
 /** Answers about a job or a schedule that is no longer there for this user. */
-const GONE = [403, 404];
+const GONE = new Set([403, 404]);
 /** @typedef {"jobs" | "schedules" | "workers"} Section */
 
 /** A server that renders the app's pages imports this file too, and has no elements. */
@@ -248,7 +248,7 @@ export class FairlaneUi extends Element {
     } catch (error) {
       if (loading.signal.aborted) return;
       if (!(error instanceof RequestError)) throw error;
-      this._live.failed(REFUSED.includes(error.status));
+      this._live.failed(REFUSED.has(error.status));
       this._loadError = error.message;
       if (error.status === 0) {
         this._loadError += this._live.active
@@ -302,6 +302,7 @@ export class FairlaneUi extends Element {
       keep(answer);
       this._draw();
     };
+    if (!this._isTrouble()) this._reasons = undefined;
     await Promise.all([
       show(this._request("jobs", { query: { ...query, limit }, signal }), (list) => {
         this._list(list, JSON.stringify(query));
@@ -313,12 +314,11 @@ export class FairlaneUi extends Element {
           this._counts = answer.counts;
         },
       ),
-      this._isTrouble()
-        ? show(this._request("reasons", { query, signal }), ({ reasons, looked_at, more }) => {
-            this._reasons = { found: reasons, looked_at, more };
-            for (const { error } of reasons) this._remember("error", error);
-          })
-        : (this._reasons = undefined),
+      this._isTrouble() &&
+        show(this._request("reasons", { query, signal }), ({ reasons, looked_at, more }) => {
+          this._reasons = { found: reasons, looked_at, more };
+          for (const { error } of reasons) this._remember("error", error);
+        }),
       Date.now() - this._activityAt > ACTIVITY_PAUSE &&
         show(
           this._request("activity", { query: { ...scope, stop_at: COUNTS_STOP_AT }, signal }),
@@ -377,7 +377,7 @@ export class FairlaneUi extends Element {
     try {
       await loading;
     } catch (error) {
-      if (!(error instanceof RequestError) || !GONE.includes(error.status)) throw error;
+      if (!(error instanceof RequestError) || !GONE.has(error.status)) throw error;
       if (this._job !== job || this._schedule !== schedule) return;
       this._job = this._schedule = this._content = undefined;
       this._message = error.message;
@@ -420,10 +420,14 @@ export class FairlaneUi extends Element {
   }
 
   /** The tenant and the owner that the list is about. The app's choice wins. */
-  _scope() {
+  _whose() {
     const tenant = this.getAttribute("tenant") ?? this._filters.tenant;
+    return tenant ? { tenant } : { all_tenants: true };
+  }
+
+  _scope() {
     return {
-      ...(tenant ? { tenant } : { all_tenants: true }),
+      ...this._whose(),
       owner: this.getAttribute("owner") ?? this._filters.owner,
     };
   }
@@ -645,12 +649,10 @@ export class FairlaneUi extends Element {
     const shown = (this._jobs ?? []).map((job) => job.id);
     const chosen = new Set(this._everything ? shown : this._chosen);
     const [one, other] = [shown.indexOf(id), shown.indexOf(this._choseLast ?? "")];
-    const several =
-      id === "all"
-        ? shown
-        : range && other >= 0
-          ? shown.slice(Math.min(one, other), Math.max(one, other) + 1)
-          : [id];
+    let several = [id];
+    if (id === "all") several = shown;
+    else if (range && other >= 0)
+      several = shown.slice(Math.min(one, other), Math.max(one, other) + 1);
     for (const each of several) {
       if (on) chosen.add(each);
       else chosen.delete(each);
@@ -876,7 +878,8 @@ export class FairlaneUi extends Element {
     if (form.dataset.submit !== "answer" || !this._question) return;
     const question = this._question;
     const said = Object.fromEntries(new FormData(form));
-    if (question.many) return this._changeMany(question, question.many, said.reason?.toString());
+    const reason = typeof said.reason === "string" ? said.reason : undefined;
+    if (question.many) return this._changeMany(question, question.many, reason);
     this._busy = true;
     question.error = undefined;
     this._draw();
@@ -933,9 +936,8 @@ export class FairlaneUi extends Element {
     const seen =
       question.found !== undefined &&
       Object.entries(periods).every(([name, days]) => question.periods[name] === days);
-    const { owner: _, ...query } = this._scope();
     const found = await this._request(seen ? "clean-up" : "clean-up/preview", {
-      query,
+      query: this._whose(),
       body: periods,
     });
     const text =

@@ -65,20 +65,31 @@ const jobs = (amount) => (amount === 1 ? "1 job" : `${number(amount)} jobs`);
 /** Many jobs: the question, how far it is, and how each one ended. */
 const manyJobs = (/** @type {NonNullable<View["question"]>} */ { action, many, about = "" }) => {
   if (!many) throw new TypeError("Nothing was chosen.");
-  const { total, done, changed, refused, running, finished } = many;
-  const again = action === "retry";
-  const outcome = again ? "will run again" : "cancelled or asked to stop";
-  if (done === 0 && !running && !finished) {
-    return {
-      title: `${again ? "Run" : "Cancel"} ${total === undefined ? "all these jobs" : jobs(total)}${again ? " again" : ""}?`,
-      text: `${about} ${again ? "Each job gets new attempts and starts when it is its turn." : "Running jobs are asked to stop. The others will not run."}`,
-      body: reason,
-      confirm: again ? "Run them again" : "Cancel them",
-      danger: !again,
-    };
-  }
+  if (many.running || many.finished || many.done > 0) return outcomeOfMany(action, many);
+  const them = many.total === undefined ? "all these jobs" : jobs(many.total);
+  return action === "retry"
+    ? {
+        title: `Run ${them} again?`,
+        text: `${about} Each job gets new attempts and starts when it is its turn.`,
+        body: reason,
+        confirm: "Run them again",
+      }
+    : {
+        title: `Cancel ${them}?`,
+        text: `${about} Running jobs are asked to stop. The others will not run.`,
+        body: reason,
+        confirm: "Cancel them",
+        danger: true,
+      };
+};
+
+/** @param {string} action @param {import("./many.js").Many} many */
+const outcomeOfMany = (action, { total, done, changed, refused, running, finished }) => {
+  const outcome = action === "retry" ? "will run again" : "cancelled or asked to stop";
+  const left = done - changed;
+  const stopped = finished ? "Done" : "Stopped";
   return {
-    title: finished ? "Done" : running ? "Working…" : "Stopped",
+    title: running ? "Working…" : stopped,
     body: html`
       ${
         total !== undefined &&
@@ -91,7 +102,7 @@ const manyJobs = (/** @type {NonNullable<View["question"]>} */ { action, many, a
       }
       <p role="status">
         ${jobs(changed)} ${outcome}.
-        ${!running && refused.size > 0 && `${jobs(done - changed)} left as ${done - changed === 1 ? "it is" : "they are"}:`}
+        ${!running && refused.size > 0 && `${jobs(left)} left as ${left === 1 ? "it is" : "they are"}:`}
       </p>
       ${
         !running &&

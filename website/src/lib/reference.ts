@@ -179,13 +179,17 @@ for (const part of PARTS) {
   const page = `/docs/reference/${part.id}/`;
   for (const { name, methods = [] } of typesOf(part)) {
     places.set(name, `${page}#${slug(name)}`);
-    for (const method of methods) places.set(`${name}.${method.name}`, `${page}#${slug(`${name}-${method.name}`)}`);
+    for (const method of methods) {
+      const anchor = slug(`${name}-${method.name}`);
+      places.set(`${name}.${method.name}`, `${page}#${anchor}`);
+    }
   }
 }
 for (const { name } of errors) places.set(name, `/docs/reference/errors/#${slug(name)}`);
 for (const { name } of types) if (!places.has(name)) throw new Error(`No page of the reference shows ${name}.`);
 
-const escaped = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const escaped = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+const unescaped = (text: string) => text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
 
 /** Code in which every name the reference explains is a link. */
 export function code(text: string, here = ""): string {
@@ -200,14 +204,18 @@ export function code(text: string, here = ""): string {
 export function prose(text: string, here = ""): string {
   return escaped(text)
     .split(/``([^`]+)``/)
-    .map((piece, index) => (index % 2 ? code(piece.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"), here) : piece))
+    .map((piece, index) => (index % 2 ? code(unescaped(piece), here) : piece))
     .join("");
 }
 
 /** A page as Markdown, for readers that are programs. */
 export function asMarkdown(part: Part): string {
-  const row = ({ name, type, value, default: usual, text }: Item) =>
-    `- \`${name}\`${type ? `: \`${type}\`` : value ? `: \`${value}\`` : ""}${usual ? `, default \`${usual}\`` : ""}. ${text}`;
+  const row = ({ name, type, value, default: usual, text }: Item) => {
+    const meaning = type || value;
+    const kind = meaning ? `: \`${meaning}\`` : "";
+    const otherwise = usual ? `, default \`${usual}\`` : "";
+    return `- \`${name}\`${kind}${otherwise}. ${text}`;
+  };
   const block = (lines: string[]) => lines.filter(Boolean).join("\n\n");
   const call = (signature?: string) => (signature ? `\`\`\`python\n${signature}\n\`\`\`` : "");
   const rows = (items: Item[] = []) => items.map(row).join("\n");

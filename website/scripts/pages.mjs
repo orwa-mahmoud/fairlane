@@ -23,8 +23,9 @@ export async function builtPages() {
   const files = (await readdir(fileURLToPath(DIST), { recursive: true })).filter(
     (file) => file.endsWith(".html") && !file.startsWith("pagefind"),
   );
+  files.sort((one, other) => one.localeCompare(other));
   return Promise.all(
-    files.sort().map(async (file) => ({
+    files.map(async (file) => ({
       route: `/${file.replaceAll("\\", "/").replace(/index\.html$/, "")}`,
       html: await readFile(new URL(file, DIST), "utf8"),
     })),

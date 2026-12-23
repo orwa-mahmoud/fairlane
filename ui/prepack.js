@@ -5,7 +5,7 @@ import { cpSync, readFileSync, rmSync } from "node:fs";
 const at = (path) => new URL(path, import.meta.url);
 
 const { version } = JSON.parse(readFileSync(at("package.json"), "utf8"));
-const python = readFileSync(at("../pyproject.toml"), "utf8").match(/^version = "(.+)"$/m)?.[1];
+const python = /^version = "(.+)"$/m.exec(readFileSync(at("../pyproject.toml"), "utf8"))?.[1];
 if (version !== python) {
   throw new Error(`fairlane-ui is ${version} and fairlane is ${python}. Give both one version.`);
 }

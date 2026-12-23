@@ -50,7 +50,7 @@ export function prepareSearch(): void {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
     const stops: HTMLElement[] = [input, ...links()];
-    const place = stops.findIndex((stop) => stop === document.activeElement);
+    const place = stops.indexOf(document.activeElement as HTMLElement);
     const next = Math.max(place, 0) + (event.key === "ArrowDown" ? 1 : -1);
     stops[(next + stops.length) % stops.length]?.focus();
   });
@@ -67,8 +67,9 @@ export function prepareSearch(): void {
       const answer = await (await index)?.debouncedSearch(words);
       if (!answer) return; // More was typed in the meantime.
       const found = await Promise.all(answer.results.slice(0, MOST).map((result) => result.data()));
+      const pages = answer.results.length === 1 ? "page" : "pages";
       status.textContent = found.length
-        ? `${answer.results.length} ${answer.results.length === 1 ? "page" : "pages"} found`
+        ? `${answer.results.length} ${pages} found`
         : `Nothing found for “${words}”. Try a single word, such as “retry”.`;
       list.replaceChildren(...found.map(asItem));
       report("docs_search", words);

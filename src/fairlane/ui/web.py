@@ -109,8 +109,9 @@ async def read_body(request: Request, receive: Receive) -> dict[str, object]:
 
 async def until_disconnected(receive: Receive) -> None:
     """Return when the browser has gone. The request has no body that is still wanted."""
-    while (await receive())["type"] != "http.disconnect":
-        pass
+    message = await receive()
+    while message["type"] != "http.disconnect":
+        message = await receive()
 
 
 async def respond(

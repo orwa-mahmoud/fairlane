@@ -60,7 +60,7 @@ document.querySelector("[data-replay]")?.addEventListener("click", () => {
   const trace = document.querySelector<HTMLElement>("[data-trace]");
   if (!trace) return;
   trace.classList.remove("live");
-  void trace.offsetWidth; // Reading the layout lets the animation start again.
+  trace.getBoundingClientRect(); // Reading the layout lets the animation start again.
   trace.classList.add("live", "again");
   report("run_replay", "home");
 });

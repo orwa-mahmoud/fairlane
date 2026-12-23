@@ -84,19 +84,23 @@ const MEANINGS = {
  * @property {RequestCredentials} credentials
  */
 
+/** @typedef {string | number | boolean | null | undefined} Plain */
+
 /**
  * @typedef {object} Options
  * @property {string} [method]
- * @property {Record<string, unknown>} [query] Null, undefined and empty values are left out.
+ * @property {Record<string, Plain | Plain[]>} [query] Null, undefined and empty values are left out.
  * @property {object} [body]
  * @property {AbortSignal} [signal]
  */
 
 /** @param {string} base Where the app has mounted Fairlane. @param {Login} login */
 export function connect(base, { headers, credentials }) {
+  let root = base;
+  while (root.endsWith("/")) root = root.slice(0, -1);
   /** @param {string} accept @param {string} path @param {Options} options */
   async function send(accept, path, { query = {}, body, method, signal }) {
-    const address = new URL(`${base.replace(/\/+$/, "")}/api/${path}`, document.baseURI);
+    const address = new URL(`${root}/api/${path}`, document.baseURI);
     // The browser sends the login of the page's own address, and refuses one inside a request's.
     address.username = address.password = "";
     for (const [name, value] of Object.entries(query)) {

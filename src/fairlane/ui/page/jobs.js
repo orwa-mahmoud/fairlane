@@ -1,7 +1,7 @@
 /** The list of jobs: counts that filter, search fields and the table. */
 
 import { activityView } from "./activity.js";
-import { at, number } from "./format.js";
+import { at, nameOrNone, number } from "./format.js";
 import { html } from "./html.js";
 import { CHANGEABLE } from "./many.js";
 import { GROUPS, badge, capital, sign } from "./states.js";
@@ -90,7 +90,7 @@ const field = (name, label, value, known) => html`
     ${
       known?.size
         ? html`<datalist id="known-${name}">
-            ${[...known].sort().map((each) => html`<option value="${each}"></option>`)}
+            ${[...known].sort((one, other) => one.localeCompare(other)).map((each) => html`<option value="${each}"></option>`)}
           </datalist>`
         : ""
     }
@@ -100,17 +100,11 @@ const field = (name, label, value, known) => html`
 /** Which jobs fail for the same reason, so that they can be looked at and repaired together. */
 const reasons = (/** @type {View} */ { reasons, filters }) => {
   if (!reasons || reasons.found.length < (filters.kind ? 2 : 1) || filters.error) return null;
+  let title = reasons.looked_at === 1 ? "Why it failed" : "Why they failed";
+  if (reasons.more) title = `Why the newest ${number(reasons.looked_at)} failed`;
   return html`
     <section class="reasons" aria-label="Reasons">
-      <h2>
-        ${
-          reasons.more
-            ? `Why the newest ${number(reasons.looked_at)} failed`
-            : reasons.looked_at === 1
-              ? "Why it failed"
-              : "Why they failed"
-        }
-      </h2>
+      <h2>${title}</h2>
       <ul>
         ${reasons.found.map(
           ({ kind, error, jobs, newest_at: newest }) => html`
@@ -143,15 +137,13 @@ const chosen = (/** @type {View} */ view) => {
     ["retry", "Run again", "primary"],
     ["cancel", "Cancel", ""],
   ].filter(([action]) => may.includes(action) && fit(action));
+  const all = total === undefined ? "All" : `All ${total}`;
+  const summary = everything
+    ? `${all} jobs of this list are chosen.`
+    : `${number(chosen.size)} chosen.`;
   return html`
     <div class="chosen" role="region" aria-label="Chosen jobs">
-      <p role="status">
-        ${
-          everything
-            ? `All ${total === undefined ? "" : `${total} `}jobs of this list are chosen.`
-            : `${number(chosen.size)} chosen.`
-        }
-      </p>
+      <p role="status">${summary}</p>
       ${offered.map(
         ([action, label, look]) => html`
           <button type="button" class="${look}" data-do="askMany" data-action="${action}">
@@ -222,13 +214,13 @@ function table(view) {
 }
 
 /** A search looks through the queue in steps, and shows what it finds as it goes. */
-const further = (/** @type {View} */ { searching, searched }) =>
-  searching
-    ? html`<span role="status">Looking through older jobs…</span>
-        <button type="button" class="quiet" data-do="stopSearch">Stop</button>`
-    : html`<button type="button" data-do="loadMore">
-        ${searched ? "Search older jobs" : "Show older jobs"}
-      </button>`;
+const further = (/** @type {View} */ { searching, searched }) => {
+  if (searching)
+    return html`<span role="status">Looking through older jobs…</span>
+      <button type="button" class="quiet" data-do="stopSearch">Stop</button>`;
+  const label = searched ? "Search older jobs" : "Show older jobs";
+  return html`<button type="button" data-do="loadMore">${label}</button>`;
+};
 
 /** @param {Job} job @param {View} view */
 const row = (job, { shows, job: open, now, may, chosen, everything }) => html`
@@ -261,8 +253,8 @@ const row = (job, { shows, job: open, now, may, chosen, everything }) => html`
         ${note(job)}
       </div>
     </td>
-    ${shows.tenant && html`<td class="is-tenant">${job.tenant ?? html`<i>none</i>`}</td>`}
-    ${shows.owner && html`<td class="is-owner">${job.owner ?? html`<i>none</i>`}</td>`}
+    ${shows.tenant && html`<td class="is-tenant">${nameOrNone(job.tenant)}</td>`}
+    ${shows.owner && html`<td class="is-owner">${nameOrNone(job.owner)}</td>`}
     <td class="is-attempts end">${job.attempts} of ${job.attempt_limit}</td>
     <td class="is-when end">${when(job, now)}</td>
   </tr>

@@ -106,7 +106,7 @@ LARGEST_SEQUENCE: Final = 2**63 - 1
 DUE_PER_ROUND: Final = 500
 """Delayed jobs made ready per round."""
 
-
+_UNION: Final = " UNION ALL "
 _INSERT_JOB: Final = (
     "INSERT INTO fairlane_jobs (id, tenant, kind, payload_version, payload, lane, priority,"
     " cpu_millicores, memory_mib, processes, max_attempts, ordering_key, idempotency_key,"
@@ -582,7 +582,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         values: list[object] = []
         for state in states:
             values += [state.value, *limits, *chosen, query.limit]
-        every_state = " UNION ALL ".join([one_state] * len(states))
+        every_state = _UNION.join([one_state] * len(states))
         rows = await self._look(lambda session: session.rows(every_state, *values))
         newest = sorted(rows, key=lambda row: row["sequence"], reverse=True)
         return [_job(row) for row in newest[: query.limit]]
@@ -601,7 +601,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
             count = ("SELECT ", str(position), " AS place, COUNT(*) AS jobs FROM (")
             counts.append("".join((*count, *found, condition, limit, ") found")))
             values += [state.value, *chosen, *(() if stop_at is None else (stop_at,))]
-        every_state = " UNION ALL ".join(counts)
+        every_state = _UNION.join(counts)
         rows = await self._look(lambda session: session.rows(every_state, *values))
         return {states[row["place"]]: row["jobs"] for row in rows}
 
@@ -634,7 +634,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
                 start = first + period * length
                 for state in states:
                     values += [state.value, start, start + length, *chosen, stop_at]
-            return first, await session.rows(" UNION ALL ".join(counts), *values)
+            return first, await session.rows(_UNION.join(counts), *values)
 
         first, rows = await self._look(count)
         found = {row["place"]: row["jobs"] for row in rows}

@@ -40,7 +40,10 @@ export function startAnalytics(): void {
   }
   if (clarityId) {
     const waiting: unknown[] = [];
-    window.clarity = Object.assign((...values: unknown[]) => void waiting.push(values), { q: waiting });
+    const wait = (...values: unknown[]) => {
+      waiting.push(values);
+    };
+    window.clarity = Object.assign(wait, { q: waiting });
     load(`https://www.clarity.ms/tag/${clarityId}`);
   }
 }

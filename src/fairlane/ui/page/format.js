@@ -17,6 +17,11 @@ const UNITS = [
 /** @param {number} value */
 export const number = (value) => NUMBER.format(value);
 
+const NONE = html`<i>none</i>`;
+
+/** A tenant or an owner, which a job need not have. @param {string | null} name */
+export const nameOrNone = (name) => name ?? NONE;
+
 /** @param {string} time */
 export const exact = (time) => EXACT.format(new Date(time));
 

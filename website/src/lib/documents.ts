@@ -130,12 +130,12 @@ export async function examplePrograms(): Promise<Program[]> {
 export function siteAddress(target: string): string | undefined {
   const [path = "", anchor] = target.split("#");
   const name = path.replace(/^(\.\.\/|\.\/)+/, "");
-  const below = (id: string) => `/docs/${id}/${anchor ? `#${anchor}` : ""}`;
+  const place = (id: string | undefined) => (id ? `#${id}` : "");
+  const below = (id: string) => `/docs/${id}/${place(anchor)}`;
   if (name === "README.md") return "/";
   if (name.startsWith("images/")) return `/${name}`;
   if (name === "examples" || name.startsWith("examples/")) {
-    const program = name.split("/")[1]?.replace(".py", "");
-    return `/docs/examples/${program ? `#${program}` : ""}`;
+    return `/docs/examples/${place(name.split("/")[1]?.replace(".py", ""))}`;
   }
   const page = DOCUMENTS.find(
     ({ file, sections }) => !sections && (file === name || file === `docs/${name}`),

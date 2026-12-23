@@ -12,11 +12,14 @@ class Markup {
 /** The fixed parts of each template without their indentation. @type {WeakMap<object, string[]>} */
 const SHORT = new WeakMap();
 
+/** @param {string} space */
+const onOneLine = (space) => (space.includes("\n") ? " " : space);
+
 /** @param {TemplateStringsArray} parts */
 function shortened(parts) {
   let short = SHORT.get(parts);
   if (!short) {
-    short = parts.map((part) => part.replace(/\s*\n\s*/g, " "));
+    short = parts.map((part) => part.replace(/\s+/g, onOneLine));
     SHORT.set(parts, short);
   }
   return short;
@@ -30,7 +33,7 @@ function shortened(parts) {
  */
 export function html(parts, ...values) {
   return new Markup(
-    shortened(parts).reduce((text, part, index) => text + written(values[index - 1]) + part),
+    shortened(parts).reduce((text, part, index) => text + written(values[index - 1]) + part, ""),
   );
 }
 
@@ -42,7 +45,8 @@ function written(value) {
   if (value === null || value === undefined || value === false) return "";
   if (value instanceof Markup) return value.text;
   if (Array.isArray(value)) return value.map(written).join("");
-  return String(value).replace(/[&<>"']/g, (sign) => ESCAPES[/** @type {"&"} */ (sign)]);
+  const plain = String(/** @type {string | number | true} */ (value));
+  return plain.replace(/[&<>"']/g, (sign) => ESCAPES[/** @type {"&"} */ (sign)]);
 }
 
 /**
@@ -59,6 +63,19 @@ export function update(parent, markup) {
 /** @param {Node} node */
 const keyOf = (node) => (node instanceof HTMLElement ? node.dataset.key : undefined);
 
+/**
+ * Find the child that becomes the wanted one: the one with its key, or else the next in line.
+ * @param {Node} wanted
+ * @param {ChildNode | null} place
+ * @param {Map<string | undefined, ChildNode>} keyed
+ */
+function counterpart(wanted, place, keyed) {
+  const key = keyOf(wanted);
+  let found = key ? keyed.get(key) : place;
+  if (!key && place && keyOf(place)) found = undefined;
+  return found?.nodeName === wanted.nodeName ? found : undefined;
+}
+
 /** @param {Node} parent @param {Node} wanted */
 function matchChildren(parent, wanted) {
   const keyed = new Map();
@@ -67,20 +84,19 @@ function matchChildren(parent, wanted) {
   }
   let place = parent.firstChild;
   for (const next of [...wanted.childNodes]) {
-    const key = keyOf(next);
-    const found = key ? keyed.get(key) : place && !keyOf(place) ? place : undefined;
-    if (found?.nodeName !== next.nodeName) {
+    const found = counterpart(next, place, keyed);
+    if (!found) {
       parent.insertBefore(next, place);
-    } else {
-      if (place && found === place) place = place.nextSibling;
-      else parent.insertBefore(found, place);
-      // A long list has many rows, and few of them have changed.
-      if (!key || !found.isEqualNode(next)) matchNode(found, next);
+      continue;
     }
+    if (found === place) place = place.nextSibling;
+    else parent.insertBefore(found, place);
+    // A long list has many rows, and few of them have changed.
+    if (!keyOf(next) || !found.isEqualNode(next)) matchNode(found, next);
   }
   while (place) {
     const after = place.nextSibling;
-    parent.removeChild(place);
+    place.remove();
     place = after;
   }
 }

@@ -67,6 +67,14 @@ export class Many {
     this._stopped = true;
   }
 
+  /** @param {Ended[]} jobs */
+  _count(jobs) {
+    for (const { error } of jobs) {
+      if (error === null) this.changed += 1;
+      else this.refused.set(error, (this.refused.get(error) ?? 0) + 1);
+    }
+  }
+
   /** Go on until all are done, somebody stops it or a request fails. @param {() => void} tell */
   async run(tell) {
     this.running = true;
@@ -81,10 +89,7 @@ export class Many {
         if (this._left.length > 0) {
           const { jobs } = await this._change(this._left.slice(0, AT_ONCE));
           this._left = this._left.slice(AT_ONCE);
-          for (const { error } of jobs) {
-            if (error === null) this.changed += 1;
-            else this.refused.set(error, (this.refused.get(error) ?? 0) + 1);
-          }
+          this._count(jobs);
         }
         this.finished = this._last && this._left.length === 0;
         tell();

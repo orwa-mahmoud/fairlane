@@ -44,10 +44,9 @@ def _refuse_unknown(names: Collection[str], known: Collection[str]) -> None:
 
 
 def _member[KindT: StrEnum](kind: type[KindT], name: str, value: object) -> KindT:
-    member = next((known for known in kind if known == value), None)
-    if member is None:
-        raise _wrong(f"{name} must be one of: {', '.join(kind)}.")
-    return member
+    if isinstance(value, str) and value in kind:
+        return kind(value)
+    raise _wrong(f"{name} must be one of: {', '.join(kind)}.")
 
 
 class Query:
