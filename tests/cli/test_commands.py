@@ -59,8 +59,13 @@ class Operator:
 
     async def run(self, *arguments: str) -> Result:
         process = await self.start("--json", *arguments)
-        async with asyncio.timeout(DEADLINE_SECONDS):
-            out, err = await process.communicate()
+        try:
+            async with asyncio.timeout(DEADLINE_SECONDS):
+                out, err = await process.communicate()
+        except TimeoutError:
+            process.kill()
+            _, err = await process.communicate()
+            pytest.fail(f"{arguments} did not end in time. It said: {err.decode()}")
         assert process.returncode is not None
         return Result(process.returncode, out.decode(), err.decode())
 
