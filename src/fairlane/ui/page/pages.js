@@ -18,6 +18,12 @@ const BY_ITSELF = { key: "submitted", dir: "desc" };
 /** @param {Sort} sort */
 export const inForce = ({ key, dir }) => (key && dir ? { key, dir } : BY_ITSELF);
 
+/** Every other order is about the newest jobs, whichever way it goes. @param {Sort} sort */
+export function oldestFirst(sort) {
+  const { key, dir } = inForce(sort);
+  return key === "submitted" && dir === "asc";
+}
+
 /** @param {string} name @param {string} label @param {string} look @param {Sort} sort */
 export function heading(name, label, look, sort) {
   const { key, dir } = inForce(sort);
@@ -67,15 +73,14 @@ export function pager({ jobs, found, page, rows, sort }) {
     limit: rows,
     total,
   });
-  const { key, dir } = inForce(sort);
-  const which = key === "submitted" && dir === "asc" ? "oldest" : "newest";
+  const which = oldestFirst(sort) ? "oldest" : "newest";
   const amount = more ? `the ${which} ${number(total)}` : number(total);
   return html`
     <footer class="pager">
       <p role="status">
         ${total === 0 ? "No jobs" : html`<b>${number(fromIndex)}–${number(toIndex)}</b> of ${amount}`}
       </p>
-      ${more && html`<p class="hint">Choose a time to see the others.</p>`} ${searched(found, dir)}
+      ${more && html`<p class="hint">Choose a time to see the others.</p>`} ${searched(found, sort)}
       <label class="rows"
         ><span>Rows</span>
         <select name="rows">
@@ -131,11 +136,11 @@ const step = (label, arrow, page, last) => html`
 
 /**
  * No index finds a kind or an error, so a search in a very long queue ends before its end.
- * @param {{ searched_to: string | null }} found @param {"asc" | "desc"} dir
+ * @param {{ searched_to: string | null }} found @param {Sort} sort
  */
-export function searched({ searched_to: reached }, dir) {
+export function searched({ searched_to: reached }, sort) {
   if (!reached) return null;
-  const [side, others] = dir === "asc" ? ["before", "newer"] : ["since", "older"];
+  const [side, others] = oldestFirst(sort) ? ["before", "newer"] : ["since", "older"];
   return html`
     <p class="hint">
       Looked at jobs ${side} ${day(reached)}.

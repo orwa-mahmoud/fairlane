@@ -4,7 +4,7 @@ import { activityView } from "./activity.js";
 import { at, nameOrNone, number } from "./format.js";
 import { html } from "./html.js";
 import { CHANGEABLE } from "./many.js";
-import { heading, inForce, orderChoice, pager, searched } from "./pages.js";
+import { heading, orderChoice, pager, searched } from "./pages.js";
 import { GROUPS, badge, capital, sign } from "./states.js";
 import { timeFilter } from "./time.js";
 
@@ -190,7 +190,7 @@ function table(view) {
   if (jobs.length === 0 && found?.searched_to) {
     return html`<div class="empty">
       <p>Nothing found so far.</p>
-      ${searched(found, inForce(sort).dir)}
+      ${searched(found, sort)}
     </div>`;
   }
   if (jobs.length === 0) {

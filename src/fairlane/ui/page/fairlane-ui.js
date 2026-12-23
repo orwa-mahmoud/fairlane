@@ -10,7 +10,7 @@ import { jobsView } from "./jobs.js";
 import { Live } from "./live.js";
 import { CHANGEABLE, Many, every, these } from "./many.js";
 import { scheduleKey, schedulesView, workersView } from "./others.js";
-import { inForce } from "./pages.js";
+import { inForce, oldestFirst } from "./pages.js";
 import { STATES, TROUBLE } from "./states.js";
 import { STYLE } from "./style.js";
 import { computePagination, nextSort } from "./table-core.js";
@@ -650,8 +650,9 @@ export class FairlaneUi extends Element {
     const reached = this._found?.searched_to;
     if (!reached) return;
     const { since, until } = between(this._filters);
-    const oldestFirst = inForce(this._place.sort).dir === "asc";
-    const rest = oldestFirst ? { since: reached, until } : { since, until: reached };
+    const rest = oldestFirst(this._place.sort)
+      ? { since: reached, until }
+      : { since, until: reached };
     return this._filter({ time: "", ...rest });
   }
 
