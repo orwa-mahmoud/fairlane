@@ -488,6 +488,7 @@ export class FairlaneUi extends Element {
       question: this._question,
       message: this._message,
       error: this._loadError ?? this._error,
+      live: this._mode !== "off" && this._loadError === undefined,
       loadedAt: this._loadedAt,
       loading: this._loadedAt === undefined && this._loadError === undefined,
       busy: this._busy,
@@ -540,6 +541,8 @@ export class FairlaneUi extends Element {
             : [...states, state],
         });
       }
+      case "clearStates":
+        return this._filter({ states: [] });
       case "toggleFilters":
         if (!this._showsFilters) return this._goToFilters();
         this._showsFilters = false;
@@ -1060,7 +1063,8 @@ export class FairlaneUi extends Element {
 
 /** @param {View} view */
 const frame = (view) => html`
-  <div class="top">
+  <header class="top">
+    <slot name="brand"></slot>
     <nav class="tabs" aria-label="Fairlane">
       ${view.sections.map(
         (section) => html`
@@ -1078,7 +1082,9 @@ const frame = (view) => html`
     <p class="fresh">
       ${
         view.loadedAt &&
-        html`<span class="age">Updated ${at(new Date(view.loadedAt).toISOString(), "ago")}</span>`
+        html`<span class="age ${view.live ? "live" : ""}"
+          >Updated ${at(new Date(view.loadedAt).toISOString(), "ago")}</span
+        >`
       }
       <button
         type="button"
@@ -1102,14 +1108,14 @@ const frame = (view) => html`
         </button>`
       }
     </p>
-  </div>
+  </header>
   ${view.error && html`<p class="notice bad" role="alert">${view.error}</p>`}
   ${
     view.message &&
     !(view.job || view.schedule) &&
     html`<p class="notice" role="status">${view.message}</p>`
   }
-  <div data-key="${view.section}">
+  <div class="content" data-key="${view.section}">
     ${view.section === "jobs" && jobsView(view)}
     ${view.section === "schedules" && schedulesView(view)}
     ${view.section === "workers" && workersView(view)}

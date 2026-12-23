@@ -10,7 +10,16 @@
     <script type="module" src="page/fairlane-ui.js"></script>
   </head>
   <body>
-    <fairlane-ui shortcuts api="."></fairlane-ui>
+    <fairlane-ui shortcuts api=".">
+      <span class="brand" slot="brand">
+        <svg viewBox="0 0 28 28" aria-hidden="true">
+          <rect width="28" height="28" rx="7" fill="#10291f" />
+          <path d="M9 21.5V8h11.5" stroke="#fff" />
+          <path d="M10.5 14.5H18" stroke="#62d8a7" />
+        </svg>
+        Fairlane
+      </span>
+    </fairlane-ui>
     <noscript>This page needs JavaScript.</noscript>
   </body>
 </html>

@@ -90,7 +90,7 @@ function scheduleView({ schedule, actions, now, message }) {
       aria-label="Schedule ${name}"
       tabindex="-1"
     >
-      ${heading(name, nextRun(schedule, now), message)}
+      ${heading(name, html`<span>${!paused && "Next run "}${nextRun(schedule, now)}</span>`, message)}
       <div class="actions">
         ${
           actions.includes("pause_schedule") &&
@@ -128,7 +128,7 @@ export function workersView({ workers, now }) {
     </p>`;
   }
   return html`
-    <table class="workers">
+    <table class="workers plain">
       <thead>
         <tr>
           <th scope="col">Worker</th>

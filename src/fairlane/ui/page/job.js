@@ -20,7 +20,8 @@ export function jobView({ job, history, explanation, content, actions, now, mess
       )}
       ${job.progress && html`<div class="big-progress">${progress(job.progress)}</div>`}
       ${job.error && html`<p class="error ${job.state}">${job.error}</p>`}
-      ${explanation && html`<p>${explanation.summary}</p>`} ${buttons(job, actions)}
+      ${explanation && html`<p class="explains">${explanation.summary}</p>`}
+      ${buttons(job, actions)} ${course(job)}
       <dl>
         ${fact("Id", html`<code>${job.id}</code> ${copy("Copy id", job.id)}`)}
         ${fact("Tenant", job.tenant)} ${fact("Owner", job.owner)} ${fact("Lane", capital(job.lane))}
@@ -36,6 +37,31 @@ export function jobView({ job, history, explanation, content, actions, now, mess
       <h3>History</h3>
       ${timeline(history, now)}
     </section>
+  `;
+}
+
+/**
+ * How long an ended job waited and ran, side by side. After a second attempt the job alone does
+ * not tell this, and its history does.
+ * @param {Job} job
+ */
+function course(job) {
+  if (!job.started_at || !job.finished_at || job.attempts !== 1) return null;
+  const started = Date.parse(job.started_at);
+  const waited = Math.max(0, started - Date.parse(job.due_at));
+  const ran = Math.max(0, Date.parse(job.finished_at) - started);
+  const place = Math.min(98, Math.max(2, (waited / Math.max(1, waited + ran)) * 100));
+  return html`
+    <figure class="course">
+      <svg viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">
+        <rect class="waited" width="${place - 0.5}" height="8" />
+        <rect class="ran ${job.state}" x="${place + 0.5}" width="${99.5 - place}" height="8" />
+      </svg>
+      <figcaption>
+        <span>Waited <b>${duration(waited)}</b></span>
+        <span>Ran <b>${duration(ran)}</b></span>
+      </figcaption>
+    </figure>
   `;
 }
 
@@ -112,9 +138,7 @@ export const moment = (name, time) => fact(name, time && at(time, "exact"));
 /** @param {Job} job @param {View["content"]} content */
 function data(job, content) {
   if (!content) {
-    return html`<button type="button" class="quiet" data-do="showContent">
-      Show the job's data
-    </button>`;
+    return html`<button type="button" data-do="showContent">Show the job's data</button>`;
   }
   return html`
     <h3>Input</h3>

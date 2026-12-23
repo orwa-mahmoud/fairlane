@@ -11,8 +11,9 @@ import { GROUPS, badge, capital, sign } from "./states.js";
 
 /** @param {View} view */
 export const jobsView = (view) => html`
-  <div class="overview">${counts(view)} ${activityView(view.activity, view.countsStopAt)}</div>
-  ${filters(view)} ${reasons(view)}
+  ${activityView(view.activity, view.countsStopAt)}
+  <div class="finder">${counts(view)} ${filters(view)}</div>
+  ${reasons(view)}
   <div class="split ${view.job ? "opened" : ""}">
     <div class="list" aria-busy="${String(view.filtering)}">${table(view)} ${chosen(view)}</div>
     ${view.job && view.detail}
@@ -22,10 +23,17 @@ export const jobsView = (view) => html`
 /** @param {View} view */
 const counts = ({ counts, countsStopAt, filters }) => html`
   <div class="counts" role="group" aria-label="Show jobs in these states">
+    <button
+      type="button"
+      class="count all"
+      data-do="clearStates"
+      aria-pressed="${String(filters.states.length === 0)}"
+    >
+      <span class="name">All</span>
+    </button>
     ${GROUPS.map(
       ({ name, states }) => html`
-        <fieldset>
-          <legend>${name}</legend>
+        <fieldset aria-label="${name}">
           ${states.map((state) => {
             const jobs = counts?.[state];
             const more = jobs !== undefined && jobs >= countsStopAt ? "+" : "";
@@ -37,8 +45,8 @@ const counts = ({ counts, countsStopAt, filters }) => html`
                 data-state="${state}"
                 aria-pressed="${String(filters.states.includes(state))}"
               >
-                <span class="amount">${jobs === undefined ? "–" : number(jobs) + more}</span>
                 <span class="name">${sign(state)}${capital(state)}</span>
+                <span class="amount">${jobs === undefined ? "–" : number(jobs) + more}</span>
               </button>
             `;
           })}
@@ -51,10 +59,17 @@ const counts = ({ counts, countsStopAt, filters }) => html`
 /** @param {View} view */
 const filters = ({ filters, shows, filtered, known, showsFilters }) => html`
   <form class="filters ${showsFilters ? "open" : ""}" role="search" data-submit="search">
-    ${field("id", "Job id", filters.id)} ${field("kind", "Kind", filters.kind, known.kind)}
-    ${field("error", "Error starts with", filters.error, known.error)}
-    ${shows.tenant && field("tenant", "Tenant", filters.tenant, known.tenant)}
-    ${shows.owner && field("owner", "Owner", filters.owner, known.owner)}
+    <div class="fields">
+      <svg class="magnifier" viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="7" cy="7" r="4.25" />
+        <path d="m10.2 10.2 3.3 3.3" />
+      </svg>
+      ${field("kind", "Kind", filters.kind, known.kind)}
+      ${field("error", "Error starts with", filters.error, known.error)}
+      ${shows.tenant && field("tenant", "Tenant", filters.tenant, known.tenant)}
+      ${shows.owner && field("owner", "Owner", filters.owner, known.owner)}
+      ${field("id", "Job id", filters.id)}
+    </div>
     <button
       type="button"
       class="show-filters"
@@ -81,6 +96,7 @@ const field = (name, label, value, known) => html`
       type="search"
       name="${name}"
       value="${value}"
+      placeholder="Any"
       maxlength="200"
       autocomplete="off"
       autocapitalize="off"
@@ -197,12 +213,12 @@ function table(view) {
               </label>
             </th>`
           }
-          <th scope="col">State</th>
+          <th scope="col" class="is-state">State</th>
           <th scope="col">Job</th>
-          ${shows.tenant && html`<th scope="col">Tenant</th>`}
-          ${shows.owner && html`<th scope="col">Owner</th>`}
-          <th scope="col" class="end">Attempts</th>
-          <th scope="col" class="end">When</th>
+          ${shows.tenant && html`<th scope="col" class="is-tenant">Tenant</th>`}
+          ${shows.owner && html`<th scope="col" class="is-owner">Owner</th>`}
+          <th scope="col" class="is-attempts end">Attempts</th>
+          <th scope="col" class="is-when end">When</th>
         </tr>
       </thead>
       <tbody>

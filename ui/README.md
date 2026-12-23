@@ -129,3 +129,9 @@ fairlane-ui {
   --fairlane-radius: 6px;
 }
 ```
+
+To show your own name or logo at the start of the page's head, put it into the element with `slot="brand"`:
+
+```html
+<fairlane-ui api="/admin"><strong slot="brand">Acme</strong></fairlane-ui>
+```

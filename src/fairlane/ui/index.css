@@ -7,3 +7,17 @@ body {
 fairlane-ui {
   min-height: 100vh;
 }
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.9375rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.brand svg {
+  width: 1.5rem;
+  height: 1.5rem;
+  fill: none;
+  stroke-width: 3;
+}
