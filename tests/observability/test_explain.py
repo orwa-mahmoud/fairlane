@@ -13,6 +13,7 @@ from fairlane.domain.scheduling.budget import WorkerBudget
 from fairlane.domain.scheduling.resources import Dimension
 from fairlane.domain.scheduling.roles import WorkerRole
 from fairlane.domain.workers import WorkerReport
+from support.claims import claim_one
 from support.databases import Database
 from support.jobs import Message, registry, reply
 from support.workers import finished, until
@@ -85,7 +86,7 @@ async def test_rules_that_need_no_worker_are_explained_first(client: Client) -> 
 async def test_tenant_limit_is_explained_without_naming_others(client: Client) -> None:
     for tenant in ("acme", "globex"):
         submitted = await client.enqueue(reply, Message("a"), tenant=tenant)
-        await client.store.claim(submitted.job_id, owner="w", lease_seconds=60)
+        assert await claim_one(client.store, submitted.job_id)
     await client.store.report_worker(
         replace(IDLE, tenant_limits={Lane.STANDARD: 1}), next_in_seconds=60
     )

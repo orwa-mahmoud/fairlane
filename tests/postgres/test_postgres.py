@@ -127,3 +127,28 @@ async def test_claiming_reads_through_indexes(
     text = "\n".join(row[0] for row in plan)
     assert "fairlane_jobs_urgent" in text
     assert "Sort" not in text
+
+
+async def test_session_that_an_operation_changed_is_clean_for_the_next(
+    client: Client, database: PostgresDatabase
+) -> None:
+    jobs = JobRegistry()
+
+    @jobs.writes("change-session")
+    async def change(connection: Any) -> None:
+        await connection.execute("SET statement_timeout = '1s'")
+        await connection.execute("SELECT pg_advisory_lock(7)")
+
+    @jobs.job("change", Message)
+    async def change_session(context: JobContext, payload: Message) -> None:
+        await context.write(change)
+
+    async with running(client, jobs):
+        submitted = await client.enqueue(change_session, Message("a"), tenant="acme")
+        assert (await finished(client, submitted.job_id)).state is JobState.SUCCEEDED
+    left = await database.rows(
+        "SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid)"
+        " WHERE l.locktype = 'advisory'"
+        " AND a.application_name = current_setting('application_name')"
+    )
+    assert left == []

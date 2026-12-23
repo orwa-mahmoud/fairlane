@@ -33,7 +33,9 @@ from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import Row, Session, expand
 from fairlane.infrastructure.persistence.sql_store import (
     SqlStore,
-    claimable_job,
+    claimable_jobs,
+    held_jobs,
+    limited_tenants,
     waiting_tenants,
 )
 
@@ -54,6 +56,8 @@ URL_SWITCHES: Final = ("encrypt", "allow_public_key_retrieval")
 AUTHORITY_FILE: Final = "ca_file"
 ORDERING_LOCKS: Final = 512
 """Rows that stand for ordering keys. Keys that share one only wait for each other's commit."""
+_BY_ID: Final = " FORCE INDEX (fairlane_jobs_id)"
+"""Finds chosen jobs by their ids. Otherwise the server may read, and lock, every waiting job."""
 _EXACT: Final = "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin"
 
 
@@ -180,7 +184,11 @@ class MysqlStore(SqlStore):
             " WHERE n < :slots) SELECT n FROM numbers".replace(":slots", str(ORDERING_LOCKS)),
         ),
     )
-    claimable_job = claimable_job(suffix=" FOR UPDATE OF j SKIP LOCKED")
+    clock = "TIMESTAMPDIFF(MICROSECOND, '1970-01-01', UTC_TIMESTAMP(6))"
+    given_time = "?"
+    claimable_jobs = claimable_jobs(hint=_BY_ID, lock=" FOR UPDATE OF j SKIP LOCKED")
+    held_jobs = held_jobs(hint=_BY_ID, lock=" FOR UPDATE")
+    limited_tenants = limited_tenants(lock=" FOR UPDATE")
     # Otherwise MySQL may read the table by age and pass every finished job that is still kept.
     oldest_job_hint = " FORCE INDEX (fairlane_jobs_oldest)"
     newest_jobs_hint = " FORCE INDEX (fairlane_jobs_newest)"
@@ -300,14 +308,6 @@ class MysqlStore(SqlStore):
         return " ".join(("DELETE x FROM", table, "x"))
 
     @override
-    async def _database_now(self, session: Session) -> int:
-        rows = await session.rows(
-            "SELECT TIMESTAMPDIFF(MICROSECOND, '1970-01-01', UTC_TIMESTAMP(6)) AS instant"
-        )
-        now: int = rows[0]["instant"]
-        return now
-
-    @override
     async def _remember_tenant(self, session: Session, tenant: str, lane: str) -> None:
         # A duplicate insert would lock the row until the caller commits and hold up claims, so
         # look first. The insert then fails only when two first jobs arrive together.
@@ -386,6 +386,13 @@ class _Session:
                 await cursor.execute(*_formatted(sql, values))
                 names = [column[0] for column in cursor.description]
                 return [dict(zip(names, row, strict=True)) for row in await cursor.fetchall()]
+
+    async def run_each(self, sql: str, rows: Sequence[Sequence[object]]) -> None:
+        if not rows:
+            return
+        with _store_errors():
+            async with self._connection.cursor() as cursor:
+                await cursor.executemany(_formatted(sql, rows[0])[0], rows)
 
 
 def _formatted(sql: str, values: Sequence[object]) -> tuple[str, list[object] | None]:

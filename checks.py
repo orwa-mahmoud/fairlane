@@ -111,7 +111,15 @@ GROUPS = {
         proves="that every workload completes. The figures of so short a run mean nothing",
         commands=tuple(
             (PYTHON, "-m", "benchmarks", "run", workload, "--trials", "1", "--jobs", "40")
-            for workload in ("idle-start", "waits", "ordering", "delayed", "failure")
+            for workload in (
+                "steps",
+                "idle-steps",
+                "idle-start",
+                "waits",
+                "ordering",
+                "delayed",
+                "failure",
+            )
         ),
     ),
     "distribution": Group(

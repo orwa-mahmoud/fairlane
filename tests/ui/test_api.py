@@ -14,6 +14,7 @@ from fairlane.domain.jobs.entities import All
 from fairlane.domain.jobs.ports import Settlement
 from fairlane.errors import ConfigurationError, StoreBusyError
 from fairlane.ui import Action, Guard, Request, api, fairlane_ui
+from support.claims import claim_one, settle_one
 from support.jobs import Message, export, reply
 
 type Whose = str | All | None
@@ -102,9 +103,9 @@ async def failed_job(
 ) -> Job:
     """Store a job whose only attempt failed, or ended in another state."""
     submitted = await client.enqueue(reply, Message(PRIVATE), **submission)
-    job = await client.store.claim(submitted.job_id, owner="worker", lease_seconds=60)
+    job = await claim_one(client.store, submitted.job_id, owner="worker", lease_seconds=60)
     assert job is not None
-    await client.store.settle(job, Settlement(state=state, error="Broken"))
+    await settle_one(client.store, job, Settlement(state=state, error="Broken"))
     tenant = submission.get("tenant")
     failed = await client.get(submitted.job_id, tenant=tenant)
     assert failed is not None
@@ -166,13 +167,14 @@ async def test_many_jobs_are_cancelled_together(client: Client) -> None:
 
 async def test_failed_jobs_are_put_together_by_their_reason(client: Client) -> None:
     async def fail(error: str) -> None:
-        job = await client.store.claim(
+        job = await claim_one(
+            client.store,
             (await client.enqueue(reply, Message("a"), tenant="acme")).job_id,
             owner="worker",
             lease_seconds=60,
         )
         assert job is not None
-        await client.store.settle(job, Settlement(state=JobState.FAILED, error=error))
+        await settle_one(client.store, job, Settlement(state=JobState.FAILED, error=error))
 
     for number in range(5):
         await fail(f"NoSuchFile: {number}.pdf")

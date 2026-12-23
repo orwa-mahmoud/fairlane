@@ -9,7 +9,7 @@ drops it on rollback.
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from inspect import isawaitable
 from typing import Any, Final, cast, override
 
@@ -17,8 +17,9 @@ import asyncpg
 from asyncpg.pool import PoolConnectionProxy
 
 from fairlane import _jitter
+from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.operations import Access, Operation
-from fairlane.domain.jobs.ports import Clock
+from fairlane.domain.jobs.ports import Clock, WorkFilter
 from fairlane.errors import (
     ConfigurationError,
     DuplicateRowError,
@@ -28,8 +29,14 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
-from fairlane.infrastructure.persistence.sql_base import Row, Session, expand
-from fairlane.infrastructure.persistence.sql_store import SqlStore, claimable_job
+from fairlane.infrastructure.persistence.sql_base import Row, Session, expand, tenant_value
+from fairlane.infrastructure.persistence.sql_store import (
+    TENANTS_PER_ROUND,
+    SqlStore,
+    claimable_jobs,
+    held_jobs,
+    limited_tenants,
+)
 
 type Connection = asyncpg.Connection[Any] | PoolConnectionProxy[Any]
 
@@ -38,6 +45,18 @@ logger = logging.getLogger("fairlane.worker")
 CHANNEL: Final = "fairlane_work"
 LONGEST_RECONNECT_SECONDS: Final = 30.0
 LISTENER_CHECK_SECONDS: Final = 30.0
+_FEW_TENANTS: Final = (
+    "WITH RECURSIVE found AS ("
+    "(SELECT j.tenant, j.lane FROM fairlane_jobs j WHERE j.state = 'waiting' AND j.lane = ?"
+    " ORDER BY j.tenant LIMIT 1)"
+    " UNION ALL SELECT n.tenant, n.lane FROM found f CROSS JOIN LATERAL"
+    " (SELECT j.tenant, j.lane FROM fairlane_jobs j WHERE j.state = 'waiting' AND j.lane = f.lane"
+    " AND j.tenant > f.tenant ORDER BY j.tenant LIMIT 1) n)"
+    " SELECT t.tenant, t.lane, t.last_started_at FROM (SELECT * FROM found LIMIT ?) f"
+    " JOIN fairlane_tenants t ON t.tenant = f.tenant AND t.lane = f.lane"
+)
+"""Goes from one tenant with waiting jobs to the next through the index. However many jobs each
+of them has, PostgreSQL reads one."""
 _EXACT: Final = 'TEXT COLLATE "C"'
 """Text that compares by its exact characters."""
 _MIGRATION_LOCK: Final = 0x666169726C616E65
@@ -60,12 +79,18 @@ class PostgresPool:
         self._pool = pool
         self.gate = ConnectionGate(size if pool is None else pool.get_max_size())
         self._opening = asyncio.Lock()
+        self._changed: set[int] = set()
+        """Server processes whose session an application's own code has used."""
 
     @asynccontextmanager
-    async def lend(self, *, urgent: bool = False) -> AsyncIterator[Connection]:
+    async def lend(
+        self, *, urgent: bool = False, to_application: bool = False
+    ) -> AsyncIterator[Connection]:
         async with self.gate.enter(urgent=urgent):
             pool = await self._open()
             async with pool.acquire(timeout=self._wait_seconds) as connection:
+                if to_application:
+                    self._changed.add(connection.get_server_pid())
                 yield connection
 
     async def close(self) -> None:
@@ -87,8 +112,19 @@ class PostgresPool:
                     max_size=self.gate.size,
                     timeout=self._wait_seconds,
                     server_settings={"lock_timeout": f"{int(self._wait_seconds * 1000)}ms"},
+                    reset=self._reset,
                 )
         return self._pool
+
+    async def _reset(self, connection: "asyncpg.Connection[Any]") -> None:
+        """Clean a session that application code may have changed.
+
+        Fairlane's own statements leave nothing behind, so they need no further round trip.
+        """
+        process = connection.get_server_pid()
+        if process in self._changed:
+            await connection.execute(connection.get_reset_query())
+            self._changed.discard(process)
 
 
 class PostgresStore(SqlStore):
@@ -104,7 +140,11 @@ class PostgresStore(SqlStore):
         instant="BIGINT",
         where_owned="WHERE owner IS NOT NULL",
     )
-    claimable_job = claimable_job(suffix=" FOR UPDATE OF j SKIP LOCKED")
+    # clock_timestamp moves during a transaction, so time spent waiting for a lock counts.
+    clock = "(EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::BIGINT"
+    claimable_jobs = claimable_jobs(state="j.state || ''", lock=" FOR UPDATE OF j SKIP LOCKED")
+    held_jobs = held_jobs(lock=" FOR UPDATE")
+    limited_tenants = limited_tenants(lock=" FOR UPDATE")
     # Adding zero keeps PostgreSQL from walking the whole table in order of its primary key, which
     # it prefers when it expects to meet a matching row soon.
     lowest_sequence = "MIN(sequence + 0)"
@@ -130,7 +170,7 @@ class PostgresStore(SqlStore):
         keywords: Mapping[str, object],
     ) -> ResultT:
         async with (
-            self._pool.lend() as connection,
+            self._pool.lend(to_application=True) as connection,
             connection.transaction(
                 isolation="read_committed", readonly=operation.access is Access.READ
             ),
@@ -184,6 +224,10 @@ class PostgresStore(SqlStore):
                 yield _Session(connection)
 
     @override
+    def _write_once(self) -> AbstractAsyncContextManager[Session]:
+        return self._read()  # PostgreSQL commits a statement outside a transaction by itself.
+
+    @override
     def _join(self, connection: object) -> Session:
         if not isinstance(connection, asyncpg.Connection | PoolConnectionProxy):
             raise ConfigurationError("The PostgreSQL backend joins an asyncpg connection.")
@@ -212,15 +256,6 @@ class PostgresStore(SqlStore):
     async def _has_schema(self, session: Session) -> bool:
         rows = await session.rows("SELECT to_regclass('fairlane_schema') IS NOT NULL AS found")
         return bool(rows[0]["found"])
-
-    @override
-    async def _database_now(self, session: Session) -> int:
-        # clock_timestamp moves during a transaction, so time spent waiting for a lock counts.
-        rows = await session.rows(
-            "SELECT (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::BIGINT AS now"
-        )
-        now: int = rows[0]["now"]
-        return now
 
     @override
     async def _remember_tenant(self, session: Session, tenant: str, lane: str) -> None:
@@ -258,6 +293,35 @@ class PostgresStore(SqlStore):
         await session.rows("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", name)
 
     @override
+    async def _waiting_tenants(self, session: Session, work: WorkFilter) -> list[Row]:
+        """Collect the tenants one by one while they are few, which a deep queue does not slow."""
+        tenants = []
+        for lane in work.lanes:
+            found = await session.rows(_FEW_TENANTS, lane.value, TENANTS_PER_ROUND + 1)
+            if len(found) > TENANTS_PER_ROUND:
+                found = await self._longest_without_a_start(session, lane)
+            tenants += found
+        return tenants
+
+    @override
+    async def _store_job(self, session: Session, job_id: str, job: JobSubmission) -> None:
+        """Do everything in one statement, so that a submission takes one round trip."""
+        if job.ordering_key is not None:  # Its lock has to come before the job gets its number.
+            await super()._store_job(session, job_id, job)
+            return
+        insertion, values = self._insertion(job_id, job)
+        statement = "".join(
+            (
+                "WITH tenant AS (INSERT INTO fairlane_tenants (tenant, lane) VALUES (?, ?)"
+                " ON CONFLICT (tenant, lane) DO NOTHING), job AS (",
+                insertion,
+                " RETURNING id) SELECT pg_notify(?, '') FROM job",
+            )
+        )
+        tenant = tenant_value(job.tenant)
+        await session.rows(statement, tenant, job.lane.value, *values, CHANNEL)
+
+    @override
     async def _announce(self, session: Session) -> None:
         await session.rows("SELECT pg_notify(?, '')", CHANNEL)
 
@@ -278,12 +342,23 @@ class _Session:
         with _store_errors():
             return cast("list[Row]", await self._connection.fetch(text, *flat))
 
+    async def run_each(self, sql: str, rows: Sequence[Sequence[object]]) -> None:
+        # The driver sends all rows at once and waits for one answer.
+        text = _placeholders(sql)
+        with _store_errors():
+            await self._connection.executemany(text, rows)
+
 
 def _numbered(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
-    """Turn each ``?`` into the ``$1`` style that PostgreSQL expects."""
+    """Write a statement and its values as PostgreSQL expects them."""
     text, flat = expand(sql, values)
-    first, *rest = text.split("?")
-    return first + "".join(f"${n}{part}" for n, part in enumerate(rest, start=1)), flat
+    return _placeholders(text), flat
+
+
+def _placeholders(sql: str) -> str:
+    """Turn each ``?`` into the ``$1`` style that PostgreSQL expects."""
+    first, *rest = sql.split("?")
+    return first + "".join(f"${n}{part}" for n, part in enumerate(rest, start=1))
 
 
 async def _until_ended(connection: "asyncpg.Connection[Any]", ended: asyncio.Event) -> None:

@@ -1,6 +1,6 @@
 """What the rest of Fairlane needs from a database."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
@@ -30,6 +30,8 @@ from fairlane.domain.workers import WorkerStore
 from fairlane.errors import InvalidJobError
 
 LARGEST_PAGE = 500
+LARGEST_GROUP = 500
+"""The most jobs that one claim or one settlement takes."""
 
 type Clock = Callable[[], datetime]
 
@@ -193,8 +195,10 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
 
     def pool_usage(self) -> PoolUsage: ...
 
-    async def ready(self, work: WorkFilter) -> ReadyWork:
+    async def ready(self, work: WorkFilter, *, room: int = 1) -> ReadyWork:
         """Read candidates from many tenants without scanning the whole backlog.
+
+        ``room`` is how many jobs the worker could start. One tenant alone can fill it.
 
         Jobs whose due time has passed become waiting first. Of the jobs that share an ordering
         key only the one whose turn it is appears.
@@ -202,12 +206,19 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         ...
 
     async def claim(
-        self, job_id: str, *, owner: str, lease_seconds: float, tenant_limit: int | None = None
-    ) -> Job | None:
-        """Start an attempt, or return None when the job may no longer start.
+        self,
+        job_ids: Sequence[str],
+        *,
+        owner: str,
+        lease_seconds: float,
+        tenant_limits: Mapping[Lane, int] | None = None,
+    ) -> Mapping[str, Job]:
+        """Start an attempt of each job in one write. Jobs missing from the answer did not start.
 
-        State, ordering and the tenant limit are checked again in the claiming transaction, so a
-        candidate chosen from an old view is safe to claim.
+        State, ordering and the tenant limits are checked again in the claiming transaction, so
+        candidates chosen from an old view are safe to claim. A job that may no longer start does
+        not keep the others from starting. Where a tenant has room for some of its jobs only, the
+        first of them in ``job_ids`` start.
         """
         ...
 
@@ -215,8 +226,11 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         """Extend leases that are still valid. Jobs missing from the answer are lost."""
         ...
 
-    async def settle(self, job: Job, settlement: Settlement) -> None:
-        """Record how an attempt ended, or raise ``LeaseLostError`` and change nothing."""
+    async def settle(self, endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
+        """Record how attempts ended, in one write, and return the ids of their jobs.
+
+        A job missing from the answer was lost, and nothing about it was changed.
+        """
         ...
 
     async def save_progress(self, reports: Sequence[tuple[Job, Progress]]) -> None:

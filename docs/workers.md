@@ -56,6 +56,18 @@ jobs cannot pass a large one for ever.
 
 This holds as long as running jobs end. Give jobs a `timeout_seconds`.
 
+A worker starts as many jobs at once as it has free places. When one tenant fills them all, a job of
+another tenant waits until one of them ends. To let it start at once, keep a place free: allow each
+tenant fewer running jobs than your workers have places together. Here one worker has 16.
+
+```python
+policy = SchedulingPolicy(tenant_limits={Lane.STANDARD: 15})
+worker = Worker(client, jobs, role=role, policy=policy)
+```
+
+Behind 1,500 waiting jobs of 100 ms, the job of a second tenant then started after 9 ms instead of
+86 ms on PostgreSQL. The free place stays unused while only one tenant has work.
+
 ## Leases
 
 A running job is leased to its worker for 30 seconds and renewed every 10. If the worker dies,

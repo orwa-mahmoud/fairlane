@@ -35,6 +35,7 @@ may use what is free.
 
 Fairness needs no limit: [tenants take turns](/features/tenant-fairness/) by default. A limit makes sense when
 
+- a job of another tenant has to start at once, without waiting until one of the running jobs ends,
 - a tenant's jobs all call that tenant's own slow system,
 - an external service allows a number of parallel calls for each account, or
 - the contract says so.

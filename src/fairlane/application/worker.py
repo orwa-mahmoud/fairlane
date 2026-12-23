@@ -15,6 +15,7 @@ from fairlane.application.execute import Executor, run_attempt, unconfirmed
 from fairlane.application.observe import EventStream
 from fairlane.application.progress import ProgressKeeper
 from fairlane.application.recover import RECLAIMED_PER_ROUND, LeaseKeeper
+from fairlane.application.settle import OutcomeWriter
 from fairlane.application.wakeup import WakeSignal, WakeTransport
 from fairlane.domain.events import (
     AttemptEnded,
@@ -34,7 +35,7 @@ from fairlane.domain.scheduling.ports import SchedulingPolicy
 from fairlane.domain.scheduling.roles import WorkerRole
 from fairlane.domain.scheduling.weighted_picker import WeightedPicker
 from fairlane.domain.workers import WorkerReport
-from fairlane.errors import LeaseLostError, StoreError
+from fairlane.errors import StoreError
 
 logger = logging.getLogger("fairlane.worker")
 
@@ -42,6 +43,8 @@ logger = logging.getLogger("fairlane.worker")
 OUTAGE_PAUSE_SECONDS = 0.5
 LONGEST_OUTAGE_PAUSE_SECONDS = 5.0
 SCHEDULES_PER_ROUND = 50
+UPKEEP_PAUSE_SECONDS = 0.05
+"""The shortest time between two upkeeps, however often something new is reported."""
 
 
 class StopReason(Enum):
@@ -90,14 +93,18 @@ class WorkerRunner:
         self._events = EventStream(observers)
         self._policy = policy
         self._ledger = ResourceLedger(role.budget.usable)
-        self._capacity_freed = asyncio.Condition()
+        self._capacity_freed = asyncio.Event()
         self.stopping = False
         self._upkeep_at = 0.0
+        self._last_upkeep = 0.0
         self._failed_rounds = 0
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._stop_reasons: dict[str, StopReason] = {}
+        self._ended: set[str] = set()
+        """Ids of the jobs whose handler has ended and whose outcome is being stored."""
         self._leases = LeaseKeeper(store, lease_seconds=timing.lease_seconds, on_lost=self._abandon)
         self._progress = ProgressKeeper(store)
+        self._outcomes = OutcomeWriter(store)
         self._intake = Intake(
             store=store,
             scheduler=WeightedPicker(role, policy),
@@ -109,6 +116,7 @@ class WorkerRunner:
             ),
             owner=name,
             lease_seconds=timing.lease_seconds,
+            unfinished=self._tasks,
         )
 
     @property
@@ -142,6 +150,7 @@ class WorkerRunner:
             for task in (*self._tasks.values(), *background):
                 task.cancel()
             await asyncio.gather(*self._tasks.values(), *background, return_exceptions=True)
+            await self._outcomes.close()
             for executor in self._executors.values():
                 await executor.close()
             await self._sign_off()
@@ -191,10 +200,22 @@ class WorkerRunner:
             logger.warning("Worker %s stays listed as lost.", self.name, exc_info=True)
 
     async def _round(self) -> float:
-        """Look at the queue once and return how long to wait before looking again."""
+        """Look at the queue once and return how long to wait before looking again.
+
+        New jobs are started first. What else may be new, such as a cancellation, is looked at
+        right after that.
+        """
         try:
-            if time.monotonic() >= self._upkeep_at or self._signal.take_news():
+            overdue = time.monotonic() >= self._upkeep_at
+            if overdue:
                 await self._upkeep()
+            news = self._signal.take_news()
+            if news:
+                soon = self._last_upkeep + UPKEEP_PAUSE_SECONDS
+                self._upkeep_at = min(self._upkeep_at, soon)
+            if not (overdue or news or self._ledger.free.tasks):
+                # Nothing could start. The next job to end asks for as many as fit by then.
+                return self._upkeep_at - time.monotonic()
             due_in = await self._intake.fill(self._start)
         except StoreError as exc:
             return self._wait_out_outage(exc)
@@ -219,9 +240,10 @@ class WorkerRunner:
     async def _upkeep(self) -> None:
         """Do what must happen on time however many jobs keep the worker busy.
 
-        It runs once per poll interval and when news arrives from outside, not whenever a job of
-        this worker ends.
+        It runs once per poll interval and soon after news arrives from outside, not whenever a
+        job of this worker ends.
         """
+        self._last_upkeep = time.monotonic()
         await self._store.reclaim(limit=RECLAIMED_PER_ROUND)
         if self._tasks:
             for job_id in await self._store.cancel_requests(self.name):
@@ -248,41 +270,61 @@ class WorkerRunner:
             definition = self._registry.resolve(submission.kind, submission.payload_version)
             executor = self._executors[definition.options.profile]
             settlement = await run_attempt(executor, job, definition, context)
-            if await self._settle(job, settlement):
-                outcome = EVENT_OF_STATE[settlement.state]
+            self._make_room(job)
+            if stored := await self._settle(job, settlement):
+                outcome = EVENT_OF_STATE[stored.state]
         except asyncio.CancelledError:
             reason = self._stop_reasons.get(job.id, StopReason.SHUTDOWN)
+            self._make_room(job)
             if reason is not StopReason.LEASE_LOST:
                 settlement = _settlement_when_stopped(reason, context)
-                if await self._settle(job, settlement):
-                    outcome = EVENT_OF_STATE[settlement.state]
+                if stored := await self._settle(job, settlement):
+                    outcome = EVENT_OF_STATE[stored.state]
             raise
         finally:
             self._stop_reasons.pop(job.id, None)
+            self._ended.discard(job.id)
             self._leases.drop(job.id)
             self._progress.drop(job.id)
-            self._ledger.release(job.id)
+            self._ledger.release(job.id)  # For an attempt that could not begin.
             del self._tasks[job.id]
             duration = time.monotonic() - started
             self._events.emit(
                 AttemptEnded(job=_reference(job), outcome=outcome, duration_seconds=duration)
             )
-            await self._announce_capacity()
+            self._announce_capacity()
 
-    async def _settle(self, job: Job, settlement: Settlement) -> bool:
-        """Store an outcome. Return False when the job was lost before that worked."""
+    def _make_room(self, job: Job) -> None:
+        """Let other jobs start while the outcome of an ended attempt is stored."""
+        self._ended.add(job.id)
+        self._ledger.release(job.id)
+        self._announce_capacity()
+
+    async def _settle(self, job: Job, settlement: Settlement) -> Settlement | None:
+        """Store an outcome and return it, or None when the job was lost before that worked."""
         settlement = replace(settlement, progress=self._progress.newest(job.id))
         try:
-            await self._while_leased(job, lambda: self._store.settle(job, settlement))
-        except LeaseLostError:
-            logger.warning("Job %s changed hands before its outcome was recorded.", job.id)
+            stored = await self._write_outcome(job, settlement)
         except StoreError:
             logger.exception("The outcome of job %s could not be recorded.", job.id)
-        else:
-            return True
-        return False
+            return None
+        if stored is None:
+            logger.warning("Job %s changed hands before its outcome was recorded.", job.id)
+        return stored
 
-    async def _while_leased(self, job: Job, write: Callable[[], Awaitable[None]]) -> None:
+    async def _write_outcome(self, job: Job, settlement: Settlement) -> Settlement | None:
+        """Write an outcome with others, and alone when that failed because of one of them."""
+        try:
+            return await self._outcomes.write(job, settlement)
+        except StoreError:
+            if self._leases.seconds_left(job.id) <= 0:
+                raise
+        alone = [(job, settlement)]
+        return (
+            settlement if await self._while_leased(job, lambda: self._store.settle(alone)) else None
+        )
+
+    async def _while_leased[T](self, job: Job, write: Callable[[], Awaitable[T]]) -> T:
         """Repeat a write through a short outage for as long as this worker owns the job.
 
         Each write checks the lease and leaves the same row behind, so repeating one whose
@@ -296,15 +338,18 @@ class WorkerRunner:
                     raise
             await asyncio.sleep(min(self._timing.poll_seconds, OUTAGE_PAUSE_SECONDS))
 
-    def _stop_job(self, job_id: str, reason: "StopReason") -> None:
-        if job_id in self._tasks and job_id not in self._stop_reasons:
-            self._stop_reasons[job_id] = reason
-            self._tasks[job_id].cancel()
+    def _stop_job(self, job_id: str, reason: "StopReason") -> bool:
+        """Stop a running handler. Once it has ended, the database decides what its outcome is."""
+        if job_id not in self._tasks or job_id in self._stop_reasons or job_id in self._ended:
+            return False
+        self._stop_reasons[job_id] = reason
+        self._tasks[job_id].cancel()
+        return True
 
     def _abandon(self, job_id: str) -> None:
         """Stop a job whose lease is gone. Another worker may be running it by now."""
-        logger.warning("Worker %s lost the lease of job %s and stops it.", self.name, job_id)
-        self._stop_job(job_id, StopReason.LEASE_LOST)
+        if self._stop_job(job_id, StopReason.LEASE_LOST):
+            logger.warning("Worker %s lost the lease of job %s and stops it.", self.name, job_id)
 
     async def _drain(self) -> None:
         if self._tasks:
@@ -339,7 +384,7 @@ class WorkerRunner:
     @asynccontextmanager
     async def without_cpu(self, job_id: str) -> AsyncIterator[None]:
         self._ledger.pause_cpu(job_id)
-        await self._announce_capacity()
+        self._announce_capacity()
         try:
             yield
         except asyncio.CancelledError:
@@ -350,12 +395,12 @@ class WorkerRunner:
         await self._regain_cpu(job_id)
 
     async def _regain_cpu(self, job_id: str) -> None:
-        async with self._capacity_freed:
-            await self._capacity_freed.wait_for(lambda: self._ledger.resume_cpu(job_id))
+        while not self._ledger.resume_cpu(job_id):
+            await self._capacity_freed.wait()
 
-    async def _announce_capacity(self) -> None:
-        async with self._capacity_freed:
-            self._capacity_freed.notify_all()
+    def _announce_capacity(self) -> None:
+        self._capacity_freed.set()  # Wakes those who wait now. The next ones wait for a new event.
+        self._capacity_freed = asyncio.Event()
         self._signal.wake_for_capacity()
 
 

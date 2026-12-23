@@ -8,18 +8,20 @@ page leaves those keys out.
 
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from math import ceil
 from typing import ClassVar, Final
 
 from fairlane.domain.jobs.entities import Lane
-from fairlane.domain.jobs.ports import WorkFilter
+from fairlane.domain.jobs.ports import LARGEST_GROUP, WorkFilter
 from fairlane.domain.scheduling.ports import Candidate
 from fairlane.infrastructure.persistence.schema import from_micros
 from fairlane.infrastructure.persistence.sql_base import Row, Session, SqlBase, demand, tenant_name
 
 JOBS_PER_TENANT: Final = 8
-"""Candidates looked for per tenant and lane. The oldest job is always considered as well."""
+"""The fewest candidates looked for per tenant and lane. The oldest job is always considered as
+well."""
 LATER_PAGE: Final = 64
-"""Waiting jobs read per tenant when the first few were held up by their keys."""
+"""The fewest waiting jobs read per tenant when the first few were held up by their keys."""
 MOST_KEYS: Final = 1000
 """Ordering keys left out of later pages. A tenant with more has had enough candidates."""
 MAX_PARAMETERS: Final = 2000
@@ -57,13 +59,15 @@ class _Search:
     tenant: str
     scope: tuple[object, ...]
     """The lane, the tenant and the most a job there may need."""
+    wanted: int
+    """How many candidates are enough."""
     found: dict[int, Row] = field(default_factory=dict)
     keys: set[str] = field(default_factory=set)
     finished: bool = False
 
     @property
     def page(self) -> int:
-        return LATER_PAGE if self.keys else JOBS_PER_TENANT
+        return max(LATER_PAGE, self.wanted) if self.keys else self.wanted
 
     def take(self, rows: Sequence[Row]) -> set[str]:
         """Keep the jobs on a page that need no key looked up, and return the new keys on it."""
@@ -84,7 +88,7 @@ class _Search:
     def candidates(self) -> list[Row]:
         """Keep the most urgent jobs and the oldest one, which its priority could hide."""
         by_age = sorted(self.found.values(), key=lambda row: row["sequence"])
-        urgent = sorted(by_age, key=lambda row: -row["priority"])[:JOBS_PER_TENANT]
+        urgent = sorted(by_age, key=lambda row: -row["priority"])[: self.wanted]
         return urgent + [row for row in by_age[:1] if row not in urgent]
 
 
@@ -98,11 +102,13 @@ class CandidateQueries(SqlBase):
     """The first waiting job of an ordering key, written so that the index answers it."""
 
     async def _candidates(
-        self, session: Session, work: WorkFilter, tenants: Sequence[Row]
+        self, session: Session, work: WorkFilter, tenants: Sequence[Row], room: int
     ) -> list[Candidate]:
-        if not work.kinds:
+        if not work.kinds or not tenants:
             return []
-        searches = [_search(row, work) for row in tenants]
+        # Together the tenants fill the room. If some have too few jobs, the next round goes on.
+        wanted = max(JOBS_PER_TENANT, ceil(min(room, LARGEST_GROUP) / len(tenants)))
+        searches = [_search(row, work, wanted) for row in tenants]
         kinds = tuple(part for kind in work.kinds for part in kind)
         handled = " OR ".join(["j.kind = ? AND j.payload_version = ?"] * len(work.kinds))
         waiting = _WAITING + " AND (" + handled + ")"
@@ -118,7 +124,7 @@ class CandidateQueries(SqlBase):
             rows = await _combined(session, pages)
             await self._follow_keys(session, open_searches, rows, eligible, kinds)
             for search, limit in zip(open_searches, asked, strict=True):
-                enough = len(search.found) >= JOBS_PER_TENANT or len(search.keys) >= MOST_KEYS
+                enough = len(search.found) >= wanted or len(search.keys) >= MOST_KEYS
                 search.finished = enough or len(search.mine(rows)) < limit
         return [_candidate(row) for search in searches for row in search.candidates()]
 
@@ -158,10 +164,10 @@ class CandidateQueries(SqlBase):
         return heads
 
 
-def _search(row: Row, work: WorkFilter) -> _Search:
+def _search(row: Row, work: WorkFilter, wanted: int) -> _Search:
     most = work.lanes[Lane(row["lane"])]
     limits = (most.cpu_millicores, most.memory_mib, most.processes)
-    return _Search(tenant=row["tenant"], scope=(row["lane"], row["tenant"], *limits))
+    return _Search(tenant=row["tenant"], scope=(row["lane"], row["tenant"], *limits), wanted=wanted)
 
 
 def _page(search: _Search, eligible: str, kinds: tuple[object, ...]) -> _Part:

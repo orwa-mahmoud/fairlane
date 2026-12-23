@@ -5,16 +5,17 @@ import pytest
 from fairlane import ALL, Client, Job, JobState
 from fairlane.domain.jobs.ports import Settlement
 from fairlane.errors import InvalidJobError
+from support.claims import claim_one, settle_one
 from support.jobs import Message, reply
 
 
 async def ended(client: Client, error: str | None, *, tenant: str = "acme") -> Job:
     """Submit a job and let its only attempt end."""
     submitted = await client.enqueue(reply, Message("hi"), tenant=tenant)
-    job = await client.store.claim(submitted.job_id, owner="worker-1", lease_seconds=30)
+    job = await claim_one(client.store, submitted.job_id, owner="worker-1", lease_seconds=30)
     assert job is not None
     state = JobState.SUCCEEDED if error is None else JobState.FAILED
-    await client.store.settle(job, Settlement(state=state, error=error))
+    await settle_one(client.store, job, Settlement(state=state, error=error))
     return job
 
 

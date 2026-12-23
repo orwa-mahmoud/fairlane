@@ -82,8 +82,7 @@ def as_text(result: Mapping[str, Any]) -> str:
         lines.append(f"  bound set before the run: {name} at most {limit * 1000:.0f} ms")
     lines += [f"  bound missed: {missed}" for missed in summary["missed_bounds"]]
     for figures in summary["figures"]:
-        if figures:
-            lines.append("  " + ", ".join(f"{k} {v:.4g}" for k, v in figures.items()))
+        lines += [f"  {name}: {value:.4g}" for name, value in figures.items()]
     cost = ", ".join(f"{name} {value:.4g}" for name, value in summary["cost"].items())
     return "\n".join([*lines, f"  cost per trial: {cost}"])
 

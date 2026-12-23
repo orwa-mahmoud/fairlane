@@ -1,7 +1,8 @@
 """Amounts of CPU, memory and concurrency."""
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from enum import StrEnum
+from typing import Final
 
 from fairlane.errors import InvalidResourcesError
 
@@ -13,6 +14,9 @@ class Dimension(StrEnum):
     MEMORY = "memory_mib"
     TASKS = "tasks"
     PROCESSES = "processes"
+
+
+_DIMENSIONS: Final = tuple(dimension.value for dimension in Dimension)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -33,11 +37,11 @@ class Resources:
     """Process slots. A compute job takes one."""
 
     def __post_init__(self) -> None:
-        for field in fields(self):
-            value = getattr(self, field.name)
+        for dimension in _DIMENSIONS:
+            value = getattr(self, dimension)
             if type(value) is not int or value < 0:
                 raise InvalidResourcesError(
-                    f"{field.name} must be a whole number of zero or more, got {value!r}."
+                    f"{dimension} must be a whole number of zero or more, got {value!r}."
                 )
 
     def amount(self, dimension: Dimension) -> int:
@@ -64,6 +68,13 @@ class Resources:
 
     def shortage(self, available: "Resources") -> tuple[Dimension, ...]:
         """Name every dimension in which ``available`` cannot cover this amount."""
+        if (
+            self.cpu_millicores <= available.cpu_millicores
+            and self.memory_mib <= available.memory_mib
+            and self.tasks <= available.tasks
+            and self.processes <= available.processes
+        ):
+            return ()  # Nearly every time, so it is worth being quick.
         return tuple(d for d in Dimension if self.amount(d) > available.amount(d))
 
     def fits(self, available: "Resources") -> bool:

@@ -85,9 +85,16 @@ class BlockingPool[ConnectionT: BlockingConnection]:
                     await lent.call(begin)
                 yield lent
                 await lent.call(lambda connection: connection.commit())
-            except BaseException:
-                await _roll_back(lent)
+            except BaseException as exc:
+                if self.is_lost(exc):
+                    lent.broken = True
+                else:
+                    await _roll_back(lent)
                 raise
+
+    def is_lost(self, error: BaseException) -> bool:
+        """Tell whether an error means that its connection is gone and must not be lent again."""
+        return False
 
     async def close(self) -> None:
         while self._idle:

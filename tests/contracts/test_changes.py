@@ -10,6 +10,7 @@ from fairlane.domain.jobs.entities import JobState, JobSubmission, Lane, Progres
 from fairlane.domain.jobs.ports import JobStore, OperatorAction, Settlement, WorkFilter
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import StoreBusyError
+from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import Database
 
@@ -34,7 +35,7 @@ async def test_every_kind_of_change_is_found_once(store: JobStore, other_store: 
     assert (change.job_id, change.kind, change.state) == (job_id, "reply", JobState.WAITING)
     assert (change.tenant, change.owner) == ("acme", "user-17")
 
-    job = await store.claim(job_id, owner="worker", lease_seconds=60)
+    job = await claim_one(store, job_id, owner="worker", lease_seconds=60)
     assert job is not None
     assert await found(finder) == [(job_id, JobState.RUNNING)]
     await store.save_progress([(job, Progress(percent=40))])
@@ -43,7 +44,7 @@ async def test_every_kind_of_change_is_found_once(store: JobStore, other_store: 
     assert await found(finder) == []
     await store.cancel(job_id, tenant="acme", action=OPERATOR)
     assert await found(finder) == [(job_id, JobState.RUNNING)]
-    await store.settle(job, Settlement(state=JobState.FAILED, error="Broken"))
+    await settle_one(store, job, Settlement(state=JobState.FAILED, error="Broken"))
     assert await found(finder) == [(job_id, JobState.FAILED)]
     await store.retry(job_id, tenant="acme", generation=job.generation, action=OPERATOR)
     assert await found(finder) == [(job_id, JobState.WAITING)]

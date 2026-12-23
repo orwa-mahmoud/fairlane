@@ -10,6 +10,7 @@ import pytest_asyncio
 from fairlane import Client, JobContext, JobRegistry, JobState, Settings
 from fairlane.errors import StoreError
 from fairlane.infrastructure.persistence.sqlserver import SqlServerPool
+from support.claims import claim_one
 from support.jobs import Message, registry, reply
 from support.sqlserver import SqlServerDatabase
 from support.workers import eventually, finished, role, running
@@ -66,8 +67,8 @@ async def test_claims_pass_over_locked_jobs(
                 "SELECT id FROM fairlane_jobs WITH (UPDLOCK, ROWLOCK) WHERE id = ?", first.job_id
             )
         async with asyncio.timeout(5):
-            assert await client.store.claim(first.job_id, owner="w", lease_seconds=30) is None
-            assert await client.store.claim(second.job_id, owner="w", lease_seconds=30)
+            assert await claim_one(client.store, first.job_id) is None
+            assert await claim_one(client.store, second.job_id)
         await locker.rollback()
         await locker.close()
 

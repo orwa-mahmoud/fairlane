@@ -66,21 +66,19 @@ class ResourceLedger:
     def __init__(self, usable: Resources) -> None:
         self.usable = usable
         self._reservations: dict[str, _Reservation] = {}
+        self._used = dict.fromkeys(Lane, Resources())
         self._cpu_queue: list[str] = []
 
     @property
     def used(self) -> Resources:
         total = Resources()
-        for amount in self.used_by_lane.values():
+        for amount in self._used.values():
             total += amount
         return total
 
     @property
     def used_by_lane(self) -> dict[Lane, Resources]:
-        totals = dict.fromkeys(Lane, Resources())
-        for reservation in self._reservations.values():
-            totals[reservation.lane] += _held(reservation)
-        return totals
+        return dict(self._used)
 
     @property
     def free(self) -> Resources:
@@ -94,16 +92,24 @@ class ResourceLedger:
         if shortage or job_id in self._reservations:
             raise CapacityExceededError(job_id, tuple(shortage))
         self._reservations[job_id] = _Reservation(lane, demand)
+        self._used[lane] += demand
 
     def release(self, job_id: str) -> bool:
         """Free everything a job holds. Releasing it again changes nothing and returns False."""
         if job_id in self._cpu_queue:
             self._cpu_queue.remove(job_id)
-        return self._reservations.pop(job_id, None) is not None
+        reservation = self._reservations.pop(job_id, None)
+        if reservation is None:
+            return False
+        self._used[reservation.lane] -= _held(reservation)
+        return True
 
     def pause_cpu(self, job_id: str) -> None:
         """Hand back a job's CPU at a point where it only waits."""
-        self._reservations[job_id].cpu_held = False
+        reservation = self._reservations[job_id]
+        if reservation.cpu_held:
+            self._used[reservation.lane] -= _cpu(reservation)
+            reservation.cpu_held = False
 
     def resume_cpu(self, job_id: str) -> bool:
         """Take a paused job's CPU back. Returns False while it has to wait for its turn."""
@@ -116,6 +122,7 @@ class ResourceLedger:
         if self._cpu_queue[0] != job_id or reservation.demand.cpu_millicores > unheld:
             return False
         self._cpu_queue.remove(job_id)
+        self._used[reservation.lane] += _cpu(reservation)
         reservation.cpu_held = True
         return True
 
@@ -123,4 +130,8 @@ class ResourceLedger:
 def _held(reservation: _Reservation) -> Resources:
     if reservation.cpu_held:
         return reservation.demand
-    return reservation.demand - Resources(cpu_millicores=reservation.demand.cpu_millicores)
+    return reservation.demand - _cpu(reservation)
+
+
+def _cpu(reservation: _Reservation) -> Resources:
+    return Resources(cpu_millicores=reservation.demand.cpu_millicores)

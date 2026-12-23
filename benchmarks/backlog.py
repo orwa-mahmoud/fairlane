@@ -68,13 +68,14 @@ async def _round(client: Client, trial: Trial, name: str) -> None:
     view = await client.store.ready(WORK)
     trial.add(f"{name}: round", time.monotonic() - started)
     started = time.monotonic()
-    job = await client.store.claim(view.candidates[0].job_id, owner="w", lease_seconds=60)
+    first = view.candidates[0].job_id
+    jobs = await client.store.claim([first], owner="w", lease_seconds=60)
     trial.add(f"{name}: claim", time.monotonic() - started)
-    if job is None:
+    if first not in jobs:
         trial.problems.append("a candidate could not be claimed")
         return
     started = time.monotonic()
-    await client.store.settle(job, Settlement(state=JobState.SUCCEEDED))
+    await client.store.settle([(jobs[first], Settlement(state=JobState.SUCCEEDED))])
     trial.add(f"{name}: settle", time.monotonic() - started)
     trial.completed_jobs += 1
 

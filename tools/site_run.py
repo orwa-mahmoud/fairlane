@@ -58,7 +58,7 @@ class Later:
     at: float
     definition: JobDefinition[Work, None]
     work: Work
-    tenant: str
+    tenant: str | None
 
 
 @dataclass

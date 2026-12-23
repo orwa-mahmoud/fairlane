@@ -6,6 +6,7 @@ from typing import Any
 from fairlane import ALL, Cleanup, Retention
 from fairlane.domain.jobs.entities import Job, JobState, JobSubmission
 from fairlane.domain.jobs.ports import JobStore, OperatorAction, Settlement, Submitted
+from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import Database
 
@@ -21,9 +22,9 @@ async def add(store: JobStore, key: str, **options: Any) -> Submitted:
 
 
 async def end(store: JobStore, submitted: Submitted, state: JobState) -> Job:
-    job = await store.claim(submitted.job_id, owner="w", lease_seconds=30)
+    job = await claim_one(store, submitted.job_id)
     assert job is not None
-    await store.settle(job, Settlement(state=state))
+    assert await settle_one(store, job, Settlement(state=state))
     return job
 
 
