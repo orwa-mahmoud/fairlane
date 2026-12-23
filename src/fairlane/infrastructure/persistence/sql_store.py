@@ -245,14 +245,14 @@ class SqlStore(
         async def work(session: Session) -> dict[str, Job]:
             if not tenant_limits:
                 rows = await self._start_waiting(session, job_ids, owner, lease_seconds)
-                return {row["id"]: _started(row, owner, lease_seconds) for row in rows}
+                return _started(rows, owner, lease_seconds)
             found = await self._waiting_jobs(session, job_ids)
             by_id = {row["id"]: row for row in found}
             chosen = [by_id[job_id] for job_id in job_ids if job_id in by_id]
             over = _Over(owner, tuple(ended))
             chosen = await self._within_limits(session, chosen, tenant_limits, over)
             await self._mark_started(session, chosen, owner, lease_seconds)
-            return {row["id"]: _started(row, owner, lease_seconds) for row in chosen}
+            return _started(chosen, owner, lease_seconds)
 
         if not job_ids:
             return {}
@@ -1012,20 +1012,23 @@ def _view(
     )
 
 
-def _started(row: Row, owner: str, lease_seconds: float) -> Job:
-    """Return the job that a waiting one has become."""
-    job, now = stored_job(row), row["now"]
-    generation = job.generation + 1
-    expires_at = from_micros(now + micros(lease_seconds))
-    return replace(
-        job,
-        state=JobState.RUNNING,
-        attempts=job.attempts + 1,
-        generation=generation,
-        lease=Lease(owner=owner, generation=generation, expires_at=expires_at),
-        started_at=from_micros(now),
-        progress=None,
-    )
+def _started(rows: Sequence[Row], owner: str, lease_seconds: float) -> dict[str, Job]:
+    """Return the jobs that waiting ones have become, by id."""
+    started = {}
+    for row in rows:
+        job, now = stored_job(row), row["now"]
+        generation = job.generation + 1
+        expires_at = from_micros(now + micros(lease_seconds))
+        started[job.id] = replace(
+            job,
+            state=JobState.RUNNING,
+            attempts=job.attempts + 1,
+            generation=generation,
+            lease=Lease(owner=owner, generation=generation, expires_at=expires_at),
+            started_at=from_micros(now),
+            progress=None,
+        )
+    return started
 
 
 def group(job_ids: Sequence[str]) -> tuple[str, ...]:

@@ -423,12 +423,12 @@ class WorkerRunner:
         keywords: Mapping[str, object],
     ) -> ResultT:
         definition = self._registry.resolve(job.submission.kind, job.submission.payload_version)
-        ending = Settlement(state=JobState.SUCCEEDED, progress=self._progress.newest(job.id))
+        progress = self._progress.newest(job.id)
 
         def settlement(result: ResultT) -> Settlement:
             require_plain(operation.name, result)
             text = definition.results.encode(result, max_bytes=self._max_result_bytes)
-            return replace(ending, result=text)
+            return Settlement(state=JobState.SUCCEEDED, result=text, progress=progress)
 
         # From here on the database decides. A renewal that no longer finds the lease is no loss.
         self._ended.add(job.id)
@@ -440,7 +440,7 @@ class WorkerRunner:
             self._ended.discard(job.id)
             raise
         self._leases.drop(job.id)
-        self._finished[job.id] = ending
+        self._finished[job.id] = Settlement(state=JobState.SUCCEEDED, progress=progress)
         return result
 
     async def step(self, job: Job, name: str) -> Step | None:

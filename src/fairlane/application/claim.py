@@ -10,7 +10,7 @@ from typing import Final
 
 from fairlane import _jitter
 from fairlane.domain.jobs.entities import Job, Lane
-from fairlane.domain.jobs.ports import LARGEST_GROUP, JobStore, WorkFilter
+from fairlane.domain.jobs.ports import LARGEST_GROUP, JobStore, ReadyWork, WorkFilter
 from fairlane.domain.scheduling.budget import ResourceLedger
 from fairlane.domain.scheduling.ports import (
     Candidate,
@@ -114,55 +114,36 @@ class Intake:
         # Short jobs end during the look. A worker that just started some may start as many again.
         room = max(self._ledger.free.tasks, self._likely_room) + self.wanted_ahead
         view = await self._store.ready(self._work, room=room)
-        waiting = {c.job_id: c for c in view.candidates if c.job_id not in self._unfinished}
-        seen = {(candidate.tenant, candidate.lane) for candidate in waiting.values()}
         ended = tuple(islice(self._leaving.values(), LARGEST_GROUP))
-        running = _in_progress(view.running, ended)
-        last_started = dict(view.last_started)
-        taken_keys: set[tuple[str | None, str]] = set()
-        started = refused = False
-        begun = 0
+        look = _Look(view, self._unfinished, ended)
         while True:
-            load = self._load(view.now, running, last_started, taken_keys)
-            decision = self._scheduler.pick(list(waiting.values()), load)
+            load = self._load(view.now, look.running, look.last_started, look.taken_keys)
+            decision = self._scheduler.pick(list(look.waiting.values()), load)
             chosen = decision.starts[:LARGEST_GROUP]
-            early = self._choose_ahead(waiting, chosen, load)
+            early = self._choose_ahead(look.waiting, chosen, load)
             if not (chosen or early):
                 break
             claimed_at = time.monotonic()
             jobs = await self._claim(chosen, early, ended)
-            for candidate in (*chosen, *early):
-                del waiting[candidate.job_id]
-                if candidate.ordering_key is not None:
-                    taken_keys.add((candidate.tenant, candidate.ordering_key))
-                if job := jobs.get(candidate.job_id):
-                    running[candidate.tenant, candidate.lane] += 1
-                    last_started[candidate.tenant, candidate.lane] = view.now
-                    if candidate in early:
-                        self._ahead[job.id] = _Taken(candidate, job, claimed_at)
-                        keep(job, claimed_at)
-                    else:
-                        started = True
-                        begun += 1
-                        start(job, claimed_at)
-                else:
-                    refused = True
+            for _, job in look.settle(chosen, jobs):
+                look.begun += 1
+                start(job, claimed_at)
+            for candidate, job in look.settle(early, jobs):
+                self._ahead[job.id] = _Taken(candidate, job, claimed_at)
+                keep(job, claimed_at)
             if len(jobs) == len(decision.starts) + len(early):
                 break  # Everything went as decided, so nothing else can start.
-        self._last_started = last_started
-        self._likely_room = begun if waiting else begun + self._ledger.free.tasks
-        self._remember(waiting, decision, view.now)
+        self._last_started = look.last_started
+        self._likely_room = look.begun if look.waiting else look.begun + self._ledger.free.tasks
+        self._remember(look.waiting, decision, view.now)
         due_in = None
         if view.next_due_at is not None:
             due_in = (view.next_due_at - view.now).total_seconds()
-        limited = {
-            (candidate.tenant, candidate.lane)
-            for candidate in waiting.values()
-            if _waits_for_limit(decision, candidate)
-        }
-        # Nothing of a tenant at its limit starts until one of its jobs ends, which wakes a worker.
-        again = started and limited != seen
-        return self._next_look(again=again, refused=refused and not started, due_in=due_in)
+        return self._next_look(
+            again=look.begun > 0 and not look.only_limits_hold(decision),
+            refused=look.refused and not look.begun,
+            due_in=due_in,
+        )
 
     def _choose_ahead(
         self, waiting: Mapping[str, Candidate], chosen: Sequence[Candidate], load: WorkerLoad
@@ -252,9 +233,49 @@ class Intake:
         return jobs
 
 
-def _waits_for_limit(decision: Decision, candidate: Candidate) -> bool:
-    wait = decision.waits.get(candidate.job_id)
-    return wait is not None and wait.reason is WaitReason.TENANT_LIMIT
+class _Look:
+    """One look at the queue: the jobs that still wait, and what the claims since then changed."""
+
+    def __init__(self, view: ReadyWork, unfinished: Container[str], ended: Sequence[Job]) -> None:
+        self.waiting = {c.job_id: c for c in view.candidates if c.job_id not in unfinished}
+        self.running = _in_progress(view.running, ended)
+        self.last_started = dict(view.last_started)
+        self.taken_keys: set[tuple[str | None, str]] = set()
+        self.begun = 0
+        """How many jobs were started, without those claimed ahead."""
+        self.refused = False
+        """Whether another worker was quicker for one of them."""
+        self._now = view.now
+        self._seen = {(candidate.tenant, candidate.lane) for candidate in self.waiting.values()}
+
+    def settle(
+        self, candidates: Sequence[Candidate], jobs: Mapping[str, Job]
+    ) -> Iterator[tuple[Candidate, Job]]:
+        """Put candidates of a claim away, and yield those that it got."""
+        for candidate in candidates:
+            del self.waiting[candidate.job_id]
+            if candidate.ordering_key is not None:
+                self.taken_keys.add((candidate.tenant, candidate.ordering_key))
+            job = jobs.get(candidate.job_id)
+            if job is None:
+                self.refused = True
+                continue
+            scope = candidate.tenant, candidate.lane
+            self.running[scope] += 1
+            self.last_started[scope] = self._now
+            yield candidate, job
+
+    def only_limits_hold(self, decision: Decision) -> bool:
+        """Whether every tenant in view is at its limit.
+
+        Nothing more starts then until one of their jobs ends, which wakes a worker.
+        """
+        limited = {
+            (self.waiting[job_id].tenant, self.waiting[job_id].lane)
+            for job_id, wait in decision.waits.items()
+            if job_id in self.waiting and wait.reason is WaitReason.TENANT_LIMIT
+        }
+        return limited == self._seen
 
 
 def _in_progress(
