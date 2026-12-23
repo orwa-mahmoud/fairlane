@@ -1003,7 +1003,8 @@ export class FairlaneUi extends Element {
       event.preventDefault();
       return;
     }
-    if (!target.matches("input, pre") && !this._question) this._shortcut(event);
+    const writes = target.matches("input:not([type=checkbox]), pre");
+    if (!writes && !this._question) this._shortcut(event);
   }
 
   _goToFilters() {
