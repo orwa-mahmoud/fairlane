@@ -67,7 +67,9 @@ You will need these lines in more than one place, so give them a name:
 async def enqueue_with(session, job, payload, **options):
     await session.flush()
     raw = await (await session.connection()).get_raw_connection()
-    return await client.enqueue(job, payload, connection=raw.driver_connection, **options)
+    return await client.enqueue(
+        job, payload, connection=raw.driver_connection, **options
+    )
 ```
 
 If nothing has been added to the session yet, run any statement first.

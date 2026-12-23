@@ -68,7 +68,9 @@ Other jobs may use its CPU until the block ends.
 ```python
 from fairlane import Deployment, Resources, WorkerBudget, WorkerRole
 
-budget = WorkerBudget(limit=Resources(cpu_millicores=4000, memory_mib=4096, tasks=60, processes=2))
+budget = WorkerBudget(
+    limit=Resources(cpu_millicores=4000, memory_mib=4096, tasks=60, processes=2)
+)
 plan = Deployment(
     host=Resources(cpu_millicores=4000, memory_mib=4096),
     workers=[(WorkerRole.shared(budget), 1)],

@@ -35,9 +35,7 @@ The command prints the coming runs in UTC.
 
 ```python
 await client.change_schedule("daily", tenant="acme", rule="0 */8 * * *", zone="Europe/London")
-await client.add_schedule(
-    "daily at two", copy_of="daily", tenant="acme", rule="0 14 * * *", zone="Europe/London"
-)
+await client.add_schedule("daily at two", copy_of="daily", tenant="acme", rule="0 14 * * *", zone="Europe/London")
 await client.run_schedule("daily", tenant="acme", actor="ada")
 ```
 
