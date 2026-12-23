@@ -41,9 +41,9 @@ client opens at most `FAIRLANE_POOL_SIZE` connections, five by default. Each wor
 
 ## What to expect
 
-- A job from another process started after a median of 16 ms, because no poll is involved. Redis adds nothing
+- A job from another process started after a median of 9 ms, because no poll is involved. Redis adds nothing
   here.
-- With 100,000 waiting jobs, a scheduling round took 3 ms for one tenant and 24 ms for 1,000 tenants.
+- With 100,000 waiting jobs, a scheduling round took 1 ms for one tenant and 22 ms for 1,000 tenants.
 - When replies matter, give interactive work a worker of its own. In the
   [mixed load](/docs/performance/#mixed-load) that made them faster than one shared worker did.
 

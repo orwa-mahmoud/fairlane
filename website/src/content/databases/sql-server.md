@@ -47,7 +47,7 @@ this database.
 
 ## What to expect
 
-- A job from another process started after a median of 459 ms with a poll every 0.5 seconds, and after 80 ms with
+- A job from another process started after a median of 489 ms with a poll every 0.5 seconds, and after 55 ms with
   Redis.
 - The server ran under processor emulation for these measurements, so expect it to be faster on a real one.
 - Give interactive work a worker of its own and use Redis when replies matter.

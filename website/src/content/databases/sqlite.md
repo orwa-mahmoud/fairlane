@@ -45,6 +45,6 @@ In Python's default mode the transaction starts by itself. With `isolation_level
 - A job started after a median of 4 ms when it was submitted in the worker's own process.
 - Run one shared worker process. One worker per lane made replies slower, because processes take turns on the
   single write lock.
-- With 16 slots, a backlog of short jobs finished at 289 to 579 jobs a second.
+- With 16 slots, a backlog of short jobs finished at 533 jobs a second.
 
 These values were measured on one laptop. [See how](/docs/performance/#what-was-measured).

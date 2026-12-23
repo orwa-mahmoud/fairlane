@@ -39,8 +39,9 @@ that filled 150 MiB used 182 MiB in its child process.
   `--role heavy`.
 
 Which one is better depends on the database. In the [measurements](performance.md#mixed-load) a
-worker of its own made replies faster on PostgreSQL, and on MySQL and SQL Server with Redis. It made
-them slower on SQLite, where processes take turns on the single write lock.
+worker of its own made replies faster on PostgreSQL, and on SQL Server with Redis. It made them slower
+on SQLite, where processes take turns on the single write lock, and on MySQL and SQL Server without
+Redis, where it waits for the next poll.
 
 `Deployment(host=..., workers=[(role, 2)])` checks that planned workers fit their host, and
 `require_room_for(jobs.demands)` that every job has a role that could run it.
@@ -65,8 +66,8 @@ policy = SchedulingPolicy(tenant_limits={Lane.STANDARD: 15})
 worker = Worker(client, jobs, role=role, policy=policy)
 ```
 
-Behind 1,500 waiting jobs of 100 ms, the job of a second tenant then started after 9 ms instead of
-86 ms on PostgreSQL. The free place stays unused while only one tenant has work.
+Behind 1,500 waiting jobs of 100 ms, the job of a second tenant then started after 12 ms instead of
+82 ms on PostgreSQL. The free place stays unused while only one tenant has work.
 
 ## Leases
 

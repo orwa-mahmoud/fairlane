@@ -24,8 +24,8 @@ await client.enqueue(export, Export(year=2026), tenant="acme")
 ```
 
 Inside a lane the tenant with the fewest running jobs goes first, and level tenants take turns. In
-[measurements](/docs/performance/) with 1,500 jobs of one tenant waiting, the job of a second tenant
-started after a median of 11 ms on SQLite and 30 ms on PostgreSQL.
+[measurements](/docs/performance/) with 1,500 jobs of one tenant waiting and a [free place](/features/tenant-limits/) for others, the job of a second
+tenant started after a median of 4 ms on SQLite and 12 ms on PostgreSQL.
 
 ## What should I use as the tenant?
 

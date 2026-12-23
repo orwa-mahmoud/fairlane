@@ -43,9 +43,10 @@ client.wake()
 
 ## What to expect
 
-- A job from another process started after a median of 457 ms with a poll every 0.5 seconds, and after 66 ms with
+- A job from another process started after a median of 468 ms with a poll every 0.5 seconds, and after 39 ms with
   Redis.
-- Give interactive work a worker of its own and use Redis when replies matter.
+- Under a [mixed load](/docs/performance/#mixed-load) one shared worker started replies after a median of 26 ms without
+  Redis. If you give interactive work a worker of its own, use Redis.
 - An interrupted `fairlane migrate` is continued by the next one, because MySQL cannot undo a change to its
   tables.
 

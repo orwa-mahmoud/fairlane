@@ -52,8 +52,8 @@ It is just as good to check in the handler whether the reminder still makes sens
 
 ## How exact is it?
 
-A job starts when it is due and a worker has room. In the [measurements](/docs/performance/) delayed jobs started 5 ms after their time on SQLite and
-17 ms after it on PostgreSQL, at the median.
+A job starts when it is due and a worker has room. In the [measurements](/docs/performance/) delayed jobs started 3 ms after their time on SQLite and
+12 ms after it on PostgreSQL, at the median.
 
 ## Something that repeats
 
