@@ -416,7 +416,7 @@ async def _wanted_jobs(call: Call, limit: int) -> tuple[Sequence[Job], int | Non
         if len(found) == limit:
             return found, found[-1].sequence
         before = after + 1
-        if time.monotonic() > ends_at:
+        if time.monotonic() >= ends_at:
             break
     return found, before if before - 1 > first else None
 

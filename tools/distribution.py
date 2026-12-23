@@ -72,7 +72,7 @@ def inspect(archive: Path, names: list[str]) -> None:
     """Compare an archive's contents with the source it was built from."""
     source = ROOT / "src"
     committed = run("git", "ls-files", "src", folder=ROOT).splitlines()
-    expected = {str((ROOT / name).relative_to(source)) for name in committed}
+    expected = {(ROOT / name).relative_to(source).as_posix() for name in committed}
     packaged = {
         name.partition("src/")[2] or name
         for name in names

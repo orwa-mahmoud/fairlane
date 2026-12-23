@@ -189,7 +189,7 @@ class ListQueries(SqlBase):
                 place = min(high, low + 1 + JOBS_SEARCHED_AT_ONCE)
                 found += await self._count(wanted.jobs, low, place)
                 low = place - 1
-            if found > JOBS_ORDERED or time.monotonic() > ends_at:
+            if found > JOBS_ORDERED or time.monotonic() >= ends_at:
                 break
         reached = None
         if high - low > 1 and found <= JOBS_ORDERED:
