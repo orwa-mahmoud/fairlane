@@ -33,6 +33,9 @@ const bars = BARS.map(
     `<i style="top:${490 + lane * 28}px;left:${left}px;width:${width}px;background:${colour}"></i>`,
 ).join("");
 
+/** Keeps a title from ending the script that it is written into. */
+const LESS_THAN = String.raw`\u003c`;
+
 const drawing = (title) => `<!doctype html><meta charset="utf-8"><style>
 @font-face { font-family: Mona; src: url("${FONT}"); font-weight: 200 900 }
 body { position: relative; margin: 0; width: 1200px; height: 630px; overflow: hidden; background: #0d1c16; color: #f3f8f5; font-family: Mona }
@@ -42,7 +45,7 @@ i { position: absolute; height: 22px; border-radius: 5px }
 </style><header><svg viewBox="0 0 28 28" width="56" height="56" fill="none" stroke-width="3"><rect width="28" height="28" rx="7" fill="#1d3a2e"/><path d="M9 21.5V8h11.5" stroke="#fff"/><path d="M10.5 14.5H18" stroke="#62d8a7"/></svg>Fairlane</header>
 <h1></h1>
 ${bars}
-<script>document.querySelector("h1").textContent = ${JSON.stringify(title).replaceAll("<", String.raw`\u003c`)}</script>`;
+<script>document.querySelector("h1").textContent = ${JSON.stringify(title).replaceAll("<", LESS_THAN)}</script>`;
 
 const AT_ONCE = 4;
 const pages = (await builtPages()).filter(({ route }) => route !== "/404.html");
