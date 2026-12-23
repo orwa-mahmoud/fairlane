@@ -38,11 +38,6 @@ divide work by a key that you configure. In Fairlane [tenants take turns](/featu
 **Do jobs change things outside, such as payments or emails?** Find out what the queue does when a worker dies in the
 middle. Fairlane [stops and asks](/features/uncertain-jobs/) before it repeats a step you marked.
 
-**Do you need the highest throughput?** A broker in memory accepts more jobs a second than a database that stores each one
-durably.
-
-**Do you need a long track record?** Celery and RQ have been used for many years. Fairlane is at version 0.1.
-
 ## Try it with your own case
 
 The [quickstart](/docs/quickstart/) needs only Python and a file. If you already use another queue, read
