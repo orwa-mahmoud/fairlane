@@ -9,7 +9,7 @@ export const inlineHtml = (text: string) =>
   text
     .replace(/[&<>]/g, (character) => ESCAPES[character]!)
     .replace(/`([^`]+)`/g, "<code>$1</code>")
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+    .replace(/\[([^[\]]+)\]\(([^()]+)\)/g, '<a href="$2">$1</a>');
 
 /**
  * The text for reading outside the site: each link to one of its pages as a full address, and what a picture of
