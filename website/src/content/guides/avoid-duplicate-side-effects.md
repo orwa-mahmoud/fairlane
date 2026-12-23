@@ -13,6 +13,17 @@ A worker sends an email and dies before it can record that. The queue sees an un
 again. From the outside nobody can tell whether the first email left, so a queue that always retries will
 sometimes send two, and one that never retries will sometimes send none.
 
+## When the change is in your own database
+
+Make the change and end the job in one transaction:
+
+```python
+await context.finish(mark_paid, invoice.id)
+```
+
+Either both are stored or neither is. The page about
+[changes that are made once](/features/finish-with-your-data/) has the details.
+
 ## When the service accepts a key
 
 Payment providers and many other services ignore a repeated request that carries the same key. Fairlane

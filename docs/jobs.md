@@ -119,7 +119,25 @@ A complete program: [progress.py](../examples/progress.py).
 ## Work that must not happen twice
 
 **A handler can run more than once.** A worker may die after acting and before recording it. There
-are two ways to deal with that.
+are three ways to deal with that.
+
+If the action is a change in the database that keeps the jobs, make the change and end the job in
+one transaction:
+
+```python
+@jobs.writes("mark-paid")
+async def mark_paid(connection: asyncpg.Connection, invoice: int) -> None:
+    await connection.execute("UPDATE invoices SET paid = true WHERE id = $1", invoice)
+
+
+@jobs.job("pay", Invoice)
+async def pay(context: JobContext, invoice: Invoice) -> None:
+    await context.finish(mark_paid, invoice.id)
+```
+
+Either both are stored or neither is, so the change is made once. What the function returns becomes
+the result of the job. Call `finish` last: what the handler returns or raises after it changes
+nothing. As with every registered function, it is a plain function on SQLite and SQL Server.
 
 If the other side accepts an idempotency key, send one that stays the same in every attempt:
 

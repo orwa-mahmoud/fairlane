@@ -7,6 +7,10 @@ Background jobs for asyncio in the database your application already uses.
 - Submit jobs inside your own transaction, with repeatable requests and ordered work per key.
 - Lanes with guaranteed CPU, memory and slots. Tenants take turns, and large jobs always get room.
 - Retries, time limits, cancellation, recovery from lost workers, and steps that must not repeat.
+- `context.finish()` changes your own data and ends the job in one transaction, so the change is made
+  once even if the worker dies.
+- `FAIRLANE_JOBS_AHEAD` lets a busy worker take its next jobs early, for many short jobs. Off by
+  default.
 - CPU work in child processes, recurring jobs with time zones, and cleanup by age.
 - The `fairlane` command to run workers and to find, explain and repair jobs.
 - An admin page to see and repair jobs, with search, dates, sorting and pages: on its own with a

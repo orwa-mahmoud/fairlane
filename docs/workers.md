@@ -69,6 +69,26 @@ worker = Worker(client, jobs, role=role, policy=policy)
 Behind 1,500 waiting jobs of 100 ms, the job of a second tenant then started after 12 ms instead of
 82 ms on PostgreSQL. The free place stays unused while only one tenant has work.
 
+## Take jobs ahead
+
+A worker whose places are all taken looks at the queue again when a job ends. With
+`FAIRLANE_JOBS_AHEAD=32` it takes up to 32 jobs before that, and each starts the moment a place is
+free. The default is 0.
+
+**Use it for many short jobs**, where asking the database for the next one takes longer than the
+job. Nothing is stored less safely and no job runs more often. There is a price:
+
+- Another worker cannot run a job that this one has taken, even while it has a free place. Behind
+  long jobs that can take long, so leave this off for them.
+- An urgent job that is submitted now starts after the jobs already taken. A tenant that arrives now
+  waits for them too.
+- When a worker dies, the jobs it had taken wait until their leases end, and that counts as an
+  attempt. A job on its last attempt is never taken ahead.
+- A job that was taken shows as running before it starts.
+
+With one worker, short jobs and neither tenants nor priorities, there is little to lose. Jobs taken
+ahead count towards a tenant's limit, so a tenant at its limit gains nothing.
+
 ## Leases
 
 A running job is leased to its worker for 30 seconds and renewed every 10. If the worker dies,
@@ -95,6 +115,7 @@ Each can be passed to `Settings(...)` or set as a variable. A value in code wins
 | `FAIRLANE_DRAIN_SECONDS` | 30 | How long a stopping worker waits for its jobs |
 | `FAIRLANE_POOL_SIZE` | 5 | The most connections of one client |
 | `FAIRLANE_DATABASE_WAIT_SECONDS` | 10 | How long to wait for a lock or a connection |
+| `FAIRLANE_JOBS_AHEAD` | 0 | How many jobs a worker without a free place [takes ahead](#take-jobs-ahead) |
 | `FAIRLANE_REPORT_SECONDS` | 10 | How often a worker reports its load |
 | `FAIRLANE_MAX_PAYLOAD_BYTES` | 65536 | The largest payload or result |
 
