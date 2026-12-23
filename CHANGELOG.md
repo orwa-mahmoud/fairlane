@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-23)
 
 Background jobs for asyncio in the database your application already uses.
 
@@ -23,5 +23,5 @@ Background jobs for asyncio in the database your application already uses.
 - A tenant and an owner for each job, both optional.
 - Prometheus metrics and typed events.
 
-Verified with Python 3.12 to 3.14 on SQLite, and on PostgreSQL 17, MySQL 8.4 and SQL Server 2022, with
-and without Redis wake-ups.
+Verified with Python 3.12 to 3.14 on SQLite, on Linux, macOS and Windows, and on PostgreSQL 17, MySQL
+8.4 and SQL Server 2022, with and without Redis wake-ups.
