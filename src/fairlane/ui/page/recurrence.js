@@ -84,20 +84,29 @@ export function toTimes(rule, zone) {
   return isDay ? { ...times, often: "month", at, day: String(Number(day)) } : times;
 }
 
+/** Every so many minutes or hours, in a rule. @param {string} count */
+const step = (count) => (count === "1" ? "*" : `*/${count}`);
+
+/** At a time of the day, on these days. @param {string} at @param {string} days */
+const timeOn = (at, days) => {
+  const [hour, minute] = at.split(":").map(Number);
+  return at && days && `${minute} ${hour} ${days}`;
+};
+
+/** @type {Record<string, (times: Times) => string>} */
+const RULES = {
+  minutes: ({ minutes }) => `${step(minutes)} * * * *`,
+  hours: ({ hours, minute }) =>
+    isBelow(minute, 60) ? `${Number(minute)} ${step(hours)} * * *` : "",
+  day: ({ at }) => timeOn(at, "* * *"),
+  week: ({ at, days }) => timeOn(at, days.length > 0 ? `* * ${days.join(",")}` : ""),
+  month: ({ at, day }) =>
+    timeOn(at, isBelow(day, 32) && Number(day) > 0 ? `${Number(day)} * *` : ""),
+  rule: ({ rule }) => rule.trim(),
+};
+
 /** The rule that the fields stand for, or an empty text while one is missing. @param {Times} times */
-export function toRule({ often, minutes, hours, minute, at, days, day, rule }) {
-  if (often === "rule") return rule.trim();
-  if (often === "minutes") return minutes === "1" ? "* * * * *" : `*/${minutes} * * * *`;
-  if (often === "hours") {
-    if (!isBelow(minute, 60)) return "";
-    return `${Number(minute)} ${hours === "1" ? "*" : `*/${hours}`} * * *`;
-  }
-  if (!at) return "";
-  const time = at.split(":").slice(0, 2).reverse().map(Number).join(" ");
-  if (often === "day") return `${time} * * *`;
-  if (often === "week") return days.length > 0 ? `${time} * * ${days.join(",")}` : "";
-  return isBelow(day, 32) && day !== "0" ? `${time} ${Number(day)} * *` : "";
-}
+export const toRule = (times) => RULES[times.often](times);
 
 /** @param {string[]} days */
 function namesOf(days) {
@@ -108,25 +117,23 @@ function namesOf(days) {
   return days.map((day) => NAMES[Number(day)].slice(0, 3)).join(", ");
 }
 
+/** @type {Record<string, (times: Times) => string>} */
+const WORDS = {
+  minutes: ({ minutes }) => (minutes === "1" ? "Every minute" : `Every ${minutes} minutes`),
+  hours: ({ hours, minute }) => {
+    const past = minute === "0" ? "" : `, at minute ${minute}`;
+    return (hours === "1" ? "Every hour" : `Every ${hours} hours`) + past;
+  },
+  day: ({ at }) => `Every day at ${at}`,
+  week: ({ at, days }) => `${namesOf(days)} at ${at}`,
+  month: ({ at, day }) => `Day ${day} of the month at ${at}`,
+};
+
 /** Say when a rule runs. A rule without words is shown as it is. @param {string} rule */
 export function inWords(rule) {
-  const { often, minutes, hours, minute, at, days, day } = toTimes(rule, "");
-  switch (often) {
-    case "minutes":
-      return minutes === "1" ? "Every minute" : `Every ${minutes} minutes`;
-    case "hours": {
-      const past = minute === "0" ? "" : `, at minute ${minute}`;
-      return (hours === "1" ? "Every hour" : `Every ${hours} hours`) + past;
-    }
-    case "day":
-      return `Every day at ${at}`;
-    case "week":
-      return `${namesOf(days)} at ${at}`;
-    case "month":
-      return `Day ${day} of the month at ${at}`;
-    default:
-      return html`<code>${rule}</code>`;
-  }
+  const times = toTimes(rule, "");
+  const words = WORDS[times.often]?.(times);
+  return words ? html`${words}` : html`<code>${rule}</code>`;
 }
 
 /** @param {string} name @param {string} label @param {string[][]} choices @param {string} chosen */
@@ -233,9 +240,12 @@ export const timesFields = (times, { runs, wrong }) => html`
       </datalist>
     </label>
   </div>
-  <p class="coming ${wrong ? "wrong" : ""}" role="status">
-    ${wrong ?? html`<span>Next runs</span> ${runs?.map((run) => html`<b>${inZone(run, times.zone)}</b>`)}`}
-  </p>
+  <p class="coming ${wrong ? "wrong" : ""}" role="status">${wrong ?? nextRuns(runs, times.zone)}</p>
+`;
+
+/** @param {string[] | undefined} runs @param {string} zone */
+const nextRuns = (runs, zone) => html`
+  <span>Next runs</span> ${runs?.map((run) => html`<b>${inZone(run, zone)}</b>`)}
 `;
 
 /** @param {string} run @param {string} zone */

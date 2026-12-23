@@ -960,7 +960,8 @@ export class FairlaneUi extends Element {
       const chosen = question.choices?.find((each) => scheduleKey(each) === said.get("schedule"));
       this._chooseSchedule(chosen);
     } else if (field === "name") {
-      question.name = String(said.get("name"));
+      const typed = said.get("name");
+      question.name = typeof typed === "string" ? typed : "";
       question.named = question.name !== "";
     } else if (question.times && field !== "reason") {
       const before = question.times;
