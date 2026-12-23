@@ -3,12 +3,14 @@
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields, replace
+from enum import StrEnum
 from functools import partial
 from http import HTTPMethod, HTTPStatus
 from typing import Final
 
 from fairlane.domain.jobs.entities import ALL, Job, JobState, Resolution
 from fairlane.domain.jobs.policies import SETTLED
+from fairlane.domain.jobs.ports import JobSort
 from fairlane.domain.jobs.retention import Retention
 from fairlane.domain.schedules.entities import StoredSchedule
 from fairlane.errors import (
@@ -45,6 +47,14 @@ JOBS_WITH_REASONS: Final = 500
 REASONS: Final = 8
 JOBS_COUNTED: Final = 10_000
 """Of one state in one period of the last hour. The number then means at least that many."""
+
+
+class Direction(StrEnum):
+    """Which way a list is ordered."""
+
+    ASC = "asc"
+    DESC = "desc"
+
 
 STATUS_OF: Final[dict[type[FairlaneError], HTTPStatus]] = {
     InvalidJobError: HTTPStatus.BAD_REQUEST,
@@ -106,6 +116,32 @@ async def list_jobs(call: Call) -> Document:
     return {"jobs": [job_document(job) for job in jobs], "next_before": more}
 
 
+async def show_page(call: Call) -> Document:
+    """Send one numbered page of the list, in the order that the user chose."""
+    whose, query = call.query.whose(), call.query
+    await call.access.require(Action.VIEW, whose)
+    page = await call.client.page(
+        query.number("page") or 1,
+        tenant=whose.tenant,
+        owner=query.owner(),
+        states=query.members("state", JobState),
+        kind=query.text("kind"),
+        error=query.text("error"),
+        job_id=query.text("id"),
+        since=query.moment("since"),
+        until=query.moment("until"),
+        sort=query.member("sort", JobSort.SUBMITTED),
+        descending=query.member("order", Direction.DESC) is Direction.DESC,
+        limit=query.number("limit") or JOBS_ON_A_PAGE,
+    )
+    return {
+        "jobs": [job_document(job) for job in page.jobs],
+        "total": page.total,
+        "more": page.more,
+        "searched_to": page.searched_to and page.searched_to.isoformat(),
+    }
+
+
 async def show_reasons(call: Call) -> Document:
     """Put the newest jobs of a list together by the reason why they failed."""
     jobs, more = await _wanted_jobs(call, JOBS_WITH_REASONS)
@@ -131,7 +167,11 @@ async def count_jobs(call: Call) -> Document:
     await call.access.require(Action.VIEW, whose)
     return {
         "counts": await call.client.counts(
-            tenant=whose.tenant, owner=call.query.owner(), stop_at=stop_at
+            tenant=whose.tenant,
+            owner=call.query.owner(),
+            since=call.query.moment("since"),
+            until=call.query.moment("until"),
+            stop_at=stop_at,
         )
     }
 
@@ -290,6 +330,7 @@ async def _wanted_jobs(call: Call, limit: int) -> tuple[Sequence[Job], int | Non
     """
     whose, before = call.query.whose(), call.query.number("before")
     kind, error, job_id = (call.query.text(name) for name in ("kind", "error", "id"))
+    since, until = call.query.moment("since"), call.query.moment("until")
     search = partial(
         call.client.jobs,
         tenant=whose.tenant,
@@ -298,25 +339,26 @@ async def _wanted_jobs(call: Call, limit: int) -> tuple[Sequence[Job], int | Non
         kind=kind,
         error=error,
         job_id=job_id,
+        since=since,
+        until=until,
     )
     await call.access.require(Action.VIEW, whose)
     if job_id is not None or (kind is None and error is None):
         jobs = await search(before=before, limit=limit)
         return jobs, jobs[-1].sequence if len(jobs) == limit else None
-    if before is None:
-        newest = await call.client.jobs(tenant=ALL, limit=1)
-        before = newest[0].sequence + 1 if newest else 1
+    first, end = await call.client.store.span(since, until)
+    before = end if before is None else min(before, end)
     ends_at = time.monotonic() + SEARCH_SECONDS
     found: list[Job] = []
-    while before > 1:
-        after = max(0, before - 1 - JOBS_SEARCHED_AT_ONCE)
+    while before - 1 > first:
+        after = max(first, before - 1 - JOBS_SEARCHED_AT_ONCE)
         found += await search(before=before, after=after, limit=limit - len(found))
         if len(found) == limit:
             return found, found[-1].sequence
         before = after + 1
         if time.monotonic() > ends_at:
             break
-    return found, before if before > 1 else None
+    return found, before if before - 1 > first else None
 
 
 async def _visible_job(call: Call) -> Job:
@@ -383,7 +425,8 @@ def _require_unchanged(job: Job, generation: int) -> None:
 
 
 _WHOSE: Final = ("tenant", "all_tenants", "owner")
-_FILTERS: Final = (*_WHOSE, "state", "kind", "error", "id")
+_TIME: Final = ("since", "until")
+_FILTERS: Final = (*_WHOSE, *_TIME, "state", "kind", "error", "id")
 _JOB: Final = ("id", "tenant")
 _SCHEDULE: Final = ("name", "tenant")
 _CLEANUP: Final = ("tenant", "all_tenants")
@@ -393,11 +436,14 @@ ROUTES: Final[Mapping[str, Mapping[str, Route]]] = {
     "/api/actions": {HTTPMethod.GET: Route(show_actions, _WHOSE)},
     "/api/changes": {HTTPMethod.GET: Route(follow_changes, _WHOSE)},
     "/api/jobs": {HTTPMethod.GET: Route(list_jobs, (*_FILTERS, "before", "limit"))},
+    "/api/jobs/page": {
+        HTTPMethod.GET: Route(show_page, (*_FILTERS, "sort", "order", "page", "limit"))
+    },
     "/api/jobs/retry": {HTTPMethod.POST: Route(retry_jobs, (), ("jobs", "reason"))},
     "/api/jobs/cancel": {HTTPMethod.POST: Route(cancel_jobs, (), ("jobs", "reason"))},
     "/api/reasons": {HTTPMethod.GET: Route(show_reasons, _FILTERS)},
     "/api/activity": {HTTPMethod.GET: Route(show_activity, (*_WHOSE, "stop_at"))},
-    "/api/counts": {HTTPMethod.GET: Route(count_jobs, (*_WHOSE, "stop_at"))},
+    "/api/counts": {HTTPMethod.GET: Route(count_jobs, (*_WHOSE, *_TIME, "stop_at"))},
     "/api/job": {HTTPMethod.GET: Route(show_job, _JOB)},
     "/api/job/data": {HTTPMethod.GET: Route(show_data, _JOB)},
     "/api/job/retry": {HTTPMethod.POST: Route(retry_job, _JOB, ("generation", "reason"))},

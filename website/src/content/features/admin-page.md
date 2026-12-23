@@ -35,13 +35,21 @@ The page needs the tables, so run `fairlane migrate` first. It does not need a r
 
 | Part | You see | You can |
 | --- | --- | --- |
-| Jobs | How many are waiting, running, failed or uncertain, what ended in the last hour, and a list to search by id, kind, error, tenant and owner | Retry and cancel, one or many |
+| Jobs | How many are waiting, running, failed or uncertain, what ended in the last hour, and a list to search by id, kind, error, tenant, owner and time | Retry and cancel, one or many |
 | One job | Its [progress](/features/progress/), its history, why it waits, and its error | Retry, cancel or resolve it, and open its data |
 | Schedules | The rule, the time zone and the next run | Pause, resume and delete |
 | Workers | Which are alive and how busy they are | |
 | Clean-up | How much finished work is old enough to delete | Delete it |
 
 Each action is stored in the [history of the job](/features/job-history/) with the name of the person who did it.
+
+## Find the jobs you look for
+
+- **By time.** Press **Submitted** and choose a period, such as the last hour, today or the last 7 days, or give a from and a to. The
+  counts and the reasons for failures are about the same time as the list.
+- **In your order.** Click a heading to order the whole list by it, not only the jobs on the screen. A second click turns the order round,
+  and a third one brings back the newest first.
+- **Page by page.** The pages stay in sight at the bottom, with the number of jobs and a choice of 25 to 200 a page.
 
 ## Repair many jobs at once
 
@@ -53,7 +61,7 @@ the meantime. You can stop at any time. If the server fails half way, **Go on** 
 
 ## Send a colleague what you see
 
-The address holds the filters and the open job. Copy it, and your colleague sees the same after logging in.
+The address holds the filters, the order, the page and the open job. A period such as today moves with the clock. Copy it, and your colleague sees the same after logging in.
 
 ## Use the keyboard
 
@@ -63,14 +71,18 @@ The address holds the filters and the open job. Copy it, and your colleague sees
 | `J` and `K`, or the arrows | Next and previous job |
 | `Enter` | Open the job |
 | `X` | Choose the job |
+| `N` and `P` | Next and previous page |
 | `Esc` | Close what is open |
 | `R` | Reload |
 | `?` | Show these keys |
 
 ## Does it stay fast with a million jobs?
 
-Yes. The counts stop at 10,000 and then show `10,000+`, and a list loads 50 jobs at a time. A search for a kind or an error reads the
-queue in steps, newest jobs first, and shows what it finds on the way.
+Yes. It loads one page of jobs at a time, and the counts stop at 10,000 and then show `10,000+`. A longer list has pages for its newest
+10,000 jobs, and an order is about those. Choose a time to reach the others.
+
+A search for a kind or an error reads the queue itself. In a very long queue it stops after half a second, says how far it has looked, and
+goes on when you ask.
 
 ## On a server or in a container
 

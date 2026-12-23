@@ -14,5 +14,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["../src/fairlane/ui/page"]
+  "include": ["../src/fairlane/ui/page"],
+  "exclude": ["../src/fairlane/ui/page/table-core.js"]
 }

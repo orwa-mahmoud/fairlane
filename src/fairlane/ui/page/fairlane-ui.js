@@ -1,7 +1,7 @@
 /** The <fairlane-ui> element: loads what is shown, and does what is clicked. */
 
 import { RequestError, connect } from "./api.js";
-import { NO_FILTERS, read, write } from "./address.js";
+import { FIRST_PAGE, NO_FILTERS, read, write } from "./address.js";
 import { dialogView } from "./dialogs.js";
 import { at, number, tick } from "./format.js";
 import { html, update } from "./html.js";
@@ -10,8 +10,11 @@ import { jobsView } from "./jobs.js";
 import { Live } from "./live.js";
 import { CHANGEABLE, Many, every, these } from "./many.js";
 import { scheduleKey, schedulesView, workersView } from "./others.js";
+import { inForce } from "./pages.js";
 import { STATES, TROUBLE } from "./states.js";
 import { STYLE } from "./style.js";
+import { computePagination, nextSort } from "./table-core.js";
+import { between, fromField } from "./time.js";
 
 /** @typedef {import("./api.js").Job} Job */
 /** @typedef {import("./api.js").Schedule} Schedule */
@@ -36,13 +39,17 @@ import { STYLE } from "./style.js";
  * @property {boolean} more
  */
 
+/**
+ * @typedef {object} Found What the list has besides the jobs shown.
+ * @property {number} total
+ * @property {boolean} more There are more than that.
+ * @property {string | null} searched_to Where a search goes on that has not looked at every job.
+ */
+
 /** @typedef {ReturnType<FairlaneUi["_view"]>} View */
 
-const PAGE = 50;
 /** The API takes no longer text to filter by. */
 const LONGEST_FILTER = 200;
-/** The most jobs that one request returns. */
-const LARGEST_REQUEST = 500;
 const COUNTS_STOP_AT = 10_000;
 const TYPING_PAUSE = 300;
 /** The picture of the last hour changes slowly. */
@@ -52,6 +59,8 @@ const MOST_KNOWN = 200;
 /** How long the page waits before it asks again, while jobs run and while none do. */
 const BUSY_PAUSE = 3_000;
 const QUIET_PAUSE = 15_000;
+/** The page waits at least this many times as long as the last load took. */
+const TIMES_IDLE = 10;
 /** Days after which finished work may go, as in Python's ``Retention``. */
 const PERIODS = { succeeded_days: 7, failed_days: 30, history_days: 30, key_days: 30 };
 /** Answers after which asking again is of no use. */
@@ -86,14 +95,14 @@ export class FairlaneUi extends Element {
   _filters = NO_FILTERS;
   /** @type {Job[] | undefined} */
   _jobs;
-  /** Where the list goes on, or null at its end. @type {number | null} */
-  _next = null;
-  /** The search for older jobs that is running. @type {object | undefined} */
-  _search;
-  /** Somebody has stopped the search. */
-  _searchStopped = false;
   /** The filters have changed, and the list has not yet. */
   _filtering = false;
+  /** How many jobs the list has. @type {Found | undefined} */
+  _found;
+  /** @type {import("./address.js").Place} */
+  _place = FIRST_PAGE;
+  /** How long the latest load took. */
+  _took = 0;
   /** @type {Reasons | undefined} */
   _reasons;
   /** @type {import("./activity.js").Period[] | undefined} */
@@ -111,10 +120,6 @@ export class FairlaneUi extends Element {
   /** What the address wants to be open, until it is found. */
   _wantedJob = "";
   _wantedSchedule = "";
-  /** How many jobs the list may hold. */
-  _wanted = PAGE;
-  /** The filters that the list was loaded with. @type {string | undefined} */
-  _listed;
   /** @type {Record<string, number> | undefined} */
   _counts;
   /** @type {Schedule[] | undefined} */
@@ -151,7 +156,11 @@ export class FairlaneUi extends Element {
     // While many jobs are changed, the list would change all the time. It is loaded at the end.
     load: () => this._question?.many?.running || this.reload(),
     streamed: () => this._section === "jobs",
-    pause: () => (this._section === "jobs" && this._counts?.running ? BUSY_PAUSE : QUIET_PAUSE),
+    pause: () => {
+      const pause = this._section === "jobs" && this._counts?.running ? BUSY_PAUSE : QUIET_PAUSE;
+      // A search through a long queue is not repeated all the time.
+      return Math.max(pause, this._took * TIMES_IDLE);
+    },
     follow: (heard, signal) =>
       this._connection().follow("changes", heard, { query: this._scope(), signal }),
   });
@@ -204,6 +213,7 @@ export class FairlaneUi extends Element {
       addEventListener("popstate", this._wentBack);
     }
     if (this.hasAttribute("shortcuts")) document.addEventListener("keydown", this._pressedOutside);
+    document.addEventListener("pointerdown", this._foldTimes);
     this._live.attach();
     this.reload();
   }
@@ -211,7 +221,7 @@ export class FairlaneUi extends Element {
   disconnectedCallback() {
     removeEventListener("popstate", this._wentBack);
     document.removeEventListener("keydown", this._pressedOutside);
-    this._search = undefined;
+    document.removeEventListener("pointerdown", this._foldTimes);
     this._question?.many?.stop();
     clearInterval(this._clock);
     clearTimeout(this._typing);
@@ -220,12 +230,11 @@ export class FairlaneUi extends Element {
   }
 
   attributeChangedCallback() {
-    this._wanted = PAGE;
-    this._listed = undefined;
+    this._place = { ...this._place, page: 1 };
+    this._found = undefined;
     this._jobs = this._counts = this._schedules = this._workers = this._askedAbout = undefined;
-    this._reasons = this._activity = this._search = undefined;
+    this._reasons = this._activity = undefined;
     this._activityAt = 0;
-    this._next = null;
     this._chooseNone();
     this._job = this._schedule = undefined;
     if (!this._sections().includes(this._section)) this._section = "jobs";
@@ -239,9 +248,11 @@ export class FairlaneUi extends Element {
     this._loading = loading;
     this._live.loading();
     this._draw();
+    const began = performance.now();
     try {
       await this._load(loading.signal);
       if (loading.signal.aborted) return;
+      this._took = performance.now() - began;
       this._loadError = undefined;
       this._loadedAt = Date.now();
       this._live.loaded(this._mode, JSON.stringify(this._scope()));
@@ -294,7 +305,7 @@ export class FairlaneUi extends Element {
       return;
     }
     const query = this._query();
-    const limit = Math.min(LARGEST_REQUEST, this._wanted);
+    const { since, until } = query;
     /** Shows each part as soon as it is there. @template T @param {Promise<T>} part @param {(answer: T) => void} keep */
     const show = async (part, keep) => {
       const answer = await part;
@@ -304,12 +315,18 @@ export class FairlaneUi extends Element {
     };
     if (!this._isTrouble()) this._reasons = undefined;
     await Promise.all([
-      show(this._request("jobs", { query: { ...query, limit }, signal }), (list) => {
-        this._list(list, JSON.stringify(query));
-        if (this._wantedJob) this._openWanted();
-      }),
       show(
-        this._request("counts", { query: { ...scope, stop_at: COUNTS_STOP_AT }, signal }),
+        this._request("jobs/page", { query: { ...query, ...this._paging() }, signal }),
+        (list) => {
+          this._list(list);
+          if (this._wantedJob) this._openWanted();
+        },
+      ),
+      show(
+        this._request("counts", {
+          query: { ...scope, since, until, stop_at: COUNTS_STOP_AT },
+          signal,
+        }),
         (answer) => {
           this._counts = answer.counts;
         },
@@ -330,13 +347,18 @@ export class FairlaneUi extends Element {
       this._job && this._refresh(this._loadJob(this._job, signal)),
       this._loadActions(scope, signal),
     ]);
-    this._searchOn();
   }
 
   /** The filters as the API takes them. */
   _query() {
     const { states, id, kind, error } = this._filters;
-    return { ...this._scope(), state: states, id, kind, error };
+    return { ...this._scope(), state: states, id, kind, error, ...between(this._filters) };
+  }
+
+  _paging() {
+    const { page, rows, sort } = this._place;
+    const { key, dir } = inForce(sort);
+    return { page, limit: rows, sort: key, order: dir };
   }
 
   /** Whether the list shows only jobs that have an error. */
@@ -351,22 +373,22 @@ export class FairlaneUi extends Element {
     if (value && known.size < MOST_KNOWN) known.add(value);
   }
 
-  /**
-   * Show the newest jobs. Older ones that were found before stay below them.
-   * @param {{ jobs: Job[], next_before: number | null }} list @param {string} filters
-   */
-  _list({ jobs, next_before: next }, filters) {
-    const same = this._listed === filters && next !== null;
-    const older = same ? (this._jobs ?? []).filter((job) => job.sequence < next) : [];
-    const kept = older.slice(0, Math.max(0, this._wanted - jobs.length));
-    if (kept.length < older.length) this._next = (kept.at(-1) ?? { sequence: next }).sequence;
-    else if (!same || (this._next !== null && this._next > next)) this._next = next;
-    this._jobs = [...jobs, ...kept];
-    this._listed = filters;
+  /** @param {{ jobs: Job[] } & Found} list */
+  _list({ jobs, ...found }) {
+    this._found = found;
+    const { page, rows: limit } = this._place;
+    const { safePage } = computePagination({ page, limit, total: found.total });
+    if (safePage !== page) {
+      // The list has become shorter, or the address names a page that it never had.
+      this._place = { ...this._place, page: safePage };
+      this._keepAddress(false);
+      if (found.total > 0) return void this.reload();
+    }
+    this._jobs = jobs;
     this._filtering = false;
     this._see(jobs);
     if (this._chosen.size > 0) {
-      const shown = new Set(this._jobs.map(({ id }) => id));
+      const shown = new Set(jobs.map(({ id }) => id));
       this._chosen = new Set([...this._chosen].filter((id) => shown.has(id)));
     }
   }
@@ -461,9 +483,9 @@ export class FairlaneUi extends Element {
         owner: this._shows.owner && !this.hasAttribute("owner"),
       },
       jobs: this._jobs,
-      more: this._next !== null,
-      searching: this._search !== undefined,
-      searched: Boolean(this._filters.kind || this._filters.error),
+      found: this._found,
+      longer: (this._found?.total ?? 0) > (this._jobs?.length ?? 0),
+      ...this._place,
       filtering: this._filtering,
       reasons: this._reasons,
       activity: this._activity,
@@ -551,12 +573,15 @@ export class FairlaneUi extends Element {
         return this._filter(NO_FILTERS);
       case "showReason":
         return this._filter({ kind: about.kind, error: about.error?.slice(0, LONGEST_FILTER) });
-      case "loadMore":
-        return this._loadMore();
-      case "stopSearch":
-        this._search = undefined;
-        this._searchStopped = true;
-        return this._draw();
+      case "chooseTime":
+        this._foldTimes();
+        return this._filter({ time: about.time, since: "", until: "" });
+      case "searchOn":
+        return this._searchOn();
+      case "sort":
+        return this._sort(nextSort(this._place.sort, about.sort ?? ""));
+      case "turn":
+        return this._turn({ page: Number(about.page) });
       case "chooseEverything":
         this._everything = true;
         return this._draw();
@@ -588,12 +613,10 @@ export class FairlaneUi extends Element {
   /** @param {Partial<typeof NO_FILTERS>} change */
   _filter(change) {
     this._filters = { ...this._filters, ...change };
-    this._wanted = PAGE;
-    this._jobs = this._jobs?.slice(0, PAGE);
-    this._reasons = this._search = undefined;
+    this._place = { ...this._place, page: 1 };
+    this._reasons = undefined;
     this._activityAt = this._scopeOf === JSON.stringify(this._scope()) ? this._activityAt : 0;
     this._scopeOf = JSON.stringify(this._scope());
-    this._searchStopped = false;
     this._filtering = true;
     this._chooseNone();
     this._keepAddress(false);
@@ -604,42 +627,39 @@ export class FairlaneUi extends Element {
   /** The tenant and the owner that the picture of the last hour is about. @type {string | undefined} */
   _scopeOf;
 
-  _loadMore() {
-    this._wanted = (this._jobs?.length ?? 0) + PAGE;
-    this._searchStopped = false;
-    return this._searchOn();
+  /** Show another page, or the same list in another order. @param {Partial<import("./address.js").Place>} change */
+  async _turn(change) {
+    this._place = { ...this._place, ...change };
+    this._filtering = true;
+    this._chooseNone();
+    this._keepAddress(true);
+    await this.reload();
+    const list = this._root.querySelector(".split");
+    if (list && list.getBoundingClientRect().top < 0) list.scrollIntoView();
   }
 
-  /** Read older jobs until the list is as long as it may be, step by step. */
-  async _searchOn() {
-    const listed = this._listed;
-    const search = {};
-    const goesOn = () =>
-      this._search === search &&
-      this._listed === listed &&
-      this._next !== null &&
-      (this._jobs?.length ?? 0) < this._wanted;
-    if (this._search || this._searchStopped) return;
-    this._search = search;
-    if (goesOn()) this._draw();
-    while (goesOn()) {
-      const before = this._next;
-      const failed = await this._try(async () => {
-        const list = await this._request("jobs", {
-          query: { ...this._query(), before, limit: PAGE },
-        });
-        // Meanwhile the page may have loaded other jobs, or some of these.
-        if (this._listed !== listed || this._next !== before) return;
-        this._jobs = [...(this._jobs ?? []), ...list.jobs];
-        this._next = list.next_before;
-        this._see(list.jobs);
-      });
-      if (failed) break;
-    }
-    if (this._search !== search) return;
-    this._search = undefined;
-    this._draw();
+  /** @param {import("./address.js").Sort} sort */
+  _sort(sort) {
+    const { key, dir } = inForce({});
+    const itself = sort.key === key && sort.dir === dir;
+    return this._turn({ page: 1, sort: itself ? {} : sort });
   }
+
+  /** Go on with a search where it ended. */
+  _searchOn() {
+    const reached = this._found?.searched_to;
+    if (!reached) return;
+    const { since, until } = between(this._filters);
+    const oldestFirst = inForce(this._place.sort).dir === "asc";
+    const rest = oldestFirst ? { since: reached, until } : { since, until: reached };
+    return this._filter({ time: "", ...rest });
+  }
+
+  /** Close the choice of a time, unless this is a click in it. @param {Event} [event] */
+  _foldTimes = (event) => {
+    const times = this._root.querySelector("details.time[open]");
+    if (times && !event?.composedPath().includes(times)) times.removeAttribute("open");
+  };
 
   _chooseNone() {
     this._chosen = new Set();
@@ -674,10 +694,15 @@ export class FairlaneUi extends Element {
 
   /** How many jobs of the list are in these states, when that is known. @param {string[]} states */
   _total(states) {
-    const { id, kind, error } = this._filters;
+    const { states: listed, id, kind, error } = this._filters;
     const wanted = states.length > 0 ? states : STATES;
-    if (this._next === null) {
-      return number((this._jobs ?? []).filter(({ state }) => wanted.includes(state)).length);
+    const jobs = this._jobs ?? [];
+    const { total, more } = this._found ?? { total: 0, more: true };
+    if (!more && total === jobs.length) {
+      return number(jobs.filter(({ state }) => wanted.includes(state)).length);
+    }
+    if ((listed.length > 0 ? listed : STATES).every((state) => wanted.includes(state))) {
+      return more ? undefined : number(total);
     }
     const counts = wanted.map((state) => this._counts?.[state] ?? COUNTS_STOP_AT);
     if (id || kind || error || counts.some((jobs) => jobs >= COUNTS_STOP_AT)) return undefined;
@@ -742,6 +767,7 @@ export class FairlaneUi extends Element {
     return {
       section: this._section,
       filters: this._filters,
+      place: this._place,
       job: this._job?.id ?? this._wantedJob,
       schedule: this._schedule ? scheduleKey(this._schedule) : this._wantedSchedule,
     };
@@ -761,18 +787,18 @@ export class FairlaneUi extends Element {
 
   /** Show what the address says. */
   _restore() {
-    const { section, filters, job, schedule } = read(new URL(location.href));
+    const { section, filters, place, job, schedule } = read(new URL(location.href));
     this._section = this._sections().find((each) => each === section) ?? "jobs";
     this._filters = filters;
-    this._wanted = PAGE;
+    this._place = place;
     this._wantedJob = this._job?.id === job ? "" : job;
     this._wantedSchedule =
       this._schedule && scheduleKey(this._schedule) === schedule ? "" : schedule;
     if (!job || this._wantedJob) this._job = this._content = undefined;
     if (!schedule || this._wantedSchedule) this._schedule = undefined;
-    this._reasons = this._search = this._message = undefined;
+    this._reasons = this._message = undefined;
     this._activityAt = 0;
-    this._searchStopped = false;
+    this._filtering = true;
     this._chooseNone();
   }
 
@@ -982,6 +1008,7 @@ export class FairlaneUi extends Element {
   /** @param {Event} event */
   _typed(event) {
     const input = event.target;
+    if (input instanceof HTMLSelectElement) return this._picked(input);
     if (!(input instanceof HTMLInputElement)) return;
     if (this._question) {
       // Other numbers of days need to be counted again.
@@ -990,14 +1017,34 @@ export class FairlaneUi extends Element {
     }
     if (!(input.name in NO_FILTERS)) return;
     clearTimeout(this._typing);
-    this._filters = { ...this._filters, [input.name]: input.value.trim() };
+    const isDate = input.type === "datetime-local";
+    this._filters = {
+      ...this._filters,
+      // Somebody who changes one end of "yesterday" keeps the other.
+      ...(isDate && { ...between(this._filters), time: "" }),
+      [input.name]: isDate ? fromField(input.value) : input.value.trim(),
+    };
     this._typing = setTimeout(() => this._filter({}), TYPING_PAUSE);
+  }
+
+  /** @param {HTMLSelectElement} list */
+  _picked({ name, value }) {
+    if (name === "rows") return this._turn({ page: 1, rows: Number(value) });
+    if (name !== "order") return;
+    const [key, dir] = value.split(":");
+    return this._sort({ key, dir: dir === "asc" ? "asc" : "desc" });
   }
 
   /** @param {Event} event */
   _pressed(event) {
     if (!(event instanceof KeyboardEvent)) return;
     const target = /** @type {HTMLElement} */ (event.target);
+    const times = event.key === "Escape" && target.closest("details[open]");
+    if (times) {
+      times.removeAttribute("open");
+      times.querySelector("summary")?.focus();
+      return;
+    }
     if (event.key === "Escape" && (this._job || this._schedule) && !this._question) {
       this._close();
       return;
@@ -1006,7 +1053,7 @@ export class FairlaneUi extends Element {
       event.preventDefault();
       return;
     }
-    const writes = target.matches("input:not([type=checkbox]), pre");
+    const writes = target.matches("input:not([type=checkbox]), select, pre");
     if (!writes && !this._question) this._shortcut(event);
   }
 
@@ -1033,6 +1080,13 @@ export class FairlaneUi extends Element {
       case "k":
         this._move(event.key === "j" ? 1 : -1);
         break;
+      case "n":
+      case "p": {
+        const name = event.key === "n" ? "Next page" : "Previous page";
+        const turn = this._root.querySelector(`.pager [aria-label="${name}"]`);
+        if (turn instanceof HTMLElement) turn.click();
+        break;
+      }
       case "x":
         if (focused instanceof HTMLElement) focused.click();
         break;

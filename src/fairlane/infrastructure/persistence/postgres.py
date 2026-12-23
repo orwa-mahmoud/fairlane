@@ -141,6 +141,7 @@ class PostgresStore(SqlStore):
         where_owned="WHERE owner IS NOT NULL",
     )
     # clock_timestamp moves during a transaction, so time spent waiting for a lock counts.
+    paged = " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
     clock = "(EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::BIGINT"
     claimable_jobs = claimable_jobs(state="j.state || ''", lock=" FOR UPDATE OF j SKIP LOCKED")
     held_jobs = held_jobs(lock=" FOR UPDATE")

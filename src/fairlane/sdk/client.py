@@ -24,7 +24,16 @@ from fairlane.domain.jobs.entities import (
     validate_owner,
 )
 from fairlane.domain.jobs.policies import SETTLED
-from fairlane.domain.jobs.ports import Clock, JobQuery, JobStore, OperatorAction, Submitted
+from fairlane.domain.jobs.ports import (
+    Clock,
+    JobPage,
+    JobQuery,
+    JobSort,
+    JobStore,
+    OperatorAction,
+    PageQuery,
+    Submitted,
+)
 from fairlane.domain.jobs.registration import JobDefinition
 from fairlane.domain.jobs.retention import Cleanup, Retention
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
@@ -152,6 +161,8 @@ class Client:
         job_id: str | None = None,
         before: int | None = None,
         after: int | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
         limit: int = 50,
     ) -> Sequence[Job]:
         """List the jobs of a tenant, or those without one, newest first.
@@ -160,7 +171,8 @@ class Client:
         ``owner`` keeps only the jobs that were started for that user, ``error`` those whose latest
         error starts with that text, and ``job_id`` only that job. Pass the last job's ``sequence``
         as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``,
-        and those that need a decision are ``uncertain``.
+        and those that need a decision are ``uncertain``. ``since`` and ``until`` keep the jobs that
+        were submitted from the one time on and before the other.
 
         ``kind`` and ``error`` have no index of their own. With millions of jobs, ``after`` limits
         how far back one call looks for them.
@@ -174,26 +186,71 @@ class Client:
             job_id=job_id,
             before=before,
             after=after,
+            since=since,
+            until=until,
             limit=limit,
         )
         return await self.store.jobs(query)
+
+    async def page(
+        self,
+        number: int = 1,
+        *,
+        tenant: str | All | None = None,
+        owner: str | None = None,
+        states: Sequence[JobState] = (),
+        kind: str | None = None,
+        error: str | None = None,
+        job_id: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        sort: JobSort = JobSort.SUBMITTED,
+        descending: bool = True,
+        limit: int = 50,
+    ) -> JobPage:
+        """Read a numbered page of a list in the order you choose, and how long the list is.
+
+        The filters are those of ``jobs``. Use this for a table with pages, and ``jobs`` to go
+        through every job once, because jobs move to other pages while new ones arrive.
+
+        A list has pages for up to 10,000 jobs, so that a queue with millions of them answers as
+        fast. Give a shorter time with ``since`` and ``until`` to see others.
+        """
+        jobs = JobQuery(
+            tenant=tenant,
+            owner=owner,
+            states=states,
+            kind=kind,
+            error=error,
+            job_id=job_id,
+            since=since,
+            until=until,
+            limit=limit,
+        )
+        wanted = PageQuery(jobs=jobs, sort=sort, descending=descending, page=number)
+        return await self.store.page(wanted)
 
     async def counts(
         self,
         *,
         tenant: str | All | None = None,
         owner: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
         stop_at: int | None = None,
     ) -> Mapping[JobState, int]:
         """Count the jobs in every state for a tenant, for no tenant or for ``ALL``.
 
         A queue with millions of finished jobs takes long to count. ``stop_at=10_000`` stops at
-        that many in each state, so the answer 10,000 then means at least that many.
+        that many in each state, so the answer 10,000 then means at least that many. ``since`` and
+        ``until`` count only the jobs that were submitted in that time.
         """
         validate_owner(owner)
         if stop_at is not None and stop_at < 1:
             raise InvalidJobError("stop_at must be at least 1.")
-        return await self.store.counts(tenant=tenant, owner=owner, stop_at=stop_at)
+        return await self.store.counts(
+            tenant=tenant, owner=owner, since=since, until=until, stop_at=stop_at
+        )
 
     async def activity(
         self,

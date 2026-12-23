@@ -9,8 +9,9 @@ Background jobs for asyncio in the database your application already uses.
 - Retries, time limits, cancellation, recovery from lost workers, and steps that must not repeat.
 - CPU work in child processes, recurring jobs with time zones, and cleanup by age.
 - The `fairlane` command to run workers and to find, explain and repair jobs.
-- An admin page to see and repair jobs: on its own with a password, inside your app with your own login
-  and rules, or as a web component in React, Angular and Vue. Its API is open to your own frontend.
+- An admin page to see and repair jobs, with search, dates, sorting and pages: on its own with a
+  password, inside your app with your own login and rules, or as a web component in React, Angular
+  and Vue. Its API is open to your own frontend.
 - Live updates of the page, and `client.changes()` to send them over a live connection of your own.
 - Progress of a running job, as a percent and a text.
 - A tenant and an owner for each job, both optional.

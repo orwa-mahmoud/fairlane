@@ -36,6 +36,8 @@ await client.enqueue(
   `client.jobs(tenant=ALL)` lists the jobs of every tenant and those without one, and
   `client.counts(tenant=ALL)` counts them by state. Only the name `ALL` does this, so a tenant that
   was forgotten never shows the jobs of others.
+  Both take `since` and `until` for the jobs submitted in that time. `client.page(2, sort=JobSort.KIND)`
+  returns one page of a list in the order you choose, with the number of jobs in it.
 - **`owner`** is optional and names the user the job was started for, with or without a tenant.
   `client.jobs(tenant="acme", owner="user-17")` lists that user's jobs. The handler has it as
   `context.owner`, and a schedule passes it to each of its jobs. It does not change which job

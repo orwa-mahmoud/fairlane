@@ -4,7 +4,9 @@ import { activityView } from "./activity.js";
 import { at, nameOrNone, number } from "./format.js";
 import { html } from "./html.js";
 import { CHANGEABLE } from "./many.js";
+import { heading, inForce, orderChoice, pager, searched } from "./pages.js";
 import { GROUPS, badge, capital, sign } from "./states.js";
+import { timeFilter } from "./time.js";
 
 /** @typedef {import("./api.js").Job} Job */
 /** @typedef {import("./fairlane-ui.js").View} View */
@@ -15,7 +17,9 @@ export const jobsView = (view) => html`
   <div class="finder">${counts(view)} ${filters(view)}</div>
   ${reasons(view)}
   <div class="split ${view.job ? "opened" : ""}">
-    <div class="list" aria-busy="${String(view.filtering)}">${table(view)} ${chosen(view)}</div>
+    <div class="list" aria-busy="${String(view.filtering)}">
+      ${table(view)} ${chosen(view)} ${pager(view)}
+    </div>
     ${view.job && view.detail}
   </div>
 `;
@@ -57,7 +61,7 @@ const counts = ({ counts, countsStopAt, filters }) => html`
 `;
 
 /** @param {View} view */
-const filters = ({ filters, shows, filtered, known, showsFilters }) => html`
+const filters = ({ filters, sort, shows, filtered, known, showsFilters }) => html`
   <form class="filters ${showsFilters ? "open" : ""}" role="search" data-submit="search">
     <div class="fields">
       <svg class="magnifier" viewBox="0 0 16 16" aria-hidden="true">
@@ -70,6 +74,7 @@ const filters = ({ filters, shows, filtered, known, showsFilters }) => html`
       ${shows.owner && field("owner", "Owner", filters.owner, known.owner)}
       ${field("id", "Job id", filters.id)}
     </div>
+    ${timeFilter({ filters })} ${orderChoice(sort)}
     <button
       type="button"
       class="show-filters"
@@ -170,7 +175,7 @@ const chosen = (/** @type {View} */ view) => {
       ${offered.length === 0 && html`<p class="hint">They can neither run again nor be cancelled.</p>`}
       ${
         !everything &&
-        view.more &&
+        view.longer &&
         html`<button type="button" data-do="chooseEverything">Choose the whole list</button>`
       }
       <button type="button" class="quiet" data-do="chooseNone">Clear</button>
@@ -180,10 +185,13 @@ const chosen = (/** @type {View} */ view) => {
 
 /** @param {View} view */
 function table(view) {
-  const { jobs, shows, filtered, more, loading, may, chosen, everything } = view;
+  const { jobs, shows, filtered, found, loading, may, chosen, everything, sort } = view;
   if (jobs === undefined) return html`<p class="empty">${loading ? "Loading jobs…" : ""}</p>`;
-  if (jobs.length === 0 && more) {
-    return html`<p class="empty">Nothing found so far. ${further(view)}</p>`;
+  if (jobs.length === 0 && found?.searched_to) {
+    return html`<div class="empty">
+      <p>Nothing found so far.</p>
+      ${searched(found, inForce(sort).dir)}
+    </div>`;
   }
   if (jobs.length === 0) {
     return html`
@@ -213,30 +221,20 @@ function table(view) {
               </label>
             </th>`
           }
-          <th scope="col" class="is-state">State</th>
-          <th scope="col">Job</th>
-          ${shows.tenant && html`<th scope="col" class="is-tenant">Tenant</th>`}
-          ${shows.owner && html`<th scope="col" class="is-owner">Owner</th>`}
-          <th scope="col" class="is-attempts end">Attempts</th>
-          <th scope="col" class="is-when end">When</th>
+          ${heading("state", "State", "is-state", sort)} ${heading("kind", "Job", "", sort)}
+          ${shows.tenant && heading("tenant", "Tenant", "is-tenant", sort)}
+          ${shows.owner && heading("owner", "Owner", "is-owner", sort)}
+          ${heading("attempts", "Attempts", "is-attempts end", sort)}
+          ${heading("submitted", "Submitted", "is-submitted end", sort)}
+          ${heading("time", "When", "is-when end", sort)}
         </tr>
       </thead>
       <tbody>
         ${jobs.map((job) => row(job, view))}
       </tbody>
     </table>
-    ${more && html`<div class="more">${further(view)}</div>`}
   `;
 }
-
-/** A search looks through the queue in steps, and shows what it finds as it goes. */
-const further = (/** @type {View} */ { searching, searched }) => {
-  if (searching)
-    return html`<span role="status">Looking through older jobs…</span>
-      <button type="button" class="quiet" data-do="stopSearch">Stop</button>`;
-  const label = searched ? "Search older jobs" : "Show older jobs";
-  return html`<button type="button" data-do="loadMore">${label}</button>`;
-};
 
 /** @param {Job} job @param {View} view */
 const row = (job, { shows, job: open, now, may, chosen, everything }) => html`
@@ -272,6 +270,7 @@ const row = (job, { shows, job: open, now, may, chosen, everything }) => html`
     ${shows.tenant && html`<td class="is-tenant">${nameOrNone(job.tenant)}</td>`}
     ${shows.owner && html`<td class="is-owner">${nameOrNone(job.owner)}</td>`}
     <td class="is-attempts end">${job.attempts} of ${job.attempt_limit}</td>
+    <td class="is-submitted end">${at(job.created_at, "onClock", now)}</td>
     <td class="is-when end">${when(job, now)}</td>
   </tr>
 `;

@@ -2,6 +2,7 @@
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from http import HTTPStatus
 from typing import Final
@@ -107,6 +108,22 @@ class Query:
         if not short or not 1 <= int(value) <= LARGEST_NUMBER:
             raise _wrong(f"{name} must be a whole number from 1.")
         return int(value)
+
+    def moment(self, name: str) -> datetime | None:
+        value = self._one(name)
+        if value is None:
+            return None
+        try:
+            moment = datetime.fromisoformat(value)
+        except ValueError:
+            moment = None
+        if moment is None or moment.tzinfo is None:
+            raise _wrong(f"{name} must be a time with its zone, such as 2026-01-31T08:00:00Z.")
+        return moment
+
+    def member[KindT: StrEnum](self, name: str, default: KindT) -> KindT:
+        value = self._one(name)
+        return default if value is None else _member(type(default), name, value)
 
     def members[KindT: StrEnum](self, name: str, kind: type[KindT]) -> list[KindT]:
         """Read a field that may be repeated."""

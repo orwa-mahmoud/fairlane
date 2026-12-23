@@ -17,7 +17,7 @@ from fairlane.domain.jobs.entities import (
     Resolution,
 )
 from fairlane.domain.jobs.policies import RetryPolicy
-from fairlane.domain.jobs.ports import Submitted
+from fairlane.domain.jobs.ports import JobPage, JobSort, Submitted
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.jobs.retention import Cleanup, Retention
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
@@ -46,7 +46,9 @@ __all__ = [
     "JobChange",
     "JobContext",
     "JobEvent",
+    "JobPage",
     "JobRegistry",
+    "JobSort",
     "JobState",
     "Lane",
     "Metrics",

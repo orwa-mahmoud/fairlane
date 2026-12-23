@@ -10,17 +10,14 @@ from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from functools import partial
 from itertools import batched
 from typing import ClassVar, Final
 from uuid import uuid4
 
 from fairlane.domain.idempotency.entities import fingerprint
-from fairlane.domain.jobs.activity import PERIOD, PERIODS, Activity
 from fairlane.domain.jobs.entities import (
-    ALL,
-    All,
     HistoryEntry,
     Job,
     JobEvent,
@@ -28,7 +25,6 @@ from fairlane.domain.jobs.entities import (
     JobSubmission,
     Lane,
     Lease,
-    Outcome,
     Progress,
     Resolution,
 )
@@ -42,7 +38,6 @@ from fairlane.domain.jobs.policies import (
 )
 from fairlane.domain.jobs.ports import (
     LARGEST_GROUP,
-    JobQuery,
     OperatorAction,
     PoolUsage,
     ReadyWork,
@@ -65,6 +60,7 @@ from fairlane.errors import (
 from fairlane.infrastructure.persistence.candidate_queries import CandidateQueries
 from fairlane.infrastructure.persistence.change_queries import ChangeQueries
 from fairlane.infrastructure.persistence.gate import ConnectionGate
+from fairlane.infrastructure.persistence.list_queries import ListQueries
 from fairlane.infrastructure.persistence.retention_queries import RetentionQueries
 from fairlane.infrastructure.persistence.schedule_queries import ScheduleQueries
 from fairlane.infrastructure.persistence.schema import (
@@ -77,15 +73,13 @@ from fairlane.infrastructure.persistence.schema import (
 from fairlane.infrastructure.persistence.sql_base import (
     Row,
     Session,
-    demand,
     instant,
     micros,
-    only,
     repeated,
-    starting_with,
     tenant_name,
     tenant_value,
 )
+from fairlane.infrastructure.persistence.stored_jobs import stored_job
 from fairlane.infrastructure.persistence.worker_queries import WorkerQueries
 
 type _PerTenant[T] = Mapping[tuple[str | None, Lane], T]
@@ -102,11 +96,9 @@ _ITS_TURN: Final = (
 
 TENANTS_PER_ROUND: Final = 50
 """Tenants considered per lane and round, longest without a start first."""
-LARGEST_SEQUENCE: Final = 2**63 - 1
 DUE_PER_ROUND: Final = 500
 """Delayed jobs made ready per round."""
 
-_UNION: Final = " UNION ALL "
 _INSERT_JOB: Final = (
     "INSERT INTO fairlane_jobs (id, tenant, kind, payload_version, payload, lane, priority,"
     " cpu_millicores, memory_mib, processes, max_attempts, ordering_key, idempotency_key,"
@@ -177,7 +169,9 @@ def waiting_tenants(*, hint: str = "") -> str:
     return "".join(parts)
 
 
-class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQueries, ChangeQueries):
+class SqlStore(
+    ListQueries, CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQueries, ChangeQueries
+):
     """Job storage over any database that provides sessions."""
 
     types: ClassVar[TypeNames]
@@ -186,11 +180,6 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
     held_jobs: ClassVar[str] = held_jobs()
     limited_tenants: ClassVar[str] = limited_tenants()
     waiting_tenants: ClassVar[str] = waiting_tenants()
-    newest_jobs_hint: ClassVar[str] = ""
-    """Follows the table name when the newest jobs of all tenants are read, if a database would
-    otherwise pass every other job on the way."""
-    owned_jobs_hint: ClassVar[str] = ""
-    """The same for the newest jobs of one owner in all tenants."""
 
     async def enqueue(
         self, submission: JobSubmission, *, connection: object | None = None
@@ -209,7 +198,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
                 job_id,
                 tenant_value(tenant),
             )
-        return _job(rows[0]) if rows else None
+        return stored_job(rows[0]) if rows else None
 
     async def ready(self, work: WorkFilter, *, room: int = 1) -> ReadyWork:
         async with self._read_queue() as session:
@@ -324,7 +313,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
                 now,
                 limit,
             )
-        return [job.id for job in map(_job, expired) if await self._reclaim(job)]
+        return [job.id for job in map(stored_job, expired) if await self._reclaim(job)]
 
     async def cancel(self, job_id: str, *, tenant: str | None, action: OperatorAction) -> Job:
         async def work(session: Session) -> Job:
@@ -536,7 +525,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
             )
 
         rows = await self._look(work)
-        return _job(rows[0]) if rows and rows[0]["id"] != job.id else None
+        return stored_job(rows[0]) if rows and rows[0]["id"] != job.id else None
 
     async def running_jobs(self, *, tenant: str | None, lane: Lane) -> int:
         async with self._read() as session:
@@ -548,104 +537,6 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
             )
         found: int = rows[0]["jobs"]
         return found
-
-    async def jobs(self, query: JobQuery) -> Sequence[Job]:
-        """Read each wanted state through its index, then keep the newest of all of them."""
-        condition, chosen = only(
-            tenant=query.tenant, owner=query.owner, kind=query.kind, id=query.job_id
-        )
-        if query.error is not None:
-            condition += " AND error LIKE ? ESCAPE '!'"
-            chosen.append(starting_with(query.error))
-        bounds = " AND sequence < ?"
-        limits = [query.before or LARGEST_SEQUENCE]
-        if query.after is not None:
-            bounds += " AND sequence > ?"
-            limits.append(query.after)
-        hint = ""
-        if query.tenant is ALL and query.job_id is None:
-            if query.owner is not None:
-                hint = self.owned_jobs_hint
-            elif query.kind is None or query.after is not None:
-                hint = self.newest_jobs_hint
-        one_state = "".join(
-            (
-                "SELECT * FROM (SELECT * FROM fairlane_jobs",
-                hint,
-                " WHERE state = ?",
-                bounds,
-                condition,
-                " ORDER BY sequence DESC LIMIT ?) bounded",
-            )
-        )
-        states = query.states or tuple(JobState)
-        values: list[object] = []
-        for state in states:
-            values += [state.value, *limits, *chosen, query.limit]
-        every_state = _UNION.join([one_state] * len(states))
-        rows = await self._look(lambda session: session.rows(every_state, *values))
-        newest = sorted(rows, key=lambda row: row["sequence"], reverse=True)
-        return [_job(row) for row in newest[: query.limit]]
-
-    async def counts(
-        self, *, tenant: str | All | None, owner: str | None, stop_at: int | None
-    ) -> Mapping[JobState, int]:
-        condition, chosen = only(tenant=tenant, owner=owner)
-        hint = self.owned_jobs_hint if tenant is ALL and owner is not None else ""
-        limit = "" if stop_at is None else " ORDER BY sequence LIMIT ?"
-        states = tuple(JobState)
-        counts: list[str] = []
-        values: list[object] = []
-        for position, state in enumerate(states):
-            found = ("SELECT sequence FROM fairlane_jobs", hint, " WHERE state = ?")
-            count = ("SELECT ", str(position), " AS place, COUNT(*) AS jobs FROM (")
-            counts.append("".join((*count, *found, condition, limit, ") found")))
-            values += [state.value, *chosen, *(() if stop_at is None else (stop_at,))]
-        every_state = _UNION.join(counts)
-        rows = await self._look(lambda session: session.rows(every_state, *values))
-        return {states[row["place"]]: row["jobs"] for row in rows}
-
-    async def activity(
-        self, *, tenant: str | All | None, owner: str | None, stop_at: int
-    ) -> Sequence[Activity]:
-        condition, chosen = only(tenant=tenant, owner=owner)
-        length = PERIOD // timedelta(microseconds=1)
-        states = (JobState.SUCCEEDED, JobState.FAILED)
-        counts = [
-            "".join(
-                (
-                    "SELECT ",
-                    str(position),
-                    " AS place, COUNT(*) AS jobs FROM (SELECT finished_at FROM fairlane_jobs"
-                    " WHERE state = ? AND finished_at >= ? AND finished_at < ?",
-                    condition,
-                    " ORDER BY finished_at LIMIT ?) ended",
-                )
-            )
-            for position in range(PERIODS * len(states))
-        ]
-
-        async def count(session: Session) -> tuple[int, list[Row]]:
-            # Whole periods, so that a number stays the same until its period is over.
-            end = (await self._now(session) // length + 1) * length
-            first = end - PERIODS * length
-            values: list[object] = []
-            for period in range(PERIODS):
-                start = first + period * length
-                for state in states:
-                    values += [state.value, start, start + length, *chosen, stop_at]
-            return first, await session.rows(_UNION.join(counts), *values)
-
-        first, rows = await self._look(count)
-        found = {row["place"]: row["jobs"] for row in rows}
-        return [
-            Activity(
-                starts_at=from_micros(first + period * length),
-                succeeded=found[2 * period],
-                failed=found[2 * period + 1],
-            )
-            for period in range(PERIODS)
-        ]
 
     @abstractmethod
     async def close(self) -> None: ...
@@ -822,7 +713,7 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
                 started_at=from_micros(now),
                 progress=None,
             )
-            for job in map(_job, chosen)
+            for job in map(stored_job, chosen)
         }
 
     async def _update_jobs(
@@ -969,7 +860,9 @@ class SqlStore(CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQuerie
         await session.run(_HISTORY, *_entry(job, event, now, actor, note=note, started_at=None))
 
     async def _load(self, session: Session, job_id: str) -> Job:
-        return _job((await session.rows("SELECT * FROM fairlane_jobs WHERE id = ?", job_id))[0])
+        return stored_job(
+            (await session.rows("SELECT * FROM fairlane_jobs WHERE id = ?", job_id))[0]
+        )
 
     async def _enqueue(self, session: Session, job: JobSubmission) -> Submitted:
         job_id = str(uuid4())
@@ -1113,45 +1006,3 @@ def _entry(
 
 def _text(progress: Progress) -> str:
     return json.dumps({"percent": progress.percent, "text": progress.text})
-
-
-def _job(row: Row) -> Job:
-    submission = JobSubmission(
-        tenant=tenant_name(row["tenant"]),
-        owner=row["owner"],
-        kind=row["kind"],
-        payload=row["payload"],
-        payload_version=row["payload_version"],
-        lane=Lane(row["lane"]),
-        priority=row["priority"],
-        demand=demand(row),
-        max_attempts=row["max_attempts"],
-        due_at=instant(row["scheduled_for"]),
-        ordering_key=row["ordering_key"],
-        idempotency_key=row["idempotency_key"],
-        correlation_id=row["correlation_id"],
-    )
-    lease = None
-    if row["lease_owner"] is not None:
-        lease = Lease(
-            owner=row["lease_owner"],
-            generation=row["generation"],
-            expires_at=from_micros(row["lease_expires_at"]),
-        )
-    return Job(
-        id=row["id"],
-        sequence=row["sequence"],
-        submission=submission,
-        state=JobState(row["state"]),
-        created_at=from_micros(row["created_at"]),
-        due_at=from_micros(row["due_at"]),
-        attempts=row["attempts"],
-        attempt_limit=row["attempt_limit"],
-        generation=row["generation"],
-        lease=lease,
-        cancel_requested=bool(row["cancel_requested"]),
-        started_at=instant(row["started_at"]),
-        finished_at=instant(row["finished_at"]),
-        progress=None if row["progress"] is None else Progress(**json.loads(row["progress"])),
-        outcome=Outcome(result=row["result"], error=row["error"]),
-    )

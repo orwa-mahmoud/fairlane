@@ -69,9 +69,10 @@ button.quiet { color: var(--_quiet); }
 button.quiet:hover { color: var(--_ink); }
 button.icon { padding: 0; width: 2rem; display: inline-grid; place-items: center; flex: none; color: var(--_quiet); }
 button.icon:hover { color: var(--_ink); }
-input:not([type="checkbox"], [type="radio"]) { min-height: 2.125rem; width: 100%; padding: 0 0.625rem;
+select, input:not([type="checkbox"], [type="radio"]) { min-height: 2.125rem; padding: 0 0.625rem; color: inherit; font: inherit;
   border: 1px solid var(--_edge); border-radius: var(--_radius); background: var(--_panel); }
-input:not([type="checkbox"], [type="radio"]):focus { outline: 0; border-color: var(--_accent);
+input:not([type="checkbox"], [type="radio"]) { width: 100%; }
+:is(select, input:not([type="checkbox"], [type="radio"])):focus { outline: 0; border-color: var(--_accent);
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--_accent) 22%, transparent); }
 :is([type="checkbox"], [type="radio"]) { appearance: none; flex: none; width: 1rem; height: 1rem; margin: 0;
   border: 1px solid var(--_edge); background: var(--_panel) center / 100% no-repeat; cursor: pointer; }
@@ -99,7 +100,8 @@ slot[name="brand"]::slotted(*) { flex: none; }
 .age { display: inline-flex; align-items: center; gap: 0.5rem; margin-inline-end: 0.5rem; font-size: 0.75rem; }
 .age::before { content: ""; width: 0.4375rem; height: 0.4375rem; border-radius: 50%; background: var(--_edge); }
 .age.live::before { background: var(--_good); box-shadow: 0 0 0 3px color-mix(in oklab, var(--_good) 20%, transparent); }
-.content { max-width: 100rem; margin-inline: auto; padding: 1.25rem; }
+main { display: flex; flex-direction: column; min-height: inherit; }
+.content { flex: 1; display: flex; flex-direction: column; box-sizing: border-box; width: 100%; max-width: 100rem; margin-inline: auto; padding: 1.25rem; }
 
 .notice { padding: 0.625rem 0.875rem; border-radius: var(--_radius); background: var(--_chosen);
   box-shadow: inset 3px 0 var(--_accent); }
@@ -167,7 +169,25 @@ main > .notice { margin: 1rem 1.25rem 0; }
 .fields input:not([type="checkbox"], [type="radio"]) { padding: 0; min-height: 2.125rem; border: 0; background: none;
   box-shadow: none; text-overflow: ellipsis; }
 .fields input::placeholder { color: color-mix(in oklab, var(--_quiet) 85%, var(--_page)); }
-.show-filters { display: none; }
+.show-filters, .order { display: none; }
+
+/* When the jobs were submitted. */
+.time { position: relative; flex: none; }
+.time summary { display: flex; align-items: center; gap: 0.5rem; min-height: 2.25rem; padding: 0 0.75rem; list-style: none;
+  border: 1px solid var(--_edge); border-radius: var(--_radius); background: var(--_page); cursor: pointer; white-space: nowrap; }
+.time summary::-webkit-details-marker { display: none; }
+.time summary > :is(svg, span) { color: var(--_quiet); }
+.time summary > span { font-size: 0.75rem; }
+.time summary > b { font-weight: 400; }
+.time.used summary > :is(svg, span) { color: var(--_accent); font-weight: 600; }
+.time:is([open], .used) summary { border-color: color-mix(in oklab, var(--_accent) 55%, var(--_edge)); }
+.times { position: absolute; z-index: 4; inset: calc(100% + 0.375rem) 0 auto auto; display: grid; overflow: hidden;
+  grid-template-columns: 10rem 15rem; border-radius: calc(var(--_radius) + 4px); background: var(--_panel); box-shadow: var(--_float); }
+.ready { display: grid; align-content: start; padding: 0.5rem; }
+.ready button { justify-content: start; text-align: start; font-weight: 400; color: var(--_ink); }
+.ready [aria-pressed="true"] { background: var(--_chosen); font-weight: 550; }
+.dates { display: grid; align-content: start; gap: 0.875rem; padding: 0.875rem; border-inline-start: 1px solid var(--_line); }
+.wrong { color: var(--_bad); }
 
 /* Why jobs failed. */
 .reasons { padding: 0.75rem 0.75rem 0.625rem; border: solid var(--_line); border-width: 1px 1px 0; background: var(--_panel); }
@@ -182,9 +202,9 @@ main > .notice { margin: 1rem 1.25rem 0; }
 .reasons time { color: var(--_quiet); font-size: 0.75rem; }
 
 /* Tables. */
-.split { border: 1px solid var(--_line); border-radius: calc(var(--_radius) + 4px); background: var(--_panel); }
+.split { flex: 1; display: grid; border: 1px solid var(--_line); border-radius: calc(var(--_radius) + 4px); background: var(--_panel); }
 :is(.finder, .reasons) ~ .split { border-start-start-radius: 0; border-start-end-radius: 0; }
-.list { position: relative; min-width: 0; }
+.list { container: list / inline-size; position: relative; min-width: 0; display: flex; flex-direction: column; }
 .list table { transition: opacity 0.15s 0.25s; }
 .list[aria-busy="true"] table { opacity: 0.5; }
 table { width: 100%; border-collapse: separate; border-spacing: 0; }
@@ -201,6 +221,16 @@ tbody tr:last-child td { border-bottom: 0; }
 :is(th, td):first-child { padding-inline-start: 1.125rem; }
 :is(th, td):last-child { padding-inline-end: 1.125rem; }
 thead th.end, .end { text-align: end; }
+th button { min-height: 0; height: 100%; padding: 0; gap: 0.25rem; border: 0; background: none !important; box-shadow: none;
+  color: inherit; font-size: inherit; font-weight: inherit; }
+th button:hover, th:not([aria-sort="none"]) button { color: var(--_ink); }
+th button svg { width: 0.75rem; height: 0.75rem; opacity: 0; transition: rotate 0.15s; vertical-align: -0.125rem; margin-inline-start: 0.25rem; }
+th button:is(:hover, :focus-visible) svg { opacity: 0.5; }
+th:not([aria-sort="none"]) svg { opacity: 1; }
+th[aria-sort="ascending"] svg { rotate: 180deg; }
+/* The arrow of a column that ends on the right stands before its name. */
+th.end button { display: inline-flex; flex-direction: row-reverse; align-items: center; }
+th.end svg { margin-inline: 0; }
 td.end { white-space: nowrap; }
 :is(.jobs, .schedules) tbody tr { cursor: pointer; }
 :is(.jobs, .schedules) tbody tr:hover { background: var(--_wash); }
@@ -211,8 +241,10 @@ tr:has([aria-expanded="true"]) td:first-child { box-shadow: inset 2px 0 var(--_a
 .is-state { width: 8rem; white-space: nowrap; }
 .is-tenant, .is-owner { width: 13%; }
 .is-attempts { width: 5.5rem; }
-.is-when { width: 14%; }
-td:is(.is-tenant, .is-owner, .is-when, .is-attempts) { color: var(--_quiet); }
+.is-submitted { width: 8.5rem; }
+.is-when { width: 8.5rem; }
+.jobs { table-layout: fixed; }
+td:is(.is-tenant, .is-owner, .is-when, .is-attempts, .is-submitted) { color: var(--_quiet); }
 .is-job > :is(span, code) { display: block; color: var(--_quiet); font-size: 0.75rem; }
 .jobs .is-job > div { display: flex; align-items: center; gap: 0.75rem; }
 .is-job > div > .progress { flex: 1; }
@@ -226,12 +258,25 @@ td:is(.is-tenant, .is-owner, .is-when, .is-attempts) { color: var(--_quiet); }
 :is(.uncertain, .retrying) .is-job > div > .error, .error:is(.uncertain, .retrying) { color: var(--_care); }
 .schedules td > code { padding: 0.125rem 0.375rem; border-radius: 4px; background: var(--_wash); }
 .zone { margin-inline-start: 0.25rem; color: var(--_quiet); font-size: 0.75rem; }
-.more { display: flex; justify-content: center; align-items: center; gap: 0.5rem; padding: 0.875rem; color: var(--_quiet);
-  border-top: 1px solid var(--_line); }
-.more button:not(.quiet) { color: var(--_ink); }
+
+/* The bar with the pages stays at the bottom of the window. */
+.pager { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 1rem;
+  margin-top: auto; padding: 0.5rem 0.75rem 0.5rem 1.125rem; border-top: 1px solid var(--_line);
+  border-radius: 0 0 calc(var(--_radius) + 3px) calc(var(--_radius) + 3px);
+  background: var(--_panel); color: var(--_quiet); font-variant-numeric: tabular-nums; }
+.pager b { color: var(--_ink); font-weight: 600; }
+.pager .rows { display: flex; align-items: center; gap: 0.5rem; margin-inline-start: auto; }
+.pager nav { display: flex; align-items: center; gap: 0.125rem; }
+.pager nav button { transition: none; min-width: 2rem; padding: 0 0.375rem; border-color: transparent; background: none; box-shadow: none; }
+.pager nav button:hover:not(:disabled) { background: var(--_wash); }
+.pager [aria-current] { background: var(--_chosen) !important; border-color: color-mix(in oklab, var(--_accent) 40%, var(--_panel)); }
+.pager .gap { min-width: 1.5rem; text-align: center; }
+.pager .place { display: none; }
+.link { min-height: 0; padding: 0; border: 0; background: none !important; box-shadow: none; color: var(--_accent);
+  text-decoration: underline; text-underline-offset: 0.2em; }
 
 /* What can be done with the chosen jobs. */
-.chosen { position: sticky; bottom: 1rem; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
+.chosen { position: sticky; bottom: 4rem; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
   width: fit-content; max-width: calc(100% - 2rem); margin: 0.75rem auto 1rem; padding: 0.5rem 0.5rem 0.5rem 1rem;
   border-radius: calc(var(--_radius) + 4px); background: var(--_panel); box-shadow: var(--_float); }
 .chosen p:first-child { margin-inline-end: 1rem; font-weight: 550; }
@@ -344,6 +389,13 @@ kbd { display: inline-block; min-width: 1.625rem; padding: 0.0625rem 0.4375rem; 
   border-radius: 5px; background: var(--_page); font: 500 0.75rem/1.4 var(--_font); color: var(--_ink); text-align: center; }
 .periods { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
 
+/* A list with less room, also beside an open job. */
+@container list (max-width: 60rem) {
+  .jobs .is-attempts { display: none; }
+  .jobs .is-job > div { flex-wrap: wrap; gap: 0 0.75rem; }
+  .jobs .is-job > div > .kind { flex: 1 0 100%; max-width: 100%; }
+  .opened .is-submitted { display: none; }
+}
 @container fairlane (max-width: 62rem) {
   .split.opened { display: block; }
   .split.opened .list, :is(.activity, .finder, .reasons):has(~ .opened) { display: none; }
@@ -355,6 +407,9 @@ kbd { display: inline-block; min-width: 1.625rem; padding: 0.0625rem 0.4375rem; 
   .fields { flex-wrap: wrap; overflow: hidden; }
   .fields .magnifier { display: none; }
   .fields label { flex-basis: 30%; margin: -1px 0 0 -1px; border: solid var(--_line); border-width: 1px 0 0 1px; }
+}
+@container fairlane (min-width: 42.01rem) and (max-width: 49rem) {
+  .jobs :is(.is-tenant, .is-owner) { display: none; }
 }
 @container fairlane (max-width: 42rem) {
   .top { gap: 0.5rem; padding: 0 0.875rem; }
@@ -396,7 +451,18 @@ kbd { display: inline-block; min-width: 1.625rem; padding: 0.0625rem 0.4375rem; 
   .workers td.end { text-align: end; }
   .workers td:nth-child(3)::after { content: " running"; }
   .load { max-width: none; }
-  .chosen { bottom: 0.5rem; }
+  .chosen { bottom: 4.25rem; }
+  .jobs .is-submitted, .pager :is(.rows, .page, .gap) { display: none; }
+  .pager { padding: 0.5rem 0.875rem; }
+  .pager nav { flex: 1; justify-content: end; }
+  .pager .place { display: block; padding: 0 0.5rem; }
+  .time, .order { flex: 1 1 100%; }
+  .filters:not(.open) :is(.time:not(.used), .order) { display: none; }
+  .order { display: flex; align-items: center; gap: 0.75rem; }
+  .order select { flex: 1; }
+  .times { position: static; margin-top: 0.5rem; box-shadow: none; border: 1px solid var(--_line); }
+  .times, .dates { grid-template-columns: minmax(0, 1fr); }
+  .dates { border-inline-start: 0; border-top: 1px solid var(--_line); }
 }
 @media (pointer: coarse) {
   button, input:not([type="checkbox"], [type="radio"]) { min-height: 2.75rem !important; }

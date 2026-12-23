@@ -215,6 +215,30 @@ async def test_rare_job_in_a_long_queue_is_found_step_by_step(
     assert steps > 3
 
 
+async def test_list_has_pages_in_the_order_and_for_the_time_that_the_user_chose(
+    client: Client,
+) -> None:
+    submitted = [
+        (await client.enqueue(definition, Message("a"), tenant="acme")).job_id
+        for definition in (reply, export, reply)
+    ]
+    browser = Browser(client, Rules(everything))
+
+    async def page(**query: Any) -> tuple[list[int], int, bool, object]:
+        answer = (await browser.get("/api/jobs/page", tenant="acme", **query)).document
+        listed = [submitted.index(job["id"]) for job in answer["jobs"]]
+        return listed, answer["total"], answer["more"], answer["searched_to"]
+
+    assert await page(page=2, limit=2) == ([0], 3, False, None)
+    assert await page(sort="kind", order="asc") == ([1, 2, 0], 3, False, None)
+    assert (await page(since="2000-01-01T00:00:00Z", until="2001-01-01T00:00:00Z"))[1] == 0
+    assert (await page(since="2000-01-01T04:00:00+04:00"))[1] == 3
+    old = await browser.get("/api/counts", tenant="acme", until="2001-01-01T00:00:00Z")
+    assert set(old.document["counts"].values()) == {0}
+    for wrong in ({"since": "yesterday"}, {"until": "2001-01-01"}, {"sort": "payload"}):
+        assert (await browser.get("/api/jobs/page", tenant="acme", **wrong)).status == 400
+
+
 async def test_uncertain_job_is_resolved_as_the_user_says(client: Client) -> None:
     job = await failed_job(client, state=JobState.UNCERTAIN)
     browser = Browser(client, Rules(everything))
@@ -245,6 +269,7 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
         ("POST", "/api/schedule/pause", None, {"name": "a/b"}),
         ("POST", "/api/clean-up", {"failed_days": 0}, {"all_tenants": "true"}),
         ("GET", "/api/jobs", None, {"tenant": "acme"}),
+        ("GET", "/api/jobs/page", None, {"tenant": "acme"}),
         ("GET", "/api/counts", None, {"tenant": "acme"}),
         ("GET", "/api/schedules", None, {}),
         ("GET", "/api/workers", None, {}),
@@ -266,7 +291,7 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
     async def read(*_: object, **__: object) -> None:
         raise AssertionError("The database was read before the guard allowed it.")
 
-    for name in ("jobs", "counts", "schedules", "workers", "clean_up", "activity"):
+    for name in ("jobs", "page", "span", "counts", "schedules", "workers", "clean_up", "activity"):
         monkeypatch.setattr(client.store, name, read)
     for method, path, body, query in requests[5:]:
         assert (await refused.send(method, path, body, **query)).status == 403

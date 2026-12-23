@@ -124,6 +124,8 @@ const KEYS = [
   ["K or ↑", "Previous job"],
   ["Enter", "Open the job"],
   ["X", "Choose the job"],
+  ["N", "Next page"],
+  ["P", "Previous page"],
   ["Esc", "Close what is open"],
   ["R", "Reload"],
   ["?", "Show these keys"],

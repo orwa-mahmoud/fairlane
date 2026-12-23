@@ -32,6 +32,25 @@ export function ago(time, now) {
   return RELATIVE.format(Math.trunc(seconds / size), unit);
 }
 
+const CLOCK = new Intl.DateTimeFormat("en", { timeStyle: "medium", hourCycle: "h23" });
+const DAY = new Intl.DateTimeFormat("en", {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/** @param {string} time */
+export const day = (time) => DAY.format(new Date(time));
+
+/** The hour of today, or the day too. @param {string} time @param {number} now */
+export function onClock(time, now) {
+  const date = new Date(time);
+  const today = date.toDateString() === new Date(now).toDateString();
+  return today ? CLOCK.format(date) : DAY.format(date);
+}
+
 /** How long something took, in the two largest units. @param {number} milliseconds */
 export function duration(milliseconds) {
   const seconds = Math.max(0, milliseconds) / 1000;
@@ -55,6 +74,7 @@ export function duration(milliseconds) {
 const SAYS = {
   ago,
   exact,
+  onClock,
   starts: (/** @type {string} */ time, /** @type {number} */ now) => `starts ${ago(time, now)}`,
   again: (/** @type {string} */ time, /** @type {number} */ now) => `again ${ago(time, now)}`,
   for: (/** @type {string} */ time, /** @type {number} */ now) =>

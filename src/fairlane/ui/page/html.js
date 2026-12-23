@@ -119,4 +119,5 @@ function matchNode(node, wanted) {
     if (node.type === "checkbox") node.checked = wanted.hasAttribute("checked");
     else if (!node.matches(":focus")) node.value = wanted.getAttribute("value") ?? "";
   }
+  if (node instanceof HTMLOptionElement) node.selected = wanted.hasAttribute("selected");
 }

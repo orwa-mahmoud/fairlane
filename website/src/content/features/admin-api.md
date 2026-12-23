@@ -93,10 +93,12 @@ They are below the address of the mount, for example `/admin/jobs/api/jobs`.
 | Address | Method | Fields in the address | Fields in the body |
 | --- | --- | --- | --- |
 | `api/actions` | GET | whose | |
-| `api/jobs` | GET | whose, `state` (may be repeated), `kind`, `error`, `id`, `before`, `limit` | |
+| `api/jobs` | GET | whose, `state` (may be repeated), `kind`, `error`, `id`, `since`, `until`, `before`, `limit` | |
+| `api/jobs/page` | GET | the same without `before`, and `page`, `sort`, `order` | |
 | `api/jobs/retry`, `api/jobs/cancel` | POST | | `jobs`, `reason` |
 | `api/reasons` | GET | the same as `api/jobs`, without `before` and `limit` | |
-| `api/counts`, `api/activity` | GET | whose, `stop_at` | |
+| `api/counts` | GET | whose, `since`, `until`, `stop_at` | |
+| `api/activity` | GET | whose, `stop_at` | |
 | `api/changes` | GET | whose | |
 | `api/job` | GET | `id`, `tenant` | |
 | `api/job/data` | GET | `id`, `tenant` | |
@@ -111,7 +113,12 @@ They are below the address of the mount, for example `/admin/jobs/api/jobs`.
 
 "Whose" stands for `tenant` or `all_tenants=true`, and `owner`. Leaving the tenant out means the work without a tenant, never everybody's.
 
-- A list holds up to 50 jobs, newest first, or as many as `limit` says, up to 500. For the next page send its `next_before` as `before`.
+- `since` and `until` are times such as `2026-12-23T08:00:00Z`. They choose the jobs submitted from `since` on and before `until`.
+- `api/jobs/page` is for a table with pages. `sort` is `submitted`, `state`, `kind`, `tenant`, `owner`, `attempts` or `time`, and `order`
+  is `asc` or `desc`. The answer has the `total` of jobs, up to 10,000. When `more` is `true` there are others, and the pages and the
+  order are about the newest 10,000, or the oldest 10,000 with `sort=submitted` and `order=asc`. `searched_to` is `null`, or the time up to
+  which a search for a kind or an error has looked.
+- `api/jobs` is for a program that reads a whole list. It holds up to 50 jobs, newest first, or as many as `limit` says, up to 500. For the next page send its `next_before` as `before`.
   When it is `null`, the list is complete.
 - `error` finds the jobs whose latest error begins with this text. A search for a kind or an error can return fewer jobs than a page holds,
   or none, before it has seen the whole queue. Go on while `next_before` is not `null`.

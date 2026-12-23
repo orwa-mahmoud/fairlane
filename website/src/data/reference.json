@@ -145,18 +145,27 @@
      "name": "jobs",
      "text": [
       "List the jobs of a tenant, or those without one, newest first.",
-      "Give ``tenant=ALL`` for every tenant and the jobs without one. ``owner`` keeps only the jobs that were started for that user, ``error`` those whose latest error starts with that text, and ``job_id`` only that job. Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``, and those that need a decision are ``uncertain``.",
+      "Give ``tenant=ALL`` for every tenant and the jobs without one. ``owner`` keeps only the jobs that were started for that user, ``error`` those whose latest error starts with that text, and ``job_id`` only that job. Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``, and those that need a decision are ``uncertain``. ``since`` and ``until`` keep the jobs that were submitted from the one time on and before the other.",
       "``kind`` and ``error`` have no index of their own. With millions of jobs, ``after`` limits how far back one call looks for them."
      ],
-     "signature": "await jobs(\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    error: str | None = None,\n    job_id: str | None = None,\n    before: int | None = None,\n    after: int | None = None,\n    limit: int = 50,\n) -> Sequence[Job]"
+     "signature": "await jobs(\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    error: str | None = None,\n    job_id: str | None = None,\n    before: int | None = None,\n    after: int | None = None,\n    since: datetime | None = None,\n    until: datetime | None = None,\n    limit: int = 50,\n) -> Sequence[Job]"
+    },
+    {
+     "name": "page",
+     "text": [
+      "Read a numbered page of a list in the order you choose, and how long the list is.",
+      "The filters are those of ``jobs``. Use this for a table with pages, and ``jobs`` to go through every job once, because jobs move to other pages while new ones arrive.",
+      "A list has pages for up to 10,000 jobs, so that a queue with millions of them answers as fast. Give a shorter time with ``since`` and ``until`` to see others."
+     ],
+     "signature": "await page(\n    number: int = 1,\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    error: str | None = None,\n    job_id: str | None = None,\n    since: datetime | None = None,\n    until: datetime | None = None,\n    sort: JobSort = JobSort.SUBMITTED,\n    descending: bool = True,\n    limit: int = 50,\n) -> JobPage"
     },
     {
      "name": "counts",
      "text": [
       "Count the jobs in every state for a tenant, for no tenant or for ``ALL``.",
-      "A queue with millions of finished jobs takes long to count. ``stop_at=10_000`` stops at that many in each state, so the answer 10,000 then means at least that many."
+      "A queue with millions of finished jobs takes long to count. ``stop_at=10_000`` stops at that many in each state, so the answer 10,000 then means at least that many. ``since`` and ``until`` count only the jobs that were submitted in that time."
      ],
-     "signature": "await counts(\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    stop_at: int | None = None,\n) -> Mapping[JobState, int]"
+     "signature": "await counts(\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    since: datetime | None = None,\n    until: datetime | None = None,\n    stop_at: int | None = None,\n) -> Mapping[JobState, int]"
     },
     {
      "name": "activity",
@@ -773,6 +782,36 @@
    ]
   },
   {
+   "name": "JobPage",
+   "text": [
+    "Some jobs of a list, and how long the list is."
+   ],
+   "fields": [
+    {
+     "name": "jobs",
+     "type": "Sequence[Job]",
+     "text": "The jobs of this page, in the order you chose."
+    },
+    {
+     "name": "total",
+     "type": "int",
+     "text": "How many jobs the list has, up to 10,000."
+    },
+    {
+     "name": "more",
+     "type": "bool",
+     "text": "There are more jobs than ``total``. An order other than the submission then covers the newest 10,000 only. Choose a shorter time to see others."
+    },
+    {
+     "name": "searched_to",
+     "type": "datetime | None",
+     "text": "Where a search for a kind or an error goes on, when it did not look at every job. Give it as ``until`` when the newest jobs come first, and as ``since`` when the oldest do.",
+     "default": "None"
+    }
+   ],
+   "methods": []
+  },
+  {
    "name": "JobRegistry",
    "text": [
     "Maps a kind and payload version to one handler.",
@@ -882,6 +921,49 @@
       "Accept a definition once its options make a valid submission."
      ],
      "signature": "add(definition: JobDefinition[Any, Any]) -> None"
+    }
+   ]
+  },
+  {
+   "name": "JobSort",
+   "text": [
+    "What a list of jobs is ordered by."
+   ],
+   "members": [
+    {
+     "name": "SUBMITTED",
+     "value": "submitted",
+     "text": "When the job was submitted."
+    },
+    {
+     "name": "STATE",
+     "value": "state",
+     "text": "The state, in the order in which a job goes through them."
+    },
+    {
+     "name": "KIND",
+     "value": "kind",
+     "text": "The name of the kind."
+    },
+    {
+     "name": "TENANT",
+     "value": "tenant",
+     "text": "The tenant. Jobs without one are last."
+    },
+    {
+     "name": "OWNER",
+     "value": "owner",
+     "text": "The owner. Jobs without one are last."
+    },
+    {
+     "name": "ATTEMPTS",
+     "value": "attempts",
+     "text": "How often the job was started."
+    },
+    {
+     "name": "TIME",
+     "value": "time",
+     "text": "When a finished job ended, a running one started and any other one is due."
     }
    ]
   },

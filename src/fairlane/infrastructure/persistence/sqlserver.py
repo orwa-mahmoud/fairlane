@@ -135,6 +135,7 @@ class SqlServerStore(SqlStore):
         of_jobs=" ON fairlane_jobs",
     )
     newest_jobs_hint = " WITH (INDEX (fairlane_jobs_newest))"
+    paged = " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
     clock = "DATEDIFF_BIG(MICROSECOND, '1970-01-01', SYSUTCDATETIME())"
     claimable_jobs = claimable_jobs(hint=f" WITH (UPDLOCK, READPAST, ROWLOCK, {_BY_ID})")
     held_jobs = held_jobs(hint=f" WITH (UPDLOCK, ROWLOCK, {_BY_ID})")

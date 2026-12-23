@@ -3,6 +3,7 @@
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import StrEnum
 from typing import Protocol
 
 from fairlane.domain.jobs.activity import Activity
@@ -32,6 +33,8 @@ from fairlane.errors import InvalidJobError
 LARGEST_PAGE = 500
 LARGEST_GROUP = 500
 """The most jobs that one claim or one settlement takes."""
+JOBS_ORDERED = 10_000
+"""The most jobs that a list counts, orders and has pages for."""
 
 type Clock = Callable[[], datetime]
 
@@ -120,14 +123,70 @@ class JobQuery:
     """Only jobs with a smaller sequence number, to read the page after this one."""
     after: int | None = None
     """Only jobs with a larger sequence number, to search a long list in steps."""
+    since: datetime | None = None
+    """Only jobs that were submitted at this time or later."""
+    until: datetime | None = None
+    """Only jobs that were submitted before this time."""
     limit: int = 50
 
     def __post_init__(self) -> None:
+        for name, moment in (("since", self.since), ("until", self.until)):
+            if moment is not None and moment.tzinfo is None:
+                raise InvalidJobError(f"{name} needs a time zone.")
         if not isinstance(self.tenant, All):
             validate_tenant(self.tenant)
         validate_owner(self.owner)
         if not 1 <= self.limit <= LARGEST_PAGE:
             raise InvalidJobError(f"A page holds from 1 to {LARGEST_PAGE} jobs.")
+
+
+class JobSort(StrEnum):
+    """What a list of jobs is ordered by."""
+
+    SUBMITTED = "submitted"
+    """When the job was submitted."""
+    STATE = "state"
+    """The state, in the order in which a job goes through them."""
+    KIND = "kind"
+    """The name of the kind."""
+    TENANT = "tenant"
+    """The tenant. Jobs without one are last."""
+    OWNER = "owner"
+    """The owner. Jobs without one are last."""
+    ATTEMPTS = "attempts"
+    """How often the job was started."""
+    TIME = "time"
+    """When a finished job ended, a running one started and any other one is due."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PageQuery:
+    """One numbered page of a list."""
+
+    jobs: JobQuery
+    sort: JobSort = JobSort.SUBMITTED
+    descending: bool = True
+    page: int = 1
+
+    def __post_init__(self) -> None:
+        if self.page < 1:
+            raise InvalidJobError("The first page is number 1.")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class JobPage:
+    """Some jobs of a list, and how long the list is."""
+
+    jobs: Sequence[Job]
+    """The jobs of this page, in the order you chose."""
+    total: int
+    """How many jobs the list has, up to 10,000."""
+    more: bool
+    """There are more jobs than ``total``. An order other than the submission then covers the
+    newest 10,000 only. Choose a shorter time to see others."""
+    searched_to: datetime | None = None
+    """Where a search for a kind or an error goes on, when it did not look at every job. Give it as
+    ``until`` when the newest jobs come first, and as ``since`` when the oldest do."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -170,8 +229,20 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
 
     async def jobs(self, query: JobQuery) -> Sequence[Job]: ...
 
+    async def page(self, wanted: PageQuery) -> JobPage: ...
+
+    async def span(self, since: datetime | None, until: datetime | None) -> tuple[int, int]:
+        """Return two sequence numbers. The jobs submitted in this time are between them."""
+        ...
+
     async def counts(
-        self, *, tenant: str | All | None, owner: str | None, stop_at: int | None
+        self,
+        *,
+        tenant: str | All | None,
+        owner: str | None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        stop_at: int | None,
     ) -> Mapping[JobState, int]:
         """Count the jobs in every state, each up to ``stop_at`` of them."""
         ...
