@@ -69,7 +69,7 @@ export const PARTS: Part[] = [
     description:
       "Every method of the Fairlane client: connect, enqueue, wait, explain, cancel, retry, resolve, schedule and clean up, with arguments and defaults.",
     lead: "The client submits jobs, reads them back and acts on them. One client serves a whole process.",
-    names: ["Client", "Submitted", "RunNow", "Retention", "Cleanup", "TenantDeletion"],
+    names: ["Client", "Submitted", "RunNow", "Retention", "Cleanup", "TenantDeletion", "TenantGuard"],
   },
   {
     id: "jobs",

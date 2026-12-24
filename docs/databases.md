@@ -98,7 +98,8 @@ tenant that you give it.
 | Workers | need another user | can use the same user |
 | `tenant=ALL`, jobs without a tenant, `client.changes()` | need another user | work |
 
-By default, run the workers and the admin page as a second user with the same rights and no guard. A worker with the guarded user stops at its start and says so.
+By default, run the workers and the admin page as a second user with the same rights and no guard. A
+worker with the guarded user stops at its start and says so.
 
 To end the guard, drop the policies whose names start with `fairlane_guard_` on every table.
 

@@ -34,6 +34,8 @@ Operate a queue:
 - `FAIRLANE_KEEP_ERROR_MESSAGES=true` keeps the message of every error for those who may see a job's
   data.
 - `fairlane delete-tenant` deletes everything of one tenant.
+- On PostgreSQL, `fairlane migrate --guard-user app --guard-setting app.tenant` lets the database
+  itself show your application's user the rows of one tenant only.
 - `cancel(generation=...)` leaves a job alone that a worker has started since you looked.
 - A job that fails for good because its worker died is logged as an error and counted in
   `fairlane_lost_jobs_total`.

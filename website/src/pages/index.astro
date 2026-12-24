@@ -248,7 +248,10 @@ if (!program) throw new Error("README.md has no Python program.");
       <li>A handler can run more than once. Fairlane cannot undo what it did in another system.</li>
       <li>CPU and memory amounts are used for planning. Your container has to enforce them.</li>
       <li>Every start and end of a job is stored durably, so your database limits the throughput.</li>
-      <li>Tenants separate data by name. Code that reaches the database can reach all of them.</li>
+      <li>
+        Tenants separate data by name, and code that reaches the database can reach all of them.
+        <a href="/docs/databases/#let-postgresql-keep-tenants-apart">PostgreSQL can guard them</a> when you ask it to.
+      </li>
     </ul>
   </section>
 </Base>
