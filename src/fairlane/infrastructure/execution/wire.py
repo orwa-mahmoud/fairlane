@@ -20,7 +20,7 @@ _SCALARS: Final[dict[type, tuple[Callable[[Any], object], Callable[[Any], object
         lambda parts: timedelta(*parts),
     ),
     Decimal: (str, Decimal),
-    UUID: (str, UUID),
+    UUID: (UUID.__str__, UUID),
     bytes: (lambda value: base64.b64encode(value).decode(), base64.b64decode),
 }
 _SCALARS_BY_NAME: Final = {kind.__name__: read for kind, (_, read) in _SCALARS.items()}
@@ -41,7 +41,8 @@ def loads(data: bytes) -> Any:
 
 
 def _encode(value: object) -> object:
-    kind = type(value)
+    # Database drivers return ids as their own subclass of UUID, as asyncpg does.
+    kind = UUID if isinstance(value, UUID) else type(value)
     if value is None or kind in (bool, int, float, str):
         return value
     if isinstance(value, list):

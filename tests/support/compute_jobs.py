@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from uuid import UUID
 
 from fairlane import ComputeContext, JobContext, JobRegistry, Lane, Profile, RetryPolicy
 from fairlane.errors import JobFailedError
@@ -71,6 +72,21 @@ def total(context: ComputeContext, order: Order) -> str:
 @jobs.job("keyed", Order, profile=Profile.COMPUTE)
 def keyed(context: ComputeContext, order: Order) -> str | None:
     return context.idempotency_key
+
+
+class DriverUUID(UUID):
+    """An id as a database driver returns it."""
+
+
+@jobs.reads("customer")
+def customer(connection: sqlite3.Connection, order_id: UUID) -> dict[UUID, UUID]:
+    return {order_id: DriverUUID(int=order_id.int + 1)}
+
+
+@jobs.job("customer-of", Order, profile=Profile.COMPUTE)
+def customer_of(context: ComputeContext, order: Order) -> UUID:
+    order_id = DriverUUID(int=order.number)
+    return context.read(customer, order_id)[order_id]
 
 
 @jobs.job("count", Order, profile=Profile.COMPUTE)

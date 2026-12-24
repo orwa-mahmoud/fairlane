@@ -2,7 +2,9 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 import asyncpg
 import pytest
@@ -68,6 +70,28 @@ async def test_listener_finds_work_committed_while_it_was_away(
         )
         second = await client.enqueue(reply, Message("b"), tenant="acme")
         assert (await finished(client, second.job_id)).state is JobState.SUCCEEDED
+
+
+async def test_id_read_with_asyncpg_reaches_the_handler(worker_client: Client, pool: Any) -> None:
+    jobs = JobRegistry()
+    received: list[UUID] = []
+
+    @dataclass
+    class Order:
+        id: UUID
+
+    @jobs.job("ship", Order)
+    async def ship(context: JobContext, order: Order) -> UUID:
+        received.append(order.id)
+        returned: UUID = await pool.fetchval("SELECT $1::uuid", order.id)
+        return returned
+
+    order_id = await pool.fetchval("SELECT gen_random_uuid()")
+    async with running(worker_client, jobs, role=role()):
+        submitted = await worker_client.enqueue(ship, Order(order_id), tenant="acme")
+        job = await finished(worker_client, submitted.job_id)
+    assert received == [order_id]
+    assert ship.results.decode(job.outcome.result or "") == order_id
 
 
 async def test_blocked_handlers_hold_no_connection(worker_client: Client, pool: Any) -> None:

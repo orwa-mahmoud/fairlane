@@ -5,6 +5,7 @@ import multiprocessing
 import os
 import time
 from collections.abc import AsyncIterator
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
@@ -29,6 +30,7 @@ from support.compute_jobs import (
     answer,
     count,
     crash,
+    customer_of,
     hang,
     hoard,
     identify,
@@ -92,6 +94,13 @@ async def test_child_sees_the_key_its_job_was_submitted_with(client: Client) -> 
             submitted = await client.enqueue(keyed, Order(1), tenant="acme", idempotency_key=key)
             job = await finished(client, submitted.job_id)
             assert job.outcome.result == result
+
+
+async def test_ids_of_a_database_driver_pass_between_child_and_worker(client: Client) -> None:
+    async with running(client, jobs, role=ONE_CHILD):
+        submitted = await client.enqueue(customer_of, Order(7), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert customer_of.results.decode(job.outcome.result or "") == UUID(int=8)
 
 
 async def test_child_reports_progress_between_its_other_messages(client: Client) -> None:
