@@ -8,6 +8,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from contextlib import aclosing
+from enum import Enum, auto
 from typing import Final
 
 from redis.asyncio import Redis
@@ -26,6 +27,13 @@ HINT: Final = b"1"
 _FAILURES: Final = (RedisError, OSError, TimeoutError)
 
 
+class _Direction(Enum):
+    """A user of Redis may be allowed one and not the other."""
+
+    SEND = auto()
+    RECEIVE = auto()
+
+
 class RedisWakeups:
     """Publishes hints in the background and listens for those of other processes."""
 
@@ -38,8 +46,12 @@ class RedisWakeups:
         )
         self._wanted = asyncio.Event()
         self._publisher: asyncio.Task[None] | None = None
-        self.degraded = False
-        """True while Redis cannot be reached and workers depend on polling."""
+        self._failing: set[_Direction] = set()
+
+    @property
+    def degraded(self) -> bool:
+        """True while hints cannot be sent or received and workers depend on polling."""
+        return bool(self._failing)
 
     def publish(self) -> None:
         """Ask for a hint to be sent. Requests made while one is being sent share the next."""
@@ -50,28 +62,42 @@ class RedisWakeups:
     async def listen(self, wake: Callable[[], None]) -> None:
         """Call ``wake`` for every hint until cancelled, reconnecting after each outage."""
         failures = 0
+
+        def subscribed() -> None:
+            nonlocal failures
+            failures = 0
+            self._works(_Direction.RECEIVE)
+            wake()  # Hints sent before this moment were missed.
+
         while True:
             try:
-                async with aclosing(self._redis.pubsub()) as subscription:
-                    async with asyncio.timeout(TIMEOUT_SECONDS):
-                        await subscription.subscribe(self._channel)
-                    failures = 0
-                    self._recovered()
-                    wake()  # Hints sent before this moment were missed.
-                    while True:
-                        message = await subscription.get_message(
-                            ignore_subscribe_messages=True, timeout=CHECK_SECONDS
-                        )
-                        if message is None:
-                            await subscription.ping()
-                            continue
-                        await asyncio.sleep(_jitter.between(0, SPREAD_SECONDS))
-                        wake()
+                await self._receive(subscribed, wake)
             except _FAILURES as exc:
-                self._failed(exc)
+                self._fails(_Direction.RECEIVE, exc)
             failures += 1
             longest = min(LONGEST_RECONNECT_SECONDS, 2.0 ** min(failures, 10))
             await asyncio.sleep(_jitter.between(0.1, longest))
+
+    async def _receive(self, subscribed: Callable[[], None], wake: Callable[[], None]) -> None:
+        """Pass on every hint of one subscription until it fails."""
+        async with aclosing(self._redis.pubsub()) as subscription:
+            async with asyncio.timeout(TIMEOUT_SECONDS):
+                await subscription.subscribe(self._channel)
+            asked = False
+            while True:
+                message = await subscription.get_message(timeout=CHECK_SECONDS)
+                if message is None:
+                    if asked:
+                        raise TimeoutError("Redis does not answer.")
+                    await subscription.ping()
+                    asked = True
+                    continue
+                asked = False
+                if message["type"] == "subscribe":
+                    subscribed()
+                elif message["type"] == "message":
+                    await asyncio.sleep(_jitter.between(0, SPREAD_SECONDS))
+                    wake()
 
     async def close(self) -> None:
         """Send what was asked for, within the timeout, and disconnect."""
@@ -86,19 +112,22 @@ class RedisWakeups:
                 async with asyncio.timeout(TIMEOUT_SECONDS):
                     await self._redis.publish(self._channel, HINT)
             except _FAILURES as exc:
-                self._failed(exc)
+                self._fails(_Direction.SEND, exc)
             else:
-                self._recovered()
+                self._works(_Direction.SEND)
 
-    def _failed(self, error: Exception) -> None:
+    def _fails(self, direction: _Direction, error: Exception) -> None:
         """Log the start of an outage once. The job itself is safe in the database."""
         if not self.degraded:
-            self.degraded = True
             logger.warning(
                 "Redis wake-ups are unavailable. Workers rely on polling.", exc_info=error
             )
+        self._failing.add(direction)
 
-    def _recovered(self) -> None:
-        if self.degraded:
-            self.degraded = False
+    def _works(self, direction: _Direction) -> None:
+        """Log the end of an outage once hints go both ways again."""
+        if direction not in self._failing:
+            return
+        self._failing.remove(direction)
+        if not self.degraded:
             logger.info("Redis wake-ups work again.")

@@ -173,6 +173,9 @@ Redis is down, workers [go on polling](operations.md#troubleshooting).
 
 Processes that share a queue need the same `redis_namespace`.
 
+A Redis user with limited rights needs `PUBLISH`, `SUBSCRIBE` and `PING`, and the channel
+`fairlane:default:work`, where `default` is the namespace.
+
 ## Secrets and trust
 
 - Keep database URLs in the environment. Error messages never repeat them.
