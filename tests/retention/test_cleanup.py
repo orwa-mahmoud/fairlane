@@ -8,6 +8,7 @@ import pytest
 from fairlane import ALL, Cleanup, Retention
 from fairlane.domain.jobs.entities import Job, JobState, JobSubmission
 from fairlane.domain.jobs.ports import JobStore, OperatorAction, Settlement, Submitted
+from fairlane.domain.jobs.retention import LONGEST_DAYS
 from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import Database
