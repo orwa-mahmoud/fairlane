@@ -7,6 +7,7 @@ import sys
 import threading
 import traceback
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from functools import partial
 from importlib import import_module
 from multiprocessing import parent_process
@@ -109,8 +110,16 @@ def _run(connection: Pipe, definition: JobDefinition[Any, Any], job: Run, max_by
         value = definition.compute_handler(context, payload)
         return Done(result=definition.results.encode(value, max_bytes=max_bytes))
     except Exception as exc:
+        failure = describe(exc)
         trace = _end_of(traceback.format_exc(), max_bytes)
-        return Done(failure=describe(exc), traceback=trace)
+        return Done(
+            failure=replace(failure, note=_start_of(failure.note, max_bytes)), traceback=trace
+        )
+
+
+def _start_of(text: str, max_bytes: int) -> str:
+    """Keep as much of the start of a text as fits into ``max_bytes`` of JSON."""
+    return _end_of(text[::-1], max_bytes)[::-1]
 
 
 def _end_of(text: str, max_bytes: int) -> str:

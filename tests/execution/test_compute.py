@@ -1,8 +1,10 @@
 """Compute jobs in real child processes."""
 
 import asyncio
+import json
 import multiprocessing
 import os
+import signal
 import time
 from collections.abc import AsyncIterator
 from uuid import UUID
@@ -23,6 +25,7 @@ from fairlane import (
 from fairlane.errors import ConfigurationError
 from support.compute_jobs import (
     Order,
+    Text,
     answer,
     count,
     crash,
@@ -32,14 +35,17 @@ from support.compute_jobs import (
     hang,
     hoard,
     identify,
+    identify_process,
     inspect,
     jobs,
     keyed,
     misread,
     record_and_finish,
     refuse,
+    refuse_at_length,
     spin,
     total,
+    translate,
 )
 from support.databases import SqliteDatabase
 from support.processes import is_alive, worker_process
@@ -158,6 +164,38 @@ async def test_long_message_of_an_error_in_a_child_is_kept(client: Client) -> No
     assert job.outcome.error == "ValueError"
     (failed,) = await client.history(job.id, tenant="acme")
     assert failed.message == "\N{GRINNING FACE}" * 999 + "…"
+
+
+async def test_long_reason_of_a_child_arrives_shortened(client: Client) -> None:
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(refuse_at_length, Order(200_000), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.FAILED, 1)
+    assert (job.outcome.error or "").startswith("JobFailedError: page 3: éé")
+
+
+@pytest.mark.parametrize("letter", ["س", '"', "\N{GRINNING FACE}"])
+async def test_text_of_the_largest_size_reaches_a_child_and_comes_back(
+    client: Client, letter: str
+) -> None:
+    room = client.settings.max_payload_bytes - len('{"text":""}')
+    text = Text(letter * (room // len(json.dumps(letter, ensure_ascii=False).encode()[1:-1])))
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(translate, text, tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert job.state is JobState.SUCCEEDED
+    assert translate.results.decode(job.outcome.result or "") == text
+
+
+async def test_idle_child_that_died_costs_no_attempt(client: Client) -> None:
+    async with running(client, jobs, compute_max=1):
+        first = await client.enqueue(identify_process, Order(1), tenant="acme")
+        pid = int((await finished(client, first.job_id)).outcome.result or "")
+        os.kill(pid, signal.SIGTERM)
+        await eventually(lambda: not multiprocessing.active_children())
+        second = await client.enqueue(identify_process, Order(2), tenant="acme")
+        job = await finished(client, second.job_id)
+    assert job.state is JobState.SUCCEEDED
 
 
 async def test_hung_child_is_killed_and_its_slot_freed(client: Client) -> None:

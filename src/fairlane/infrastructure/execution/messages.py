@@ -17,6 +17,8 @@ ENVELOPE_BYTES = 4096 + 12 * MAX_MESSAGE_LENGTH
 
 One of them is the message of an error, in which JSON writes a character with up to 12 bytes.
 """
+QUOTING: Final = 2
+"""How much longer a payload, which is JSON already, may become as a text inside a message."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -85,15 +87,20 @@ def send(connection: Pipe, message: Message, *, max_bytes: int) -> None:
         content["access"] = message.access.value
     if isinstance(message, Done) and message.failure is not None:
         content["failure"] = asdict(message.failure)
-    data = wire.dumps([type(message).__name__, content], max_bytes=max_bytes + ENVELOPE_BYTES)
+    data = wire.dumps([type(message).__name__, content], max_bytes=_limit(max_bytes))
     connection.send_bytes(data)
 
 
 def receive(connection: Pipe, *, max_bytes: int) -> Message:
-    name, content = wire.loads(connection.recv_bytes(max_bytes + ENVELOPE_BYTES))
+    name, content = wire.loads(connection.recv_bytes(_limit(max_bytes)))
     if name == Done.__name__ and content["failure"] is not None:
         content["failure"] = Failure(**content["failure"])
     if name == Call.__name__:
         content["access"] = Access(content["access"])
     message: Message = _KINDS[name](**content)
     return message
+
+
+def _limit(max_bytes: int) -> int:
+    """The largest message for payloads of ``max_bytes``."""
+    return QUOTING * max_bytes + ENVELOPE_BYTES

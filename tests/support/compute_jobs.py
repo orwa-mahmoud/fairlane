@@ -23,6 +23,11 @@ class Order:
 
 
 @dataclass
+class Text:
+    text: str
+
+
+@dataclass
 class Place:
     pid: int
     threads: int
@@ -131,6 +136,21 @@ def crash(context: ComputeContext, order: Order) -> None:
 @jobs.job("refuse", Order, profile=Profile.COMPUTE)
 def refuse(context: ComputeContext, order: Order) -> None:
     raise JobFailedError("page 3 is damaged", code="PAGE_DAMAGED", retry=False)
+
+
+@jobs.job("refuse_at_length", Order, profile=Profile.COMPUTE)
+def refuse_at_length(context: ComputeContext, order: Order) -> None:
+    raise JobFailedError("page 3: " + "é" * order.number, retry=False)
+
+
+@jobs.job("translate", Text, profile=Profile.COMPUTE, max_attempts=1)
+def translate(context: ComputeContext, text: Text) -> Text:
+    return text
+
+
+@jobs.job("identify_process", Order, profile=Profile.COMPUTE, max_attempts=1)
+def identify_process(context: ComputeContext, order: Order) -> int:
+    return os.getpid()
 
 
 @jobs.job("misread", Order, profile=Profile.COMPUTE, max_attempts=1)

@@ -63,7 +63,9 @@ class ProcessExecutor:
         child = None
         done = None
         try:
-            child = self._idle.pop() if self._idle else await self._blocking(self._start)
+            child = await self._idle_child()
+            if child is None:
+                child = await self._blocking(self._start)
             done = await self._converse(child, job, definition, context)
         except (EOFError, OSError) as exc:
             raise HandlerProcessLostError(job.id) from exc
@@ -82,6 +84,15 @@ class ProcessExecutor:
         while self._idle:
             await self._stop(self._idle.pop())
         self._threads.shutdown()
+
+    async def _idle_child(self) -> _Child | None:
+        """Take a child that is still there. The system may have ended one to free memory."""
+        while self._idle:
+            child = self._idle.pop()
+            if child.process.is_alive():
+                return child
+            await self._stop(child)
+        return None
 
     async def _converse(
         self, child: _Child, job: Job, definition: JobDefinition[Any, Any], context: JobContext
