@@ -223,6 +223,19 @@ async def test_stop_signal_to_every_process_leaves_the_job_running(client: Clien
     assert json.loads(job.outcome.result or "") == [-signal.SIGTERM, -signal.SIGTERM]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hold signals back")
+@pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])
+async def test_stop_signal_to_a_process_that_starts_costs_no_attempt(
+    client: Client, stop: signal.Signals
+) -> None:
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(spin, Order(1), tenant="acme")
+        await eventually(lambda: len(multiprocessing.active_children()) == 1)
+        os.kill(multiprocessing.active_children()[0].pid or 0, stop)
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
+
+
 async def test_hung_child_is_killed_and_its_slot_freed(client: Client) -> None:
     async with running(client, jobs, compute_max=1):
         stuck = await client.enqueue(hang, Order(1), tenant="acme")

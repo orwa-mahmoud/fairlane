@@ -16,6 +16,7 @@ from fairlane.domain.jobs.entities import Job, Profile, Progress
 from fairlane.domain.jobs.operations import Access
 from fairlane.domain.jobs.registration import JobDefinition, JobRegistry
 from fairlane.errors import FairlaneError, HandlerFailedError, HandlerProcessLostError
+from fairlane.infrastructure.execution import stop_signals
 from fairlane.infrastructure.execution.child import HandlerPath, locate, serve
 from fairlane.infrastructure.execution.messages import (
     Answer,
@@ -137,7 +138,8 @@ class ProcessExecutor:
         process = self._spawn.Process(
             target=serve, args=(theirs, self._paths, self._max_bytes), name="fairlane-compute"
         )
-        process.start()
+        with stop_signals.held_back():
+            process.start()
         theirs.close()
         return _Child(process, ours)
 
