@@ -745,15 +745,15 @@ export class FairlaneUi extends Element {
     const jobs = this._jobs ?? [];
     const { total, more } = this._found ?? { total: 0, more: true };
     if (!more && total === jobs.length) {
-      return number(jobs.filter(({ state }) => wanted.includes(state)).length);
+      return jobs.filter(({ state }) => wanted.includes(state)).length;
     }
     if ((listed.length > 0 ? listed : STATES).every((state) => wanted.includes(state))) {
-      return more ? undefined : number(total);
+      return more ? undefined : total;
     }
     const counts = wanted.map((state) => this._counts?.[state] ?? COUNTS_STOP_AT);
     const searches = id || kind || error || error_code;
     if (searches || counts.some((jobs) => jobs >= COUNTS_STOP_AT)) return undefined;
-    return number(counts.reduce((sum, jobs) => sum + jobs, 0));
+    return counts.reduce((sum, jobs) => sum + jobs, 0);
   }
 
   /** @param {string} action */
@@ -762,7 +762,7 @@ export class FairlaneUi extends Element {
     const picked = (this._jobs ?? []).filter(
       (job) => this._chosen.has(job.id) && CHANGEABLE[action].includes(job.state),
     );
-    const total = this._everything ? this._total(states)?.replaceAll(",", "") : picked.length;
+    const total = this._everything ? this._total(states) : picked.length;
     const query = { ...this._query(), state: states };
     /** @type {Question} */
     const question = {
@@ -777,7 +777,7 @@ export class FairlaneUi extends Element {
           const reason = question.reason?.trim();
           return this._request(`jobs/${action}`, { body: { jobs, reason } });
         },
-        total === undefined ? undefined : Number(total),
+        total,
       ),
     };
     this._question = question;
