@@ -27,13 +27,19 @@ class LostError(StoreError):
 
 
 class Interruption:
-    """Breaks the connection of a write before one of its statements."""
+    """Breaks the connection of a write before one of its statements.
+
+    A read is left alone. It may follow a write that is complete, such as the look at when the next
+    schedule is due.
+    """
 
     def __init__(self, store: JobStore, monkeypatch: pytest.MonkeyPatch) -> None:
         inner: Any = store
         self._lend: Callable[..., AbstractAsyncContextManager[Session]] = inner._write
+        self._lend_to_read: Callable[[], AbstractAsyncContextManager[Session]] = inner._read
         self._left: int | None = None
         monkeypatch.setattr(store, "_write", self._write)
+        monkeypatch.setattr(store, "_read", self._read)
 
     async def breaks(self, act: Callable[[], Awaitable[object]], *, before: int) -> bool:
         """Tell whether the operation had a statement with this number, counted from 0."""
@@ -50,6 +56,15 @@ class Interruption:
     async def _write(self, **options: Any) -> AsyncIterator[Any]:
         async with self._lend(**options) as session:
             yield _Breaking(session, self._count)
+
+    @asynccontextmanager
+    async def _read(self) -> AsyncIterator[Any]:
+        left, self._left = self._left, None
+        try:
+            async with self._lend_to_read() as session:
+                yield session
+        finally:
+            self._left = left
 
     def _count(self) -> None:
         if self._left is not None:
