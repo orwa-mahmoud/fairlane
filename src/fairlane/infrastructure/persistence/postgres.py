@@ -418,17 +418,6 @@ class PostgresStore(SqlStore):
         self._to_name = None
 
     @override
-    async def _delete_job(self, session: Session, delete: str, *values: object) -> int:
-        """Do it in one statement, in which the row rule of the steps still finds their job."""
-        statement = (
-            "WITH gone AS (",
-            delete,
-            " RETURNING x.id), steps AS (DELETE FROM fairlane_steps"
-            " WHERE job_id IN (SELECT id FROM gone)) SELECT id FROM gone",
-        )
-        return len(await session.rows("".join(statement), *values))
-
-    @override
     async def _has_schema(self, session: Session) -> bool:
         rows = await session.rows("SELECT to_regclass('fairlane_schema') IS NOT NULL AS found")
         return bool(rows[0]["found"])

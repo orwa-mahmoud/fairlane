@@ -9,10 +9,11 @@ from typing import Any, cast
 
 import pytest
 
-from fairlane import Client, JobContext, JobRegistry, JobState, Lane, Settings, TenantRule
+from fairlane import ALL, Client, JobContext, JobRegistry, JobState, Lane, Settings, TenantRule
 from fairlane.bootstrap.stores import open_store
 from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.ports import Settlement, WorkFilter
+from fairlane.domain.jobs.retention import Retention
 from fairlane.errors import (
     ConfigurationError,
     JobRunningError,
@@ -126,6 +127,12 @@ async def test_queue_operations_never_scan_the_backlog(
     assert job is not None
     assert await settle_one(store, job, Settlement(state=JobState.SUCCEEDED))
     await store.reclaim(limit=1)
+    clock.advance(seconds=2)
+    second = timedelta(seconds=1) / timedelta(days=1)
+    expired = Retention(
+        succeeded_days=second, failed_days=second, history_days=second, key_days=second
+    )
+    assert (await store.clean_up(expired, tenant=ALL)).succeeded == 1
     await store.close()
     monkeypatch.undo()
 
@@ -133,7 +140,7 @@ async def test_queue_operations_never_scan_the_backlog(
     plans = [
         (detail, sql)
         for sql in statements
-        if sql.startswith(("SELECT", "UPDATE"))
+        if sql.startswith(("SELECT", "UPDATE", "DELETE"))
         for *_, detail in connection.execute("EXPLAIN QUERY PLAN " + sql)
     ]
     connection.close()
