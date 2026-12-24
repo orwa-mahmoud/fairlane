@@ -1,5 +1,6 @@
 """Takes on as many jobs as a worker has room for."""
 
+import asyncio
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Container, Iterator, Mapping, Sequence
@@ -9,6 +10,7 @@ from itertools import islice
 from typing import Final
 
 from fairlane import _jitter
+from fairlane._finish import finish
 from fairlane.application.memory import MemoryWatch
 from fairlane.application.tenants import RuleBook
 from fairlane.domain.jobs.entities import Job
@@ -334,15 +336,20 @@ class Intake:
         ended: Sequence[Job],
         rules: Mapping[str | None, TenantRule | None],
     ) -> Mapping[str, Job]:
-        """Hold the capacity first, so that a job claimed to start always has room to run."""
+        """Hold the capacity first, so that a job claimed to start always has room to run.
+
+        A claim that has begun is always waited for. When the worker is cancelled meanwhile, the
+        jobs it got count as claimed ahead, and those are returned to the queue as it stops.
+        """
         jobs: Mapping[str, Job] = {}
         wanted = [*chosen, *early]
         asked = {candidate.tenant: rules.get(candidate.tenant) for candidate in wanted}
         limited = {tenant: rule for tenant, rule in asked.items() if rule and rule.has_limits}
         for candidate in chosen:
             self._ledger.reserve(candidate.job_id, candidate.lane, candidate.demand)
-        try:
-            jobs = await self._store.claim(
+        claimed_at = time.monotonic()
+        claim = asyncio.ensure_future(
+            self._store.claim(
                 [candidate.job_id for candidate in wanted],
                 owner=self._owner,
                 lease_seconds=self._lease_seconds,
@@ -350,6 +357,16 @@ class Intake:
                 sizes={c.job_id: self._sizes[c.job_id] for c in wanted if c.job_id in self._sizes},
                 ended=[job.id for job in ended] if limited else (),
             )
+        )
+        try:
+            jobs = await finish(claim)
+        except asyncio.CancelledError:
+            if not claim.cancelled() and claim.exception() is None:
+                got = claim.result()
+                for candidate in wanted:
+                    if job := got.get(candidate.job_id):
+                        self._ahead[job.id] = _Taken(candidate, job, claimed_at)
+            raise
         finally:
             for candidate in chosen:
                 if candidate.job_id not in jobs:

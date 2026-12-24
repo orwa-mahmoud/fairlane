@@ -7,7 +7,7 @@ import sqlite3
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Any, cast
 
 import pytest
 import pytest_asyncio
@@ -308,6 +308,34 @@ async def test_cancelled_worker_returns_jobs_and_connections(
     assert job is not None
     assert (job.state, job.lease) == (JobState.WAITING, None)
     assert pool.in_use == 0
+
+
+async def test_worker_cancelled_during_a_claim_returns_the_job_uncounted(
+    shared: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = JobRegistry()
+
+    @jobs.job("task", Message, max_attempts=1)
+    async def task(context: JobContext, payload: Message) -> None: ...
+
+    submitted = await shared.enqueue(task, Message("a"), tenant="acme")
+    claim = shared.store.claim
+    claimed = asyncio.Event()
+
+    async def claim_with_a_late_answer(*args: Any, **options: Any) -> Any:
+        answer = await claim(*args, **options)
+        claimed.set()
+        await asyncio.sleep(0.05)
+        return answer
+
+    monkeypatch.setattr(shared.store, "claim", claim_with_a_late_answer)
+    run = asyncio.create_task(Worker(shared, jobs, settings=own(shared)).run())
+    await claimed.wait()
+    run.cancel()
+    await asyncio.gather(run, return_exceptions=True)
+    job = await shared.get(submitted.job_id, tenant="acme")
+    assert job is not None
+    assert (job.state, job.attempts) == (JobState.WAITING, 0)
 
 
 async def test_payload_stays_out_of_failure_logs(
