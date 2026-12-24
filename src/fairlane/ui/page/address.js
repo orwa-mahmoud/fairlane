@@ -56,7 +56,8 @@ export function read({ searchParams }) {
   filters.states = STATES.filter((state) => given("state").split(",").includes(state));
   if (!PERIODS.some(([period]) => period === filters.time)) filters.time = "";
   for (const side of /** @type {const} */ (["since", "until"])) {
-    if (Number.isNaN(Date.parse(filters[side]))) filters[side] = "";
+    const time = Date.parse(filters[side]);
+    filters[side] = Number.isNaN(time) ? "" : new Date(time).toISOString();
   }
   return {
     section: given("section") || "jobs",
