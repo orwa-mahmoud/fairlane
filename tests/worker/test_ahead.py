@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -186,6 +187,28 @@ async def test_a_job_on_its_last_attempt_is_not_taken(client: Client) -> None:
         assert waiting.state is JobState.WAITING
         gate.open.set()
         assert (await finished(client, ids[1])).state is JobState.SUCCEEDED
+
+
+async def test_priority_decides_among_taken_jobs_when_the_clocks_differ(
+    database: Database,
+) -> None:
+    """On the worker's own clock both would have waited long enough for the highest priority."""
+    gate = Gate()
+    job = gate.define()
+    async with Client.connect(
+        database.url,
+        settings=Settings(poll_seconds=0.05, jobs_ahead=AHEAD),
+        clock=lambda: datetime.now(UTC) - timedelta(days=30),
+    ) as client:
+        await client.migrate()
+        async with running(client, gate.jobs, jobs_at_once=1):
+            await submit(client, job, "a")
+            await eventually(lambda: gate.started == ["a"])
+            await submit(client, job, "b")
+            await client.enqueue(job, Message("c"), tenant="acme", priority=50)
+            await until(lambda: _is(taken(client), 3))
+            gate.open.set()
+            await eventually(lambda: gate.started == ["a", "c", "b"])
 
 
 async def _is(count: Any, wanted: int) -> bool:

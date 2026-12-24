@@ -4,7 +4,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Collection, Container, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime, timedelta
 from itertools import islice
 from typing import Final
 
@@ -82,6 +82,7 @@ class Intake:
         self._most_ahead = jobs_ahead
         self._memory = memory
         self._ahead: dict[str, _Taken] = {}
+        self._viewed: _Moment | None = None
         self._last_started: dict[Scope, datetime] = {}
         self._lane_started: dict[str, datetime] = {}
         self._refusals = 0
@@ -111,10 +112,10 @@ class Intake:
 
         Yields each with the seconds that it was kept.
         """
-        if not self._ahead:
+        if not self._ahead or self._viewed is None:
             return
         candidates = [taken.candidate for taken in self._ahead.values()]
-        now = datetime.now(UTC)
+        now = self._viewed.now + timedelta(seconds=time.monotonic() - self._viewed.at)
         # Their tenants' limits counted them when they were claimed. Only the shares matter now.
         rules = self._rules.of({candidate.tenant for candidate in candidates})
         shares = {t: TenantRule(weight=rule.weight) for t, rule in rules.items() if rule}
@@ -139,6 +140,7 @@ class Intake:
         # Short jobs end during the look. A worker that just started some may start as many again.
         room = max(self._ledger.places, self._likely_room) + self.wanted_ahead
         view = await self._read(room)
+        self._viewed = _Moment(now=view.now, at=time.monotonic())
         ended = self._ended
         look = _Look(view, self._unfinished, ended)
         rules = self._rules.of({candidate.tenant for candidate in look.waiting.values()})
@@ -449,6 +451,16 @@ def _in_progress(
         if scope in left:
             left[scope] -= counted(job.submission.demand)
     return left
+
+
+@dataclass(frozen=True, slots=True)
+class _Moment:
+    """When the queue was last read. The clocks of a worker and its database may differ."""
+
+    now: datetime
+    """The database's time."""
+    at: float
+    """The monotonic time of the worker."""
 
 
 @dataclass(frozen=True, slots=True)
