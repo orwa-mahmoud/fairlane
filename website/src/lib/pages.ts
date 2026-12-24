@@ -46,7 +46,7 @@ export const EXAMPLES_PAGE: Page = {
   title: "Examples: complete Fairlane programs",
   label: "Examples",
   description:
-    "Four complete Python programs: two tenants on one worker, an order and its job in one transaction, fast replies beside CPU-heavy reports, and repairs.",
+    "Complete Python programs: two tenants on one worker, an order and its job in one transaction, progress, fast replies beside heavy reports, and repairs.",
   group: "Documentation",
   sources: EXAMPLES.map(({ file }) => file),
 };
