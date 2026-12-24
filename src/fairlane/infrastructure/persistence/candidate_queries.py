@@ -15,6 +15,7 @@ from typing import ClassVar, Final, override
 from fairlane.domain.jobs.entities import MAX_PRIORITY, JobState
 from fairlane.domain.jobs.ports import LARGEST_GROUP, WorkFilter
 from fairlane.domain.scheduling.ports import Candidate
+from fairlane.domain.scheduling.tenants import Scope
 from fairlane.infrastructure.persistence.schema import from_micros
 from fairlane.infrastructure.persistence.sql_base import (
     Row,
@@ -88,6 +89,8 @@ class _Search:
     passed_over: tuple[str, ...] = ()
     """Tenants whose jobs are left out when those of all tenants are looked for."""
     finished: bool = False
+    cut: bool = False
+    """Whether more jobs may be waiting than were read."""
 
     @property
     def scope(self) -> _Part:
@@ -159,6 +162,7 @@ class _Search:
 class _OfTenant(_Search):
     """The most urgent jobs of one tenant, for tenants that take turns."""
 
+    tenant: str
     asked: int = 0
 
     @override
@@ -174,8 +178,9 @@ class _OfTenant(_Search):
 
     @override
     def turn(self, rows: Sequence[Row]) -> None:
-        enough = len(self.found) >= self.wanted or self.many_keys
-        self.finished = enough or len(self.mine(rows)) < self.asked
+        # The oldest job is on the first page twice when it is urgent too.
+        self.cut = len({row["sequence"] for row in self.mine(rows)}) >= self.asked
+        self.finished = not self.cut or len(self.found) >= self.wanted or self.many_keys
 
     @override
     def candidates(self) -> list[Row]:
@@ -195,8 +200,6 @@ class _FirstIn(_Search):
     highest: int = MAX_PRIORITY
     """Every job with a higher priority than this has been considered."""
     asked: int = 0
-    cut: bool = False
-    """Whether more jobs may be waiting than were read."""
 
     @override
     def pages(self, hint: str) -> list[_Part]:
@@ -239,12 +242,10 @@ class CandidateQueries(SqlBase):
 
     async def _candidates(
         self, session: Session, work: WorkFilter, tenants: Sequence[Row], room: int
-    ) -> list[Candidate]:
-        """Find the most urgent jobs of each tenant."""
-        if not tenants:
-            return []
+    ) -> tuple[list[Candidate], frozenset[Scope]]:
+        """Find the most urgent jobs of each tenant, and tell which of them may have more."""
         # Together the tenants fill the room. If some have too few jobs, the next round goes on.
-        wanted = max(JOBS_PER_TENANT, ceil(min(room, LARGEST_GROUP) / len(tenants)))
+        wanted = max(JOBS_PER_TENANT, ceil(min(room, LARGEST_GROUP) / max(1, len(tenants))))
         parts = [
             (row, tuple(kinds))
             for row in tenants
@@ -252,19 +253,18 @@ class CandidateQueries(SqlBase):
         ]
         # Most tenants share their kinds, so each condition is built once.
         handled = {kinds: self._handled(kinds) for kinds in {kinds for _, kinds in parts}}
-        return await self._find(
-            session,
-            [
-                _OfTenant(
-                    lane=row["lane"],
-                    tenant=row["tenant"],
-                    kinds=kinds,
-                    handled=handled[kinds],
-                    wanted=wanted,
-                )
-                for row, kinds in parts
-            ],
-        )
+        searches = [
+            _OfTenant(
+                lane=row["lane"],
+                tenant=row["tenant"],
+                kinds=kinds,
+                handled=handled[kinds],
+                wanted=wanted,
+            )
+            for row, kinds in parts
+        ]
+        candidates = await self._find(session, searches)
+        return candidates, frozenset((tenant_name(s.tenant), s.lane) for s in searches if s.cut)
 
     async def _first_in(
         self, session: Session, work: WorkFilter, room: int

@@ -85,11 +85,16 @@ async def submit(
 
 @asynccontextmanager
 async def two_workers(
-    client: Client, site: Site, rule: TenantRules, **settings: Any
+    client: Client,
+    site: Site,
+    rule: TenantRules,
+    *,
+    hold_after_seconds: float = 0.3,
+    **settings: Any,
 ) -> AsyncIterator[None]:
     """Run two workers and stop them in the middle of what they do."""
     chosen = replace(client.settings, report_seconds=0.05, **settings)
-    policy = SchedulingPolicy(tenant_rule=rule, hold_after_seconds=0.3)
+    policy = SchedulingPolicy(tenant_rule=rule, hold_after_seconds=hold_after_seconds)
     workers = [Worker(client, site.jobs, settings=chosen, policy=policy) for _ in range(2)]
     tasks = [asyncio.create_task(worker.run()) for worker in workers]
     try:
@@ -160,6 +165,18 @@ async def test_a_job_of_low_priority_does_not_hide_the_tenants_behind_a_long_lin
     await submit(client, "plain", "small")
     async with two_workers(client, site, TenantRule(jobs=1), **BY_NUMBER, jobs_at_once=4):
         await stays(lambda: site.running == {"large": 1, "small": 1})
+
+
+@pytest.mark.parametrize("tenants", [1, 110])
+async def test_large_jobs_without_room_hide_no_small_one(client: Client, tenants: int) -> None:
+    """The place that they leave free is for whatever fits it, however long their line is."""
+    site = Site()
+    for number in range(110):
+        await submit(client, "large", f"tenant-{number % tenants:03}")
+    await submit(client, "plain", f"tenant-{tenants - 1:03}")
+    await submit(client, "plain", "last")
+    async with two_workers(client, site, TenantRule(), hold_after_seconds=60, **BY_SIZE):
+        await stays(lambda: site.running["last"] == 1 and len(site.started) == 6)
 
 
 async def test_stated_cpu_never_adds_up_to_more_than_the_tenant_may_use(client: Client) -> None:

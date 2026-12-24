@@ -50,19 +50,30 @@ class Room:
     def wait(self, candidate: Candidate) -> Wait | None:
         """Return None when the job fits without touching what is kept for others."""
         cost = self._capacity.cost(candidate.demand)
-        for reason, available in self._available(candidate):
+        for reason, available in self._available(
+            candidate.lane, candidate.demand, job_id=candidate.job_id
+        ):
             if short := cost.shortage(available):
                 return Wait(reason=reason, short_of=short)
         if self._memory_paused:
             return Wait(reason=WaitReason.MEMORY_IN_USE, short_of=(Dimension.MEMORY,))
         return None
 
-    def _available(self, candidate: Candidate) -> Iterator[tuple[WaitReason, Resources]]:
+    def fits(self, lane: str, demand: Resources) -> bool:
+        """Tell whether a job of this size could start now."""
+        cost = self._capacity.cost(demand)
+        return not self._memory_paused and all(
+            cost.fits(available) for _, available in self._available(lane, demand)
+        )
+
+    def _available(
+        self, lane: str, demand: Resources, *, job_id: str | None = None
+    ) -> Iterator[tuple[WaitReason, Resources]]:
         """Return what the job must fit into, with the reason it waits when it does not.
 
         A limit comes before a full worker, because it holds the job back on an empty one too.
         """
-        lane, compute = candidate.lane, candidate.demand.processes > 0
+        compute = demand.processes > 0
         if (most := self._capacity.lanes[lane].most) is not None:
             yield WaitReason.LANE_LIMIT, most - self._used[lane]
         if compute and (most := self._capacity.compute_most) is not None:
@@ -70,7 +81,7 @@ class Room:
         yield WaitReason.BUSY, self._free
         yield WaitReason.PROTECTED, self._open_to(lane)
         for claim in self._claims:
-            if claim.job_id != candidate.job_id and claim.concerns(lane, compute=compute):
+            if claim.job_id != job_id and claim.concerns(lane, compute=compute):
                 yield WaitReason.HELD, self._beside(claim, lane, compute=compute)
 
     def may_collect(self, candidate: Candidate, wait: Wait) -> bool:

@@ -15,6 +15,7 @@ from fairlane.domain.jobs.entities import Job
 from fairlane.domain.jobs.ports import LARGEST_GROUP, JobStore, ReadyWork, WorkFilter
 from fairlane.domain.scheduling.budget import ResourceLedger
 from fairlane.domain.scheduling.limits import TenantLimits
+from fairlane.domain.scheduling.outlook import Outlook
 from fairlane.domain.scheduling.ports import (
     Candidate,
     Decision,
@@ -23,6 +24,7 @@ from fairlane.domain.scheduling.ports import (
     WorkerLoad,
 )
 from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.scheduling.room import Room
 from fairlane.domain.scheduling.tenants import Scope, TenantRule, counted
 
 FIRST_PAUSE_SECONDS: Final = 0.002
@@ -68,7 +70,7 @@ class Intake:
         """What a kind and payload version needs, as the handler of this worker states it."""
         self._kinds_by_size: dict[Resources, set[tuple[str, int]]] = {}
         for kind in (kind for kinds in work.kinds for kind in kinds):
-            self._kinds_by_size.setdefault(counted(demand_of(*kind)), set()).add(kind)
+            self._kinds_by_size.setdefault(demand_of(*kind), set()).add(kind)
         self._sizes: dict[str, Resources] = {}
         """What the handlers state for jobs in view that were stored with other numbers."""
         self._owner = owner
@@ -176,31 +178,30 @@ class Intake:
         return tuple(islice(self._leaving.values(), LARGEST_GROUP))
 
     async def _read(self, room: int) -> ReadyWork:
-        """Read the queue, and read on when tenants may start fewer jobs than were found of them.
+        """Read the queue, and read on when fewer jobs may start than were found.
 
-        A long line of jobs that their tenant's limit holds back would otherwise hide the jobs
-        behind it. The answer is ``cut`` only when even this left places that others might fill.
+        A long line of jobs that a limit of their tenant holds back, or that have no room, would
+        otherwise hide the jobs behind it. The answer is ``cut`` only when even this left places
+        that others might fill.
         """
         self._rules.forget()
         self._sizes = {}
         view = await self._store.ready(self._work, room=room)
         found = {candidate.job_id: candidate for candidate in self._sized(view.candidates)}
         last_started = dict(view.last_started)
-        cut = False
-        if self._rules.may_limit:
-            work = self._work
-            for _ in range(READS_PER_LOOK):
-                usable, held = self._held(found.values(), _in_progress(view.running, self._ended))
-                further = replace(work, held=held)
-                others = view.cut or any(further.kinds_of(*scope) for scope in held)
-                if usable >= room or not others or held == work.held:
-                    break
-                work = further
-                view = await self._store.ready(work, room=room - usable)
-                found |= {candidate.job_id: candidate for candidate in self._sized(view.candidates)}
-                last_started |= view.last_started
-            else:
-                cut = True
+        work, usable, cut = self._work, 0, False
+        read_out: set[Scope] = set()
+        for _ in range(READS_PER_LOOK):
+            read_out |= {(job.tenant, job.lane) for job in found.values()} - set(view.unread)
+            usable, further = self._further(found.values(), view, room, read_out)
+            if further is None or further == work:
+                break
+            work = further
+            view = await self._store.ready(work, room=room - usable)
+            found |= {candidate.job_id: candidate for candidate in self._sized(view.candidates)}
+            last_started |= view.last_started
+        else:
+            cut = True
         return ReadyWork(
             now=view.now,
             candidates=tuple(found.values()),
@@ -210,37 +211,60 @@ class Intake:
             cut=cut,
         )
 
-    def _held(
-        self, found: Collection[Candidate], running: Mapping[Scope, Resources]
-    ) -> tuple[int, Mapping[Scope, Collection[tuple[str, int]]]]:
-        """Return how many of the jobs the rules let start, and the kinds they hold back.
+    def _further(
+        self,
+        found: Collection[Candidate],
+        view: ReadyWork,
+        room: int,
+        read_out: Collection[Scope],
+    ) -> tuple[int, WorkFilter | None]:
+        """Return how many of the jobs found may start, and what else to look for.
 
-        Nothing is held back while every job that was found may start.
+        That is None when they fill every place or when nothing else waits that could start.
+        ``read_out`` names the tenants and lanes in which every job is among those found.
         """
+        by_tenant = self._work.by_tenant
+        if not (view.cut or view.unread) or not (self._rules.may_limit or by_tenant):
+            return 0, None
+        running = _in_progress(view.running, self._ended)
         tenants = {tenant for tenant, _ in running} | self._rules.failing
         rules = self._rules.of({candidate.tenant for candidate in found} | tenants)
-        limits = TenantLimits(rules, running)
-        usable = 0
-        stuck: dict[str | None, None] = {}
-        for candidate in found:
-            job = candidate.tenant, candidate.lane, candidate.demand
-            if limits.wait(*job) is None:
-                limits.take(*job)
-                usable += 1
-            else:
-                stuck[candidate.tenant] = None
-        if not stuck:
-            return usable, {}
+        outlook = Outlook(
+            TenantLimits(rules, running),
+            self._free_room(view.now),
+            beyond=max(0, room - self._ledger.places),
+        )
+        stuck = dict.fromkeys(job.tenant for job in found if not outlook.take(job))
+        lanes = [
+            lane
+            for lane in self._work.lanes
+            if any(outlook.has_place(lane, size) for size in self._kinds_by_size)
+        ]
+        if outlook.usable >= room or not (stuck and lanes):
+            return outlook.usable, None
         limited = [t for t, rule in rules.items() if rule is None or rule.has_limits]
         held: dict[Scope, frozenset[tuple[str, int]]] = {}
         for tenant in islice(stuck | dict.fromkeys(limited), MOST_HELD):
-            for lane in self._work.lanes:
-                sizes = [s for s in self._kinds_by_size if limits.wait(tenant, lane, s)]
-                if sizes:
+            for lane in lanes:
+                waits = [
+                    size
+                    for size in self._kinds_by_size
+                    if (by_tenant and (tenant, lane) in read_out)
+                    or not outlook.may_start(tenant, lane, size)
+                ]
+                if waits:
                     held[tenant, lane] = frozenset().union(
-                        *(self._kinds_by_size[size] for size in sizes)
+                        *(self._kinds_by_size[size] for size in waits)
                     )
-        return usable, held
+        further = replace(self._work, lanes=lanes, held=held)
+        others = view.cut or any(further.kinds_of(*scope) for scope in held)
+        return outlook.usable, further if others else None
+
+    def _free_room(self, now: datetime) -> Room | None:
+        """Return what is free here. Every job fits every place of a worker that counts jobs."""
+        if not self._work.by_tenant:
+            return None
+        return Room(self._ledger.capacity, self._load(now, {}, {}, {}, set()))
 
     def _sized(self, candidates: Sequence[Candidate]) -> Iterator[Candidate]:
         """Give each job what its handler states now.

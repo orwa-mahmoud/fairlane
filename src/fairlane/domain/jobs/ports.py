@@ -115,6 +115,8 @@ class ReadyWork:
     """When the next delayed job becomes ready, if any is stored."""
     cut: bool = False
     """Whether jobs of tenants that do not appear may be waiting as well."""
+    unread: Collection[Scope] = ()
+    """Tenants that take turns and may have more jobs waiting in a lane than were read."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
