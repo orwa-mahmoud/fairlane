@@ -68,6 +68,11 @@ def total(context: ComputeContext, order: Order) -> str:
     return f"{quote['amount']} at {quote['at']} for {quote['number']}"
 
 
+@jobs.job("keyed", Order, profile=Profile.COMPUTE)
+def keyed(context: ComputeContext, order: Order) -> str | None:
+    return context.idempotency_key
+
+
 @jobs.job("count", Order, profile=Profile.COMPUTE)
 def count(context: ComputeContext, order: Order) -> str:
     for number in range(order.number):

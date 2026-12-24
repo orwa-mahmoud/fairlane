@@ -176,6 +176,20 @@ async def test_handler_sees_whose_job_it_is(shared: Client) -> None:
     assert (job.state, job.outcome.result) == (JobState.SUCCEEDED, '[null,"user-7"]')
 
 
+async def test_handler_sees_the_key_its_job_was_submitted_with(shared: Client) -> None:
+    jobs = JobRegistry()
+
+    @jobs.job("keyed", Order)
+    async def keyed(context: JobContext, order: Order) -> str | None:
+        return context.idempotency_key
+
+    async with running(shared, jobs):
+        for key, result in (("order-1", '"order-1"'), (None, "null")):
+            submitted = await shared.enqueue(keyed, Order(1), idempotency_key=key)
+            job = await shared.wait(submitted.job_id, timeout_seconds=DEADLINE_SECONDS)
+            assert job.outcome.result == result
+
+
 async def test_progress_of_many_jobs_is_saved_together_through_an_outage(
     shared: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
