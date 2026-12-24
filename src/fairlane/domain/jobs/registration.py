@@ -170,7 +170,9 @@ class JobRegistry:
             raise ConfigurationError(f"The payload of job {kind!r} must be a dataclass.")
         if (kind, version) in self._kinds:
             raise _already_registered(options)
-        described: JobKind[PayloadT] = JobKind(options=options, payloads=Codec(payload))
+        described: JobKind[PayloadT] = JobKind(
+            options=options, payloads=_codec("payload", options, payload)
+        )
         self._kinds[kind, version] = described
         return described
 
@@ -292,7 +294,7 @@ class Registration[PayloadT]:
             options=options,
             handler=handler,
             payloads=self._kind.payloads,
-            results=Codec(hints["return"]),
+            results=_codec("result", options, hints["return"]),
         )
         self._registry.add(definition, to=self._kind)
         return definition
@@ -322,6 +324,14 @@ class OperationRegistration:
         )
         self._registry.add_operation(operation)
         return operation
+
+
+def _codec[T](part: str, options: JobOptions, value_type: type[T] | None) -> Codec[T]:
+    """Return the codec of a job's payload or result, and name both when there is none."""
+    try:
+        return Codec(value_type)
+    except ConfigurationError as exc:
+        raise ConfigurationError(f"The {part} of job {options.kind!r} does not fit: {exc}") from exc
 
 
 def _require_two_parameters(handler: Callable[..., Any], options: JobOptions) -> None:

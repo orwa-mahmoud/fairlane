@@ -85,9 +85,9 @@ def _compile(hint: Any, parents: tuple[type, ...]) -> _Shape:
     if shape is not None:
         return shape
     raise ConfigurationError(
-        f"Payloads cannot carry {hint!r}. Use a dataclass whose fields are text, numbers, "
-        "booleans, dates, UUIDs, decimals, enums, lists, tuples of one type, dictionaries with "
-        "text keys, optional values or other dataclasses."
+        f"{hint!r} cannot be stored. Use text, numbers, booleans, dates, UUIDs, decimals, enums, "
+        "lists of one type, tuples such as tuple[int, ...], dictionaries such as dict[str, int], "
+        "one of these or None, or a dataclass with such fields."
     )
 
 
@@ -187,7 +187,7 @@ def _optional(arguments: tuple[Any, ...], parents: tuple[type, ...]) -> _Shape:
     present = [argument for argument in arguments if argument is not NoneType]
     if len(present) != 1 or NoneType not in arguments:
         raise ConfigurationError(
-            "Payload fields may be one type or that type and None. Other unions are ambiguous."
+            "A value may be of one type, or of one type or None. Other unions are ambiguous."
         )
     inner = _compile(present[0], parents)
     return _Shape(
@@ -199,7 +199,7 @@ def _optional(arguments: tuple[Any, ...], parents: tuple[type, ...]) -> _Shape:
 def _literal(choices: tuple[Any, ...]) -> _Shape:
     plain = [choice.value if isinstance(choice, Enum) else choice for choice in choices]
     if any(type(value) not in (str, int, bool, NoneType) for value in plain):
-        raise ConfigurationError(f"Payloads cannot carry one of the allowed values {choices!r}.")
+        raise ConfigurationError(f"One of the allowed values {choices!r} cannot be stored.")
 
     def convert(given: Sequence[Any], wanted: Sequence[Any]) -> Callable[[Any, str], Any]:
         def run(value: Any, path: str) -> Any:

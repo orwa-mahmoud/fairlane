@@ -232,6 +232,20 @@ def test_handler_that_cannot_take_what_a_worker_gives_is_refused() -> None:
     JobRegistry().job("reply", Reply)(filled_in)
 
 
+def test_type_that_no_job_can_carry_is_named_with_the_job_and_its_place() -> None:
+    @dataclass
+    class Upload:
+        content: bytes
+
+    async def handle(context: JobContext, payload: Reply) -> set[str]:
+        return set()
+
+    with pytest.raises(ConfigurationError, match=r"result of job 'reply'.*set"):
+        JobRegistry().job("reply", Reply)(handle)
+    with pytest.raises(ConfigurationError, match=r"payload of job 'upload'.*bytes"):
+        JobRegistry().job("upload", Upload)
+
+
 @pytest.mark.parametrize(
     "change",
     [
