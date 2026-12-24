@@ -270,6 +270,7 @@ export function readTimes(times, said) {
   return {
     ...times,
     .../** @type {Partial<Times>} */ (given),
+    zone: String(given.zone ?? times.zone).trim(),
     days: said.has("at") && times.often === "week" ? said.getAll("days").map(String) : times.days,
   };
 }

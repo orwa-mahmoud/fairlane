@@ -596,7 +596,7 @@ export class FairlaneUi extends Element {
       case "clearFilters":
         return this._filter(NO_FILTERS);
       case "showReason":
-        return this._filter({ kind: about.kind, error: about.error?.slice(0, LONGEST_FILTER) });
+        return this._filter({ kind: about.kind, error: about.error?.slice(0, LONGEST_FILTER).trimEnd() });
       case "chooseTime":
         this._foldTimes();
         return this._filter({ time: about.time, since: "", until: "" });
@@ -755,7 +755,10 @@ export class FairlaneUi extends Element {
         this._everything
           ? every((place) => this._request("jobs", { query: { ...query, ...place } }))
           : these(picked),
-        (jobs) => this._request(`jobs/${action}`, { body: { jobs, reason: question.reason } }),
+        (jobs) => {
+          const reason = question.reason?.trim();
+          return this._request(`jobs/${action}`, { body: { jobs, reason } });
+        },
         total === undefined ? undefined : Number(total),
       ),
     };
@@ -764,9 +767,8 @@ export class FairlaneUi extends Element {
     this._dialog.showModal();
   }
 
-  /** @param {Question} question @param {Many} many @param {string | undefined} reason */
-  async _changeMany(question, many, reason) {
-    question.reason ??= reason;
+  /** @param {Question} question @param {Many} many */
+  async _changeMany(question, many) {
     question.error = undefined;
     try {
       const running = many.run(() => this._draw());
@@ -967,8 +969,23 @@ export class FairlaneUi extends Element {
     return `${original ?? name} ${next}`;
   }
 
-  /** Take over what was typed into a question about a schedule. @param {Question} question @param {HTMLFormElement} form @param {string} field */
-  _answered(question, form, field) {
+  /**
+   * Take over what was typed into a question, so that it is still there after a failed request.
+   * @param {Question} question @param {HTMLInputElement | HTMLSelectElement} input
+   */
+  _answered(question, { form, name: field, value }) {
+    if (field === "reason") {
+      question.reason = value;
+      return;
+    }
+    if (question.action === "clean_up") {
+      question.periods = { ...question.periods, [field]: value === "" ? null : Number(value) };
+      // Other numbers of days need to be counted again.
+      question.found = undefined;
+      this._draw();
+      return;
+    }
+    if (!question.schedule || !form) return;
     const said = new FormData(form);
     question.error = undefined;
     if (field === "schedule") {
@@ -978,13 +995,15 @@ export class FairlaneUi extends Element {
       const typed = said.get("name");
       question.name = typeof typed === "string" ? typed : "";
       question.named = question.name !== "";
-    } else if (question.times && field !== "reason") {
+    } else if (question.times) {
       const before = question.times;
       question.times = readTimes(before, said);
       // Somebody who turns to the rule starts from what the fields said.
       if (field === "often" && question.times.often === "rule") {
         question.times.rule = toRule(before) || before.rule;
       }
+      // The runs are written in the zone, and half of its name is none.
+      if (field === "zone") question.runs = undefined;
       clearTimeout(this._typing);
       this._typing = setTimeout(() => this._checkTimes(question), TYPING_PAUSE);
     }
@@ -1024,9 +1043,10 @@ export class FairlaneUi extends Element {
     const form = /** @type {HTMLFormElement} */ (event.target);
     if (form.dataset.submit !== "answer" || !this._question) return;
     const question = this._question;
-    const said = Object.fromEntries(new FormData(form));
-    const reason = typeof said.reason === "string" ? said.reason : undefined;
-    if (question.many) return this._changeMany(question, question.many, reason);
+    if (question.many) return this._changeMany(question, question.many);
+    const said = Object.fromEntries(
+      [...new FormData(form)].map(([name, value]) => [name, String(value).trim()]),
+    );
     this._busy = true;
     question.error = undefined;
     this._draw();
@@ -1054,11 +1074,11 @@ export class FairlaneUi extends Element {
 
   /**
    * Do what the dialog asked about. Without an answer the dialog stays open.
-   * @param {Question} question @param {Record<string, FormDataEntryValue>} said
+   * @param {Question} question @param {Record<string, string>} said
    */
   async _carryOut(question, said) {
     const { action, job, schedule } = question;
-    if (action === "clean_up") return this._cleanUp(question, said);
+    if (action === "clean_up") return this._cleanUp(question);
     if (schedule && action !== "delete_schedule") return this._changeTimes(question, said);
     if (schedule) {
       await this._request("schedule", {
@@ -1093,7 +1113,7 @@ export class FairlaneUi extends Element {
   /** Run a schedule once, change its times or add more. */
   async _changeTimes(
     /** @type {Question} */ { action, schedule, times, name },
-    /** @type {Record<string, FormDataEntryValue>} */ { reason },
+    /** @type {Record<string, string>} */ { reason },
   ) {
     if (!schedule) return undefined;
     const query = { name: schedule.name, tenant: schedule.tenant };
@@ -1106,32 +1126,23 @@ export class FairlaneUi extends Element {
     const wanted = times && { rule: toRule(times), zone: times.zone };
     const { schedule: saved } = await this._request(`schedule/${adds ? "add" : "change"}`, {
       query,
-      body: { ...wanted, ...(adds && { name }) },
+      body: { ...wanted, ...(adds && { name: name?.trim() }) },
     });
     this._schedule = saved;
     return adds ? `Added ${saved.name}.` : "Saved the new times.";
   }
 
   /** Count first, and delete only after the numbers were seen. */
-  async _cleanUp(
-    /** @type {Question} */ question,
-    /** @type {Record<string, FormDataEntryValue>} */ said,
-  ) {
-    const periods = Object.fromEntries(
-      Object.entries(said).map(([name, days]) => [name, days === "" ? null : Number(days)]),
-    );
-    const seen =
-      question.found !== undefined &&
-      Object.entries(periods).every(([name, days]) => question.periods[name] === days);
+  async _cleanUp(/** @type {Question} */ question) {
+    const seen = question.found !== undefined;
     const found = await this._request(seen ? "clean-up" : "clean-up/preview", {
       query: this._whose(),
-      body: periods,
+      body: question.periods,
     });
     const text =
       `${number(found.succeeded + found.failed)} jobs, ${number(found.history)} entries of ` +
       `history and ${number(found.keys)} idempotency keys`;
     if (seen) return `Deleted ${text}.`;
-    question.periods = periods;
     question.found = `This deletes ${text}.`;
     return undefined;
   }
@@ -1167,19 +1178,10 @@ export class FairlaneUi extends Element {
   /** @param {Event} event */
   _typed(event) {
     const input = event.target;
-    const about = this._question?.schedule && this._question;
-    if (about && (input instanceof HTMLInputElement || input instanceof HTMLSelectElement)) {
-      if (input.form) this._answered(about, input.form, input.name);
-      return;
-    }
+    const isField = input instanceof HTMLInputElement || input instanceof HTMLSelectElement;
+    if (this._question && isField) return this._answered(this._question, input);
     if (input instanceof HTMLSelectElement) return this._picked(input);
-    if (!(input instanceof HTMLInputElement)) return;
-    if (this._question) {
-      // Other numbers of days need to be counted again.
-      if (this._question.action === "clean_up") this._question.found = undefined;
-      return;
-    }
-    if (!(input.name in NO_FILTERS)) return;
+    if (!(input instanceof HTMLInputElement) || !(input.name in NO_FILTERS)) return;
     clearTimeout(this._typing);
     const isDate = input.type === "datetime-local";
     this._filters = {
