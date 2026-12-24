@@ -39,9 +39,7 @@ class Question:
 async def draft_reply(context: JobContext, question: Question) -> str:
     async def ask() -> str:
         async with context.waiting():
-            response = await http.post(
-                "https://api.example.com/answers", json={"q": question.text}
-            )
+            response = await http.post("https://api.example.com/answers", json={"q": question.text})
         if response.status_code == 429:
             raise JobFailedError("rate limited", retry_after_seconds=30)
         response.raise_for_status()

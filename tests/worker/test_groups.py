@@ -22,7 +22,7 @@ from fairlane.domain.jobs.ports import Settlement
 from fairlane.errors import JobFailedError, StoreError
 from support.databases import Database
 from support.jobs import Message
-from support.workers import DEADLINE_SECONDS, eventually, finished, role, running
+from support.workers import DEADLINE_SECONDS, eventually, finished, own, running
 
 MANY = 40
 
@@ -55,7 +55,7 @@ async def test_jobs_that_end_together_share_a_write(
         await release.wait()
 
     submitted = [await client.enqueue(wait, Message("a"), tenant="acme") for _ in range(MANY)]
-    async with running(client, jobs, role=role(tasks=MANY)):
+    async with running(client, jobs, jobs_at_once=MANY):
         await eventually(lambda: arrived == MANY)
         release.set()
         for job in submitted:
@@ -81,7 +81,7 @@ async def test_places_that_become_free_together_are_filled_together(
     async def empty(context: JobContext, payload: Message) -> None: ...
 
     submitted = [await client.enqueue(empty, Message("a"), tenant="acme") for _ in range(200)]
-    async with running(client, jobs, role=role(tasks=20)):
+    async with running(client, jobs, jobs_at_once=20):
         for job in submitted:
             await finished(client, job.job_id)
     assert sum(claims) == 200
@@ -206,7 +206,7 @@ async def test_next_job_starts_while_the_last_outcome_is_stored(
     submitted = [
         await client.enqueue(task, Message(text), tenant="acme") for text in ("first", "second")
     ]
-    async with running(client, jobs, role=role(tasks=1)):
+    async with running(client, jobs, jobs_at_once=1):
         ended = [await finished(client, job.job_id) for job in submitted]
     assert [(job.state, job.attempts) for job in ended] == [(JobState.SUCCEEDED, 1)] * 2
 
@@ -266,7 +266,7 @@ async def test_renewal_that_comes_after_the_outcome_changes_nothing(
 
         monkeypatch.setattr(client.store, "settle", answer_late)
         submitted = await client.enqueue(task, Message("a"), tenant="acme")
-        worker = Worker(client, jobs, role=role(), observers=[note])
+        worker = Worker(client, jobs, settings=own(client), observers=[note])
         working = asyncio.create_task(worker.run())
         await finished(client, submitted.job_id)
         worker.stop()

@@ -15,15 +15,11 @@ from fairlane import (
     ComputeContext,
     JobRegistry,
     JobState,
-    Lane,
     Profile,
     Progress,
-    Resources,
     Settings,
     Worker,
 )
-from fairlane.domain.scheduling.budget import WorkerBudget
-from fairlane.domain.scheduling.roles import WorkerRole
 from fairlane.errors import ConfigurationError
 from support.compute_jobs import (
     Order,
@@ -44,9 +40,7 @@ from support.compute_jobs import (
 )
 from support.databases import SqliteDatabase
 from support.processes import is_alive, worker_process
-from support.workers import eventually, finished, role, running
-
-ONE_CHILD = role(processes=1)
+from support.workers import eventually, finished, own, running
 
 pytestmark = pytest.mark.engine("sqlite")
 
@@ -68,7 +62,7 @@ def no_child_is_left_behind() -> object:
 async def test_child_inherits_nothing_and_is_reused(
     client: Client, database: SqliteDatabase
 ) -> None:
-    async with running(client, jobs, role=ONE_CHILD):
+    async with running(client, jobs, compute_max=1):
         places = []
         for number in range(2):
             submitted = await client.enqueue(inspect, Order(number), tenant="acme")
@@ -80,7 +74,7 @@ async def test_child_inherits_nothing_and_is_reused(
 
 
 async def test_child_reads_through_the_worker(client: Client) -> None:
-    async with running(client, jobs, role=ONE_CHILD):
+    async with running(client, jobs, compute_max=1):
         submitted = await client.enqueue(total, Order(7), tenant="acme")
         job = await finished(client, submitted.job_id)
     assert (
@@ -89,7 +83,7 @@ async def test_child_reads_through_the_worker(client: Client) -> None:
 
 
 async def test_child_sees_the_key_its_job_was_submitted_with(client: Client) -> None:
-    async with running(client, jobs, role=ONE_CHILD):
+    async with running(client, jobs, compute_max=1):
         for key, result in (("order-1", '"order-1"'), (None, "null")):
             submitted = await client.enqueue(keyed, Order(1), tenant="acme", idempotency_key=key)
             job = await finished(client, submitted.job_id)
@@ -97,14 +91,14 @@ async def test_child_sees_the_key_its_job_was_submitted_with(client: Client) -> 
 
 
 async def test_ids_of_a_database_driver_pass_between_child_and_worker(client: Client) -> None:
-    async with running(client, jobs, role=ONE_CHILD):
+    async with running(client, jobs, compute_max=1):
         submitted = await client.enqueue(customer_of, Order(7), tenant="acme")
         job = await finished(client, submitted.job_id)
     assert customer_of.results.decode(job.outcome.result or "") == UUID(int=8)
 
 
 async def test_child_reports_progress_between_its_other_messages(client: Client) -> None:
-    async with running(client, jobs, role=ONE_CHILD):
+    async with running(client, jobs, compute_max=1):
         submitted = await client.enqueue(count, Order(500), tenant="acme")
         job = await finished(client, submitted.job_id)
     assert (job.outcome.result, job.progress) == ('"9.99"', Progress(percent=100))
@@ -112,7 +106,7 @@ async def test_child_reports_progress_between_its_other_messages(client: Client)
 
 async def test_event_loop_stays_responsive_during_cpu_work(client: Client) -> None:
     """The job outlasts its lease, so it succeeds only if renewals kept running."""
-    async with running(client, jobs, role=ONE_CHILD):
+    async with running(client, jobs, compute_max=1):
         submitted = await client.enqueue(spin, Order(1500), tenant="acme")
         longest_pause = 0.0
         job = None
@@ -126,7 +120,7 @@ async def test_event_loop_stays_responsive_during_cpu_work(client: Client) -> No
 
 
 async def test_crashed_child_is_replaced_and_the_job_retried(client: Client) -> None:
-    async with running(client, jobs, role=ONE_CHILD):
+    async with running(client, jobs, compute_max=1):
         submitted = await client.enqueue(crash, Order(1), tenant="acme")
         job = await finished(client, submitted.job_id)
     assert (job.state, job.attempts) == (JobState.SUCCEEDED, 2)
@@ -138,7 +132,7 @@ async def test_crashed_child_is_replaced_and_the_job_retried(client: Client) -> 
 async def test_child_errors_keep_their_meaning(
     client: Client, caplog: pytest.LogCaptureFixture
 ) -> None:
-    async with running(client, jobs, role=ONE_CHILD):
+    async with running(client, jobs, compute_max=1):
         submitted = await client.enqueue(refuse, Order(1), tenant="acme")
         job = await finished(client, submitted.job_id)
     assert (job.state, job.attempts) == (JobState.FAILED, 1)
@@ -147,7 +141,7 @@ async def test_child_errors_keep_their_meaning(
 
 
 async def test_hung_child_is_killed_and_its_slot_freed(client: Client) -> None:
-    async with running(client, jobs, role=ONE_CHILD):
+    async with running(client, jobs, compute_max=1):
         stuck = await client.enqueue(hang, Order(1), tenant="acme")
         job = await finished(client, stuck.job_id)
         assert job.state is JobState.FAILED
@@ -156,7 +150,7 @@ async def test_hung_child_is_killed_and_its_slot_freed(client: Client) -> None:
 
 
 async def test_cancelling_compute_work_kills_its_process(client: Client) -> None:
-    async with running(client, jobs, role=ONE_CHILD):
+    async with running(client, jobs, compute_max=1):
         submitted = await client.enqueue(spin, Order(60_000), tenant="acme")
         await eventually(lambda: len(multiprocessing.active_children()) == 1)
         child = multiprocessing.active_children()[0]
@@ -174,7 +168,7 @@ def large_worker() -> bytes:
 
 @pytest.mark.usefixtures("large_worker")
 async def test_child_that_grew_is_replaced(client: Client) -> None:
-    async with running(client, jobs, role=ONE_CHILD):
+    async with running(client, jobs, compute_max=1):
         pids = []
         for megabytes in (100, 1):
             submitted = await client.enqueue(hoard, Order(megabytes), tenant="acme")
@@ -189,12 +183,11 @@ def test_compute_job_that_a_child_cannot_import_is_refused(client: Client) -> No
     def handler(context: ComputeContext, order: Order) -> None: ...
 
     with pytest.raises(ConfigurationError, match="top level"):
-        Worker(client, local, role=ONE_CHILD)
+        Worker(client, local, settings=own(client, compute_max=1))
 
 
 async def test_reply_uses_its_protected_share_during_cpu_work(client: Client) -> None:
-    limit = Resources(cpu_millicores=4000, memory_mib=2048, tasks=8, processes=2)
-    async with running(client, jobs, role=WorkerRole.shared(WorkerBudget(limit=limit))):
+    async with running(client, jobs, jobs_at_once=8, compute_max=2):
         busy = [await client.enqueue(spin, Order(1500), tenant="bulk") for _ in range(6)]
         await eventually(lambda: len(multiprocessing.active_children()) >= 1)
         reply = await client.enqueue(answer, Order(1), tenant="acme")
@@ -204,11 +197,9 @@ async def test_reply_uses_its_protected_share_during_cpu_work(client: Client) ->
 
 
 async def test_dedicated_workers_take_only_their_lane(client: Client) -> None:
-    budget = WorkerBudget(limit=Resources(cpu_millicores=2000, memory_mib=2048, tasks=8))
-    roles = {lane: WorkerRole.dedicated(lane, budget) for lane in (Lane.INTERACTIVE, Lane.STANDARD)}
     async with (
-        running(client, jobs, role=roles[Lane.INTERACTIVE]) as for_replies,
-        running(client, jobs, role=roles[Lane.STANDARD]) as for_bulk,
+        running(client, jobs, jobs_at_once=8, lanes="interactive:8-8") as for_replies,
+        running(client, jobs, jobs_at_once=8, lanes="standard:8-8") as for_bulk,
     ):
         for _ in range(5):
             for job, worker in ((answer, for_replies), (identify, for_bulk)):
@@ -233,7 +224,7 @@ async def test_busy_child_ends_with_a_killed_worker(
 
 
 async def test_child_ends_its_job_with_its_change(client: Client, database: SqliteDatabase) -> None:
-    async with running(client, jobs, role=ONE_CHILD):
+    async with running(client, jobs, compute_max=1):
         submitted = await client.enqueue(record_and_finish, Order(7), tenant="acme")
         ended = await finished(client, submitted.job_id)
     assert (ended.state, ended.attempts, ended.outcome.result) == (JobState.SUCCEEDED, 1, "7")

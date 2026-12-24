@@ -3,32 +3,31 @@
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from fairlane.domain.jobs.entities import Lane
+from fairlane.domain.scheduling.capacity import Capacity
 from fairlane.domain.scheduling.resources import Dimension, Resources
-from fairlane.domain.scheduling.roles import WorkerRole
 from fairlane.errors import ConfigurationError
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Deployment:
-    """The workers that share one host, and how many run in each role.
+    """The workers that share one host, and how many run with each capacity.
 
-    Creating it fails when their limits add up to more CPU or memory than the host has. Limits
-    are what Fairlane plans with. The operating system or container must enforce them.
+    Creating it fails when their CPU or memory adds up to more than the host has. Workers that
+    count jobs do not look at either, so they add nothing.
     """
 
     host: Resources
     """What the host has."""
-    workers: Sequence[tuple[WorkerRole, int]]
-    """Each role with the number of workers that run in it."""
+    workers: Sequence[tuple[Capacity, int]]
+    """The ``capacity`` of each worker's ``Settings``, with the number of workers that use it."""
 
     def __post_init__(self) -> None:
         total = Resources()
-        for role, count in self.workers:
+        for capacity, count in self.workers:
             if count < 1:
-                raise ConfigurationError(f"Role {role.name!r} needs at least one worker.")
+                raise ConfigurationError("Each capacity needs at least one worker.")
             for _ in range(count):
-                total += role.budget.limit
+                total += capacity.total
         for dimension in (Dimension.CPU, Dimension.MEMORY):
             if total.amount(dimension) > self.host.amount(dimension):
                 raise ConfigurationError(
@@ -36,12 +35,15 @@ class Deployment:
                     f"and the host has {self.host.amount(dimension)}."
                 )
 
-    def require_room_for(self, jobs: Iterable[tuple[str, Lane, Resources]]) -> None:
-        """Fail when no role could ever run one of the jobs, given by kind, lane and demand."""
+    def require_room_for(self, jobs: Iterable[tuple[str, str, Resources]]) -> None:
+        """Fail when no worker could ever run one of the jobs, given by kind, lane and demand."""
         stranded = [
             f"{kind} ({lane})"
             for kind, lane, demand in jobs
-            if not any(role.can_ever_run(lane, demand) for role, _ in self.workers)
+            if all(
+                lane not in capacity.served or capacity.never(lane, demand)
+                for capacity, _ in self.workers
+            )
         ]
         if stranded:
-            raise ConfigurationError(f"No worker role could ever run: {', '.join(stranded)}.")
+            raise ConfigurationError(f"No worker could ever run: {', '.join(stranded)}.")

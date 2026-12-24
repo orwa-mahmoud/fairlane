@@ -11,11 +11,10 @@ from fairlane import Client, JobContext, JobEvent, JobRegistry, JobState, Settin
 from fairlane.domain.jobs.registration import JobDefinition
 from support.databases import Database
 from support.jobs import Message
-from support.workers import eventually, finished, role, running, until
+from support.workers import eventually, finished, running, until
 
 AHEAD = 3
 SHORT_LEASE_SECONDS = 1.5
-ONE_SLOT = role(tasks=1)
 
 
 @pytest_asyncio.fixture
@@ -58,7 +57,7 @@ async def test_taken_jobs_start_in_order_without_another_look(
 ) -> None:
     gate = Gate()
     ids = await submit(client, gate.define(), "abcd")
-    async with running(client, gate.jobs, role=ONE_SLOT):
+    async with running(client, gate.jobs, jobs_at_once=1):
         await until(lambda: _is(taken(client), 1 + AHEAD))
         # Longer than a lease, which has to be kept for a job that only waits here too.
         await asyncio.sleep(1.5 * SHORT_LEASE_SECONDS)
@@ -88,7 +87,7 @@ async def test_a_slot_that_is_freed_during_the_claim_is_used(
     job = gate.define()
     claim = client.store.claim
 
-    async with running(client, gate.jobs, role=ONE_SLOT):
+    async with running(client, gate.jobs, jobs_at_once=1):
         first = (await submit(client, job, "a"))[0]
         await eventually(lambda: gate.started == ["a"])
 
@@ -106,7 +105,7 @@ async def test_a_slot_that_is_freed_during_the_claim_is_used(
 async def test_a_stopping_worker_gives_taken_jobs_back(client: Client) -> None:
     gate = Gate()
     ids = await submit(client, gate.define(), "abcd")
-    async with running(client, gate.jobs, role=ONE_SLOT) as worker:
+    async with running(client, gate.jobs, jobs_at_once=1) as worker:
         await until(lambda: _is(taken(client), 1 + AHEAD))
         worker.stop()
         await until(lambda: _is(taken(client), 1))
@@ -121,7 +120,7 @@ async def test_a_stopping_worker_gives_taken_jobs_back(client: Client) -> None:
 async def test_a_taken_job_can_be_cancelled_before_it_runs(client: Client) -> None:
     gate = Gate()
     ids = await submit(client, gate.define(), "ab")
-    async with running(client, gate.jobs, role=ONE_SLOT):
+    async with running(client, gate.jobs, jobs_at_once=1):
         await until(lambda: _is(taken(client), 2))
         await client.cancel(ids[1], tenant="acme", actor="orla")
         assert (await finished(client, ids[1])).state is JobState.CANCELLED
@@ -136,7 +135,7 @@ async def test_a_job_on_its_last_attempt_is_not_taken(client: Client) -> None:
     """If the worker died, such a job would fail without having run."""
     gate = Gate()
     ids = await submit(client, gate.define(max_attempts=1), "ab")
-    async with running(client, gate.jobs, role=ONE_SLOT):
+    async with running(client, gate.jobs, jobs_at_once=1):
         await eventually(lambda: gate.started == ["a"])
         await asyncio.sleep(0.3)  # Several looks at the queue.
         waiting = await client.get(ids[1], tenant="acme")

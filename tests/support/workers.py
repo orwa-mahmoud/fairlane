@@ -3,23 +3,18 @@
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
+from typing import Any
 
-from fairlane import Client, Job, JobRegistry, Resources, SchedulingPolicy, Worker
+from fairlane import Client, Job, JobRegistry, SchedulingPolicy, Settings, Worker
 from fairlane.domain.events import Observer
-from fairlane.domain.jobs.entities import Lane
-from fairlane.domain.scheduling.budget import WorkerBudget
-from fairlane.domain.scheduling.roles import WorkerRole
 
 DEADLINE_SECONDS = 10
 
 
-def role(*, tasks: int = 20, processes: int = 0) -> WorkerRole:
-    """Serve standard jobs with room for ``tasks`` of them."""
-    limit = Resources(cpu_millicores=10_000, memory_mib=100_000, tasks=tasks, processes=processes)
-    return WorkerRole.dedicated(Lane.STANDARD, WorkerBudget(limit=limit))
-
-
-STANDARD_ROLE = role()
+def own(client: Client, **changes: Any) -> Settings:
+    """Return the client's settings with a worker's own numbers and lanes. It runs 20 jobs."""
+    return replace(client.settings, **({"jobs_at_once": 20} | changes))
 
 
 @asynccontextmanager
@@ -27,14 +22,13 @@ async def running(
     client: Client,
     registry: JobRegistry,
     *,
-    role: WorkerRole | None = None,
     policy: SchedulingPolicy | None = None,
     observers: Sequence[Observer] = (),
+    **changes: Any,
 ) -> AsyncIterator[Worker]:
-    """Run a worker for the length of a block, then drain it."""
-    worker = Worker(
-        client, registry, role=role or STANDARD_ROLE, policy=policy, observers=observers
-    )
+    """Run a worker with ``changes`` to its settings for the length of a block, then drain it."""
+    settings = own(client, **changes)
+    worker = Worker(client, registry, settings=settings, policy=policy, observers=observers)
     task = asyncio.create_task(worker.run())
     try:
         yield worker

@@ -6,12 +6,13 @@ urgent jobs names some keys, the first waiting job of each key is its only candi
 page leaves those keys out.
 """
 
+from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from math import ceil
-from typing import ClassVar, Final
+from typing import ClassVar, Final, override
 
-from fairlane.domain.jobs.entities import Lane
+from fairlane.domain.jobs.entities import MAX_PRIORITY
 from fairlane.domain.jobs.ports import LARGEST_GROUP, WorkFilter
 from fairlane.domain.scheduling.ports import Candidate
 from fairlane.infrastructure.persistence.schema import from_micros
@@ -21,25 +22,30 @@ JOBS_PER_TENANT: Final = 8
 """The fewest candidates looked for per tenant and lane. The oldest job is always considered as
 well."""
 LATER_PAGE: Final = 64
-"""The fewest waiting jobs read per tenant when the first few were held up by their keys."""
+"""The fewest waiting jobs read at once when the first few were held up by their keys."""
 MOST_KEYS: Final = 1000
 """Ordering keys left out of later pages. A tenant with more has had enough candidates."""
 MAX_PARAMETERS: Final = 2000
 """Values bound per statement. SQL Server accepts 2,100."""
 
-_JOBS: Final = (
-    "SELECT * FROM (SELECT j.id, j.sequence, j.tenant, j.lane, j.priority, j.due_at,"
-    " j.cpu_millicores, j.memory_mib, j.processes, j.ordering_key, j.active_key,"
-    " j.attempts, j.attempt_limit"
-    " FROM fairlane_jobs j"
+_COLUMNS: Final = (
+    "SELECT * FROM (SELECT j.id, j.sequence, j.tenant, j.kind, j.payload_version, j.lane,"
+    " j.priority, j.due_at, j.cpu_millicores, j.memory_mib, j.processes, j.ordering_key,"
+    " j.active_key, j.attempts, j.attempt_limit"
 )
-_WAITING: Final = (
-    " WHERE j.state = 'waiting' AND j.lane = ? AND j.tenant = ?"
-    " AND j.cpu_millicores <= ? AND j.memory_mib <= ? AND j.processes <= ?"
-)
-_WITHOUT_KEYS: Final = " AND (j.ordering_key IS NULL OR j.ordering_key NOT IN (?))"
+_JOBS: Final = " FROM fairlane_jobs j"
+_IN_LANE: Final = " WHERE j.state = 'waiting' AND j.lane = ?"
+_OF_TENANT: Final = " AND j.tenant = ?"
+_WITHOUT_KEYS: Final = " AND (j.ordering_key IS NULL OR j.tenant <> ? OR j.ordering_key NOT IN (?))"
 _MOST_URGENT: Final = " ORDER BY j.priority DESC, j.sequence LIMIT ?) bounded"
 _OLDEST: Final = " ORDER BY j.sequence LIMIT ?) bounded"
+_FIRST: Final = (
+    " AND j.priority <= ? ORDER BY j.priority DESC, j.due_at, j.sequence LIMIT ?) bounded"
+)
+_LOWEST: Final = (
+    ", (SELECT MIN(l.priority) FROM fairlane_jobs l WHERE l.state = 'waiting' AND l.lane = ?)"
+    " AS lowest"
+)
 _THESE: Final = " AND j.sequence IN (?)) bounded"
 _FIRST_OF_KEYS: Final = (
     " AS first_waiting FROM fairlane_jobs"
@@ -51,46 +57,153 @@ _STARTED_KEYS: Final = (
 
 type _Part = tuple[str, tuple[object, ...]]
 """One SELECT of a combined statement, with its values."""
+type _Kinds = Sequence[tuple[str, int]]
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, kw_only=True)
 class _Search:
-    """The candidates of one tenant and lane found so far."""
+    """The candidates found so far of one lane, for one group of kinds."""
 
-    tenant: str
-    scope: tuple[object, ...]
-    """The lane, the tenant and the most a job there may need."""
+    lane: str
+    tenant: str | None = None
+    """The tenant whose jobs are looked for, or None for those of all tenants."""
+    kinds: _Kinds
     wanted: int
     """How many candidates are enough."""
     found: dict[int, Row] = field(default_factory=dict)
-    keys: set[str] = field(default_factory=set)
+    keys: dict[str, set[str]] = field(default_factory=dict)
+    """The ordering keys that have been looked up, by tenant."""
     finished: bool = False
 
     @property
-    def page(self) -> int:
-        return max(LATER_PAGE, self.wanted) if self.keys else self.wanted
+    def scope(self) -> _Part:
+        """The condition for the jobs this search may find."""
+        handled = " OR ".join(["j.kind = ? AND j.payload_version = ?"] * len(self.kinds))
+        kinds = tuple(part for kind in self.kinds for part in kind)
+        if self.tenant is None:
+            return _IN_LANE + " AND (" + handled + ")", (self.lane, *kinds)
+        text = _IN_LANE + _OF_TENANT + " AND (" + handled + ")"
+        return text, (self.lane, self.tenant, *kinds)
 
-    def take(self, rows: Sequence[Row]) -> set[str]:
+    def pages(self, hint: str) -> list[_Part]:
+        """Return the reads of the next page."""
+        raise NotImplementedError
+
+    def turn(self, rows: Sequence[Row]) -> None:
+        """Decide after a page, whose keys have been looked up, whether another one is needed."""
+        raise NotImplementedError
+
+    def candidates(self) -> list[Row]:
+        raise NotImplementedError
+
+    def these(self, sequences: Iterable[int]) -> _Part:
+        where, values = self.scope
+        return _COLUMNS + _JOBS + where + _THESE, (*values, tuple(sequences))
+
+    def take(self, rows: Sequence[Row]) -> dict[str, set[str]]:
         """Keep the jobs on a page that need no key looked up, and return the new keys on it."""
         self.keep(
             row for row in rows if row["ordering_key"] is None or row["active_key"] is not None
         )
-        on_page = {row["ordering_key"] for row in self.mine(rows)} - {None}
-        new = on_page - self.keys
-        self.keys |= new
+        new: dict[str, set[str]] = {}
+        for row in self.mine(rows):
+            key, tenant = row["ordering_key"], row["tenant"]
+            if key is not None and key not in self.keys.get(tenant, ()):
+                new.setdefault(tenant, set()).add(key)
+        for tenant, keys in new.items():
+            self.keys.setdefault(tenant, set()).update(keys)
         return new
 
     def keep(self, rows: Iterable[Row]) -> None:
         self.found |= {row["sequence"]: row for row in self.mine(rows)}
 
     def mine(self, rows: Iterable[Row]) -> list[Row]:
-        return [row for row in rows if (row["lane"], row["tenant"]) == self.scope[:2]]
+        return [
+            row
+            for row in rows
+            if row["lane"] == self.lane
+            and self.tenant in (None, row["tenant"])
+            and (row["kind"], row["payload_version"]) in self.kinds
+        ]
 
+    @property
+    def page(self) -> int:
+        return max(LATER_PAGE, self.wanted) if self.keys else self.wanted
+
+    @property
+    def many_keys(self) -> bool:
+        return sum(map(len, self.keys.values())) >= MOST_KEYS
+
+    def _without_keys(self) -> _Part:
+        text = _WITHOUT_KEYS * len(self.keys)
+        pairs = ((tenant, tuple(sorted(keys))) for tenant, keys in self.keys.items())
+        return text, tuple(value for pair in pairs for value in pair)
+
+
+@dataclass(slots=True, kw_only=True)
+class _OfTenant(_Search):
+    """The most urgent jobs of one tenant, for tenants that take turns."""
+
+    asked: int = 0
+
+    @override
+    def pages(self, hint: str) -> list[_Part]:
+        where, values = self.scope
+        keys, excluded = self._without_keys()
+        first_page, self.asked = not self.asked, self.page
+        text = _COLUMNS + _JOBS + where + keys + _MOST_URGENT
+        pages: list[_Part] = [(text, (*values, *excluded, self.asked))]
+        if first_page:
+            pages.append((_COLUMNS + _JOBS + hint + where + _OLDEST, (*values, 1)))
+        return pages
+
+    @override
+    def turn(self, rows: Sequence[Row]) -> None:
+        enough = len(self.found) >= self.wanted or self.many_keys
+        self.finished = enough or len(self.mine(rows)) < self.asked
+
+    @override
     def candidates(self) -> list[Row]:
         """Keep the most urgent jobs and the oldest one, which its priority could hide."""
         by_age = sorted(self.found.values(), key=lambda row: row["sequence"])
         urgent = sorted(by_age, key=lambda row: -row["priority"])[: self.wanted]
         return urgent + [row for row in by_age[:1] if row not in urgent]
+
+
+@dataclass(slots=True, kw_only=True)
+class _FirstIn(_Search):
+    """The jobs of a lane that have waited longest, for each priority in use.
+
+    Waiting raises a job's priority, so the first job in line can have any of them.
+    """
+
+    highest: int = MAX_PRIORITY
+    """Every job with a higher priority than this has been considered."""
+    asked: int = 0
+
+    @override
+    def pages(self, hint: str) -> list[_Part]:
+        where, values = self.scope
+        keys, excluded = self._without_keys()
+        self.asked = self.page
+        text = _COLUMNS + _LOWEST + _JOBS + where + keys + _FIRST
+        return [(text, (self.lane, *values, *excluded, self.highest, self.asked))]
+
+    @override
+    def turn(self, rows: Sequence[Row]) -> None:
+        page = self.mine(rows)
+        if len(page) < self.asked or self.many_keys:
+            self.finished = True
+            return
+        last = min(page, key=lambda row: row["priority"])
+        self.highest = last["priority"]
+        if Counter(row["priority"] for row in self.found.values())[self.highest] >= self.wanted:
+            self.finished = self.highest <= last["lowest"]
+            self.highest -= 1
+
+    @override
+    def candidates(self) -> list[Row]:
+        return list(self.found.values())
 
 
 class CandidateQueries(SqlBase):
@@ -105,47 +218,54 @@ class CandidateQueries(SqlBase):
     async def _candidates(
         self, session: Session, work: WorkFilter, tenants: Sequence[Row], room: int
     ) -> list[Candidate]:
-        if not work.kinds or not tenants:
+        """Find the most urgent jobs of each tenant."""
+        if not tenants:
             return []
         # Together the tenants fill the room. If some have too few jobs, the next round goes on.
         wanted = max(JOBS_PER_TENANT, ceil(min(room, LARGEST_GROUP) / len(tenants)))
-        searches = [_search(row, work, wanted) for row in tenants]
-        kinds = tuple(part for kind in work.kinds for part in kind)
-        handled = " OR ".join(["j.kind = ? AND j.payload_version = ?"] * len(work.kinds))
-        waiting = _WAITING + " AND (" + handled + ")"
-        eligible = _JOBS + waiting
-        oldest = _JOBS + self.oldest_job_hint + waiting + _OLDEST
-        first_page = True
+        return await self._find(
+            session,
+            [
+                _OfTenant(lane=row["lane"], tenant=row["tenant"], kinds=kinds, wanted=wanted)
+                for row in tenants
+                for kinds in work.kinds
+            ],
+        )
+
+    async def _first_in(self, session: Session, work: WorkFilter, room: int) -> list[Candidate]:
+        """Find the jobs that come first over all tenants."""
+        wanted = max(JOBS_PER_TENANT, min(room, LARGEST_GROUP))
+        return await self._find(
+            session,
+            [
+                _FirstIn(lane=lane, kinds=kinds, wanted=wanted)
+                for lane in work.lanes
+                for kinds in work.kinds
+            ],
+        )
+
+    async def _find(self, session: Session, searches: Sequence[_Search]) -> list[Candidate]:
         while open_searches := [search for search in searches if not search.finished]:
-            asked = [search.page for search in open_searches]
-            pages = [_page(search, eligible, kinds) for search in open_searches]
-            if first_page:
-                pages += [(oldest, (*search.scope, *kinds, 1)) for search in open_searches]
-                first_page = False
+            hint = self.oldest_job_hint
+            pages = [page for search in open_searches for page in search.pages(hint)]
             rows = await _combined(session, pages)
-            await self._follow_keys(session, open_searches, rows, eligible, kinds)
-            for search, limit in zip(open_searches, asked, strict=True):
-                enough = len(search.found) >= wanted or len(search.keys) >= MOST_KEYS
-                search.finished = enough or len(search.mine(rows)) < limit
+            await self._follow_keys(session, open_searches, rows)
+            for search in open_searches:
+                search.turn(rows)
         return [_candidate(row) for search in searches for row in search.candidates()]
 
     async def _follow_keys(
-        self,
-        session: Session,
-        searches: Sequence[_Search],
-        rows: Sequence[Row],
-        eligible: str,
-        kinds: tuple[object, ...],
+        self, session: Session, searches: Sequence[_Search], rows: Sequence[Row]
     ) -> None:
         """Take the jobs on a page that may start, and the first job of every new key."""
-        new = [(search.tenant, tuple(keys)) for search in searches if (keys := search.take(rows))]
-        heads = await self._first_of_free_keys(session, new)
+        new = [(search, search.take(rows)) for search in searches]
+        pairs = [(t, tuple(keys)) for _, found in new for t, keys in found.items()]
+        heads = await self._first_of_free_keys(session, pairs)
         # A key's first job may be in another lane or need another worker, so it is checked again.
-        wanted = [
-            (eligible + _THESE, (*search.scope, *kinds, tuple(heads[search.tenant])))
-            for search in searches
-            if search.tenant in heads
-        ]
+        wanted = []
+        for search, found in new:
+            if first := [head for tenant in found for head in heads.get(tenant, ())]:
+                wanted.append(search.these(first))
         startable = await _combined(session, wanted)
         for search in searches:
             search.keep(startable)
@@ -163,19 +283,6 @@ class CandidateQueries(SqlBase):
             if (row["tenant"], row["ordering_key"]) not in held:
                 heads.setdefault(row["tenant"], []).append(row["first_waiting"])
         return heads
-
-
-def _search(row: Row, work: WorkFilter, wanted: int) -> _Search:
-    most = work.lanes[Lane(row["lane"])]
-    limits = (most.cpu_millicores, most.memory_mib, most.processes)
-    return _Search(tenant=row["tenant"], scope=(row["lane"], row["tenant"], *limits), wanted=wanted)
-
-
-def _page(search: _Search, eligible: str, kinds: tuple[object, ...]) -> _Part:
-    if search.keys:
-        values = (*search.scope, *kinds, tuple(sorted(search.keys)), search.page)
-        return eligible + _WITHOUT_KEYS + _MOST_URGENT, values
-    return eligible + _MOST_URGENT, (*search.scope, *kinds, search.page)
 
 
 async def _combined(session: Session, parts: Sequence[_Part]) -> list[Row]:
@@ -206,7 +313,9 @@ def _candidate(row: Row) -> Candidate:
         job_id=row["id"],
         sequence=row["sequence"],
         tenant=tenant_name(row["tenant"]),
-        lane=Lane(row["lane"]),
+        kind=row["kind"],
+        payload_version=row["payload_version"],
+        lane=row["lane"],
         demand=demand(row),
         ready_at=from_micros(row["due_at"]),
         priority=row["priority"],

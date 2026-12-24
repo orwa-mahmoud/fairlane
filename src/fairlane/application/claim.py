@@ -2,14 +2,14 @@
 
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Container, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from itertools import islice
 from typing import Final
 
 from fairlane import _jitter
-from fairlane.domain.jobs.entities import Job, Lane
+from fairlane.domain.jobs.entities import Job
 from fairlane.domain.jobs.ports import LARGEST_GROUP, JobStore, ReadyWork, WorkFilter
 from fairlane.domain.scheduling.budget import ResourceLedger
 from fairlane.domain.scheduling.ports import (
@@ -20,6 +20,7 @@ from fairlane.domain.scheduling.ports import (
     WaitReason,
     WorkerLoad,
 )
+from fairlane.domain.scheduling.resources import Resources
 
 FIRST_PAUSE_SECONDS: Final = 0.002
 """The wait after another worker took every chosen job. It doubles while that goes on."""
@@ -43,6 +44,7 @@ class Intake:
         ledger: ResourceLedger,
         policy: SchedulingPolicy,
         work: WorkFilter,
+        demand_of: Callable[[str, int], Resources],
         owner: str,
         lease_seconds: float,
         unfinished: Container[str],
@@ -54,6 +56,8 @@ class Intake:
         self._ledger = ledger
         self._policy = policy
         self._work = work
+        self._demand_of = demand_of
+        """What a kind and payload version needs, as the handler of this worker states it."""
         self._owner = owner
         self._lease_seconds = lease_seconds
         self._unfinished = unfinished
@@ -62,12 +66,13 @@ class Intake:
         """Those of them whose work has ended. Their outcome is being stored."""
         self._most_ahead = jobs_ahead
         self._ahead: dict[str, _Taken] = {}
-        self._last_started: dict[tuple[str | None, Lane], datetime] = {}
+        self._last_started: dict[tuple[str | None, str], datetime] = {}
+        self._lane_started: dict[str, datetime] = {}
         self._refusals = 0
         self._likely_room = 0
         """How many jobs the last round started, and the places it could not fill."""
-        self.waiting: Counter[tuple[Lane, WaitReason]] = Counter()
-        self.oldest_wait_seconds: dict[Lane, float] = {}
+        self.waiting: Counter[tuple[str, WaitReason]] = Counter()
+        self.oldest_wait_seconds: dict[str, float] = {}
 
     @property
     def ahead(self) -> Collection[str]:
@@ -99,6 +104,7 @@ class Intake:
             taken = self._ahead.pop(candidate.job_id)
             self._ledger.reserve(candidate.job_id, candidate.lane, candidate.demand)
             self._last_started[candidate.tenant, candidate.lane] = now
+            self._lane_started[candidate.lane] = now
             yield taken.job, time.monotonic() - taken.claimed_at
 
     async def fill(
@@ -112,10 +118,10 @@ class Intake:
         be ready, and None when no delayed job waits.
         """
         # Short jobs end during the look. A worker that just started some may start as many again.
-        room = max(self._ledger.free.tasks, self._likely_room) + self.wanted_ahead
+        room = max(self._ledger.places, self._likely_room) + self.wanted_ahead
         view = await self._store.ready(self._work, room=room)
         ended = tuple(islice(self._leaving.values(), LARGEST_GROUP))
-        look = _Look(view, self._unfinished, ended)
+        look = _Look(self._sized(view.candidates), view, self._unfinished, ended)
         while True:
             load = self._load(view.now, look.running, look.last_started, look.taken_keys)
             decision = self._scheduler.pick(list(look.waiting.values()), load)
@@ -127,6 +133,7 @@ class Intake:
             jobs = await self._claim(chosen, early, ended)
             for _, job in look.settle(chosen, jobs):
                 look.begun += 1
+                self._lane_started[job.submission.lane] = view.now
                 start(job, claimed_at)
             for candidate, job in look.settle(early, jobs):
                 self._ahead[job.id] = _Taken(candidate, job, claimed_at)
@@ -134,7 +141,7 @@ class Intake:
             if len(jobs) == len(decision.starts) + len(early):
                 break  # Everything went as decided, so nothing else can start.
         self._last_started = look.last_started
-        self._likely_room = look.begun if look.waiting else look.begun + self._ledger.free.tasks
+        self._likely_room = look.begun if look.waiting else look.begun + self._ledger.places
         self._remember(look.waiting, decision, view.now)
         due_in = None
         if view.next_due_at is not None:
@@ -145,6 +152,15 @@ class Intake:
             due_in=due_in,
         )
 
+    def _sized(self, candidates: Sequence[Candidate]) -> Iterator[Candidate]:
+        """Give each job what its handler states now.
+
+        The job may have been saved before the handler changed, or by a process without it.
+        """
+        for candidate in candidates:
+            demand = self._demand_of(candidate.kind, candidate.payload_version)
+            yield replace(candidate, demand=demand)
+
     def _choose_ahead(
         self, waiting: Mapping[str, Candidate], chosen: Sequence[Candidate], load: WorkerLoad
     ) -> Sequence[Candidate]:
@@ -153,7 +169,7 @@ class Intake:
         A job that would fail with its worker is left alone, because it may not have run at all.
         """
         wanted = min(self.wanted_ahead, LARGEST_GROUP - len(chosen))
-        if wanted <= 0 or load.free.tasks > len(chosen):
+        if wanted <= 0 or self._ledger.places_beside(chosen):
             return ()
         starting = {candidate.job_id for candidate in chosen}
         others = [
@@ -163,14 +179,15 @@ class Intake:
         ]
         running = Counter(load.running)
         running.update((candidate.tenant, candidate.lane) for candidate in chosen)
-        free = replace(self._ledger.usable, tasks=wanted)
-        later = replace(load, free=free, used={}, running=running)
-        return self._scheduler.pick(others, later).starts
+        total = self._ledger.capacity.total
+        free = replace(total, tasks=max(total.tasks, wanted))
+        later = replace(load, free=free, used={}, used_by_compute=Resources(), running=running)
+        return self._scheduler.pick(others, later).starts[:wanted]
 
     def _next_look(self, *, again: bool, refused: bool, due_in: float | None) -> float | None:
         """Say when to look next. ``again`` is whether a look right away could start more jobs."""
         self._refusals = self._refusals + 1 if refused else 0
-        if not self._ledger.free.tasks:
+        if not self._ledger.places:
             return due_in
         if again:
             return 0.0
@@ -183,16 +200,18 @@ class Intake:
     def _load(
         self,
         now: datetime,
-        running: Counter[tuple[str | None, Lane]],
-        last_started: dict[tuple[str | None, Lane], datetime],
+        running: Counter[tuple[str | None, str]],
+        last_started: dict[tuple[str | None, str], datetime],
         taken_keys: set[tuple[str | None, str]],
     ) -> WorkerLoad:
         return WorkerLoad(
             now=now,
             free=self._ledger.free,
             used=self._ledger.used_by_lane,
+            used_by_compute=self._ledger.used_by_compute,
             running=running,
             last_started=last_started,
+            lane_started=self._lane_started,
             active_keys=frozenset(taken_keys),
         )
 
@@ -236,8 +255,14 @@ class Intake:
 class _Look:
     """One look at the queue: the jobs that still wait, and what the claims since then changed."""
 
-    def __init__(self, view: ReadyWork, unfinished: Container[str], ended: Sequence[Job]) -> None:
-        self.waiting = {c.job_id: c for c in view.candidates if c.job_id not in unfinished}
+    def __init__(
+        self,
+        candidates: Iterable[Candidate],
+        view: ReadyWork,
+        unfinished: Container[str],
+        ended: Sequence[Job],
+    ) -> None:
+        self.waiting = {c.job_id: c for c in candidates if c.job_id not in unfinished}
         self.running = _in_progress(view.running, ended)
         self.last_started = dict(view.last_started)
         self.taken_keys: set[tuple[str | None, str]] = set()
@@ -279,8 +304,8 @@ class _Look:
 
 
 def _in_progress(
-    running: Mapping[tuple[str | None, Lane], int], ended: Sequence[Job]
-) -> Counter[tuple[str | None, Lane]]:
+    running: Mapping[tuple[str | None, str], int], ended: Sequence[Job]
+) -> Counter[tuple[str | None, str]]:
     """Count the running jobs without those whose work has ended in this worker.
 
     The database has them as running until their outcome is stored, but their places are free.

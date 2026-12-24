@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 
-from fairlane.domain.jobs.entities import Job, Lane
+from fairlane.domain.jobs.entities import Job
 from fairlane.domain.jobs.ports import JobStore, Settlement
 
 
@@ -12,7 +12,7 @@ async def claim_one(
     *,
     owner: str = "w",
     lease_seconds: float = 30.0,
-    tenant_limits: Mapping[Lane, int] | None = None,
+    tenant_limits: Mapping[str, int] | None = None,
 ) -> Job | None:
     """Start a job, or return None when it may not start."""
     started = await store.claim(

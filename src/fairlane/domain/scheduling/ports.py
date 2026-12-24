@@ -7,7 +7,6 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from fairlane._numbers import is_positive
-from fairlane.domain.jobs.entities import Lane
 from fairlane.domain.scheduling.resources import Dimension, Resources
 from fairlane.errors import ConfigurationError
 
@@ -18,7 +17,11 @@ class WaitReason(StrEnum):
     BUSY = "busy"
     """It fits this worker once running jobs finish."""
     PROTECTED = "protected"
-    """The free capacity is guaranteed to another lane."""
+    """The free room is kept for another lane."""
+    LANE_LIMIT = "lane_limit"
+    """Its lane already uses the most it may on this worker."""
+    COMPUTE_LIMIT = "compute_limit"
+    """Calculation jobs already use the most they may on this worker."""
     HELD = "held"
     """The free capacity is being collected for a job that has waited longer."""
     TENANT_LIMIT = "tenant_limit"
@@ -48,7 +51,9 @@ class Candidate:
     job_id: str
     sequence: int
     tenant: str | None
-    lane: Lane
+    kind: str
+    payload_version: int = 1
+    lane: str
     demand: Resources
     ready_at: datetime
     priority: int = 0
@@ -64,8 +69,9 @@ class SchedulingPolicy:
     aging_seconds: float = 5.0
     """Waiting this long is worth one priority step."""
     hold_after_seconds: float = 30.0
-    """A job next in turn that has waited this long may collect capacity as it drains."""
-    tenant_limits: Mapping[Lane, int] = field(default_factory=dict)
+    """With CPU and memory only: a job that does not fit and has waited this long gets the room that
+    running jobs leave, and a lane that started nothing for this long gets a turn."""
+    tenant_limits: Mapping[str, int] = field(default_factory=dict)
     """The most jobs one tenant may run at once in a lane, across all workers."""
     tenant_weights: Mapping[str, int] | Mapping[None, int] | Mapping[str | None, int] = field(
         default_factory=dict
@@ -92,12 +98,16 @@ class WorkerLoad:
 
     now: datetime
     free: Resources
-    used: Mapping[Lane, Resources] = field(default_factory=dict)
+    used: Mapping[str, Resources] = field(default_factory=dict)
     """What this worker's jobs hold in each lane."""
-    running: Mapping[tuple[str | None, Lane], int] = field(default_factory=dict)
+    used_by_compute: Resources = field(default_factory=Resources)
+    """What this worker's calculation jobs hold."""
+    running: Mapping[tuple[str | None, str], int] = field(default_factory=dict)
     """Running jobs per tenant and lane, across all workers."""
-    last_started: Mapping[tuple[str | None, Lane], datetime] = field(default_factory=dict)
-    """When this worker last started a job for each tenant and lane."""
+    last_started: Mapping[tuple[str | None, str], datetime] = field(default_factory=dict)
+    """When any worker last started a job for each tenant and lane."""
+    lane_started: Mapping[str, datetime] = field(default_factory=dict)
+    """When this worker last started a job of each lane."""
     active_keys: frozenset[tuple[str | None, str]] = frozenset()
     """Tenant and ordering key of work known to be unfinished."""
 

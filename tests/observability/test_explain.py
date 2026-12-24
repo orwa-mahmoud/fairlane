@@ -8,36 +8,57 @@ from typing import Any
 
 import pytest
 
-from fairlane import Client, Lane, Resources, Settings, WaitReason, Worker
-from fairlane.domain.scheduling.budget import WorkerBudget
+from fairlane import (
+    Client,
+    JobContext,
+    JobRegistry,
+    Lane,
+    Resources,
+    Settings,
+    WaitReason,
+    Worker,
+)
+from fairlane.domain.jobs.entities import JobSubmission
+from fairlane.domain.scheduling.capacity import Capacity, LaneRoom, Mode
 from fairlane.domain.scheduling.resources import Dimension
-from fairlane.domain.scheduling.roles import WorkerRole
 from fairlane.domain.workers import WorkerReport
 from support.claims import claim_one
 from support.databases import Database
-from support.jobs import Message, registry, reply
+from support.jobs import Message, reply
 from support.workers import finished, until
 
-ROOM = Resources(cpu_millicores=100, memory_mib=100, tasks=2)
-FULL = Resources(cpu_millicores=80, memory_mib=10, tasks=1)
+STATED = Resources(cpu_millicores=50, memory_mib=32)
+FULL = Resources(cpu_millicores=80, memory_mib=10)
+
+
+def weighted(*, memory: int = 100, heavy: LaneRoom | None = None, **lanes: LaneRoom) -> Capacity:
+    return Capacity(
+        mode=Mode.WEIGHTED,
+        total=Resources(cpu_millicores=100, memory_mib=memory),
+        lanes={"standard": LaneRoom(), "heavy": heavy or LaneRoom()} | lanes,
+    )
+
+
+def of_jobs(most: int) -> Capacity:
+    lanes = {"standard": LaneRoom(most=Resources(tasks=most))}
+    return Capacity(mode=Mode.FIFO, total=Resources(tasks=2), lanes=lanes)
+
+
 IDLE = WorkerReport(
     name="idle",
-    role="shared",
     running=0,
     stopping=False,
-    usable=ROOM,
-    guarantees={Lane.STANDARD: Resources(), Lane.HEAVY: Resources()},
+    capacity=weighted(),
     used={},
+    used_by_compute=Resources(),
     tenant_limits={},
     kinds=[("reply", 1)],
 )
-HEAVY_GUARANTEE: Mapping[str, Any] = {
-    "guarantees": {
-        Lane.STANDARD: Resources(),
-        Lane.HEAVY: Resources(cpu_millicores=40, memory_mib=10, tasks=1),
-    },
-    "used": {Lane.STANDARD: Resources(cpu_millicores=40, memory_mib=10, tasks=1)},
+KEPT_FOR_HEAVY: Mapping[str, Any] = {
+    "capacity": weighted(heavy=LaneRoom(kept=Resources(cpu_millicores=40, memory_mib=10))),
+    "used": {Lane.STANDARD: Resources(cpu_millicores=40, memory_mib=10)},
 }
+ONE_RUNS: Mapping[str, Any] = {"used": {Lane.STANDARD: Resources(tasks=1)}}
 
 
 @pytest.mark.parametrize(
@@ -48,11 +69,13 @@ HEAVY_GUARANTEE: Mapping[str, Any] = {
         ([{}], WaitReason.QUEUED, ()),
         ([{"used": {Lane.HEAVY: FULL}}], WaitReason.BUSY, (Dimension.CPU,)),
         ([{"used": {Lane.HEAVY: FULL}}, {}], WaitReason.QUEUED, ()),
-        ([HEAVY_GUARANTEE], WaitReason.PROTECTED, (Dimension.CPU, Dimension.TASKS)),
-        ([{"guarantees": {Lane.HEAVY: Resources()}}], WaitReason.UNSERVED_LANE, ()),
+        ([KEPT_FOR_HEAVY], WaitReason.PROTECTED, (Dimension.CPU,)),
+        ([ONE_RUNS | {"capacity": of_jobs(1)}], WaitReason.LANE_LIMIT, (Dimension.TASKS,)),
+        ([ONE_RUNS | {"capacity": of_jobs(2)}], WaitReason.QUEUED, ()),
+        ([{"capacity": of_jobs(0)}], WaitReason.UNSERVED_LANE, ()),
         ([{"kinds": [("reply", 2)]}], WaitReason.NO_HANDLER, ()),
         (
-            [{"usable": Resources(cpu_millicores=200, memory_mib=8, tasks=1)}],
+            [{"capacity": weighted(memory=8)}],
             WaitReason.UNSCHEDULABLE,
             (Dimension.MEMORY,),
         ),
@@ -64,7 +87,8 @@ async def test_worker_reports_explain_the_wait(
     reason: WaitReason,
     short_of: tuple[Dimension, ...],
 ) -> None:
-    submitted = await client.enqueue(reply, Message("a"), tenant="acme")
+    submission = JobSubmission(tenant="acme", kind="reply", payload="{}", demand=STATED)
+    submitted = await client.store.enqueue(submission)
     for number, change in enumerate(changes):
         report = replace(IDLE, name=f"worker-{number}", **change)
         await client.store.report_worker(report, next_in_seconds=60)
@@ -101,28 +125,25 @@ async def test_tenant_limit_is_explained_without_naming_others(client: Client) -
 async def test_reason_clears_once_a_large_enough_worker_starts(database: Database) -> None:
     settings = Settings(poll_seconds=0.02, report_seconds=0.05)
     small, large = (
-        WorkerRole.dedicated(
-            Lane.STANDARD,
-            WorkerBudget(
-                limit=Resources(cpu_millicores=1000, memory_mib=memory, tasks=4),
-                overhead=Resources(),
-                headroom_percent=0,
-            ),
-        )
-        for memory in (8, 800)
+        replace(settings, cpu_millicores=1000, memory_mib=memory) for memory in (8, 800)
     )
+    jobs = JobRegistry()
+
+    @jobs.job("work", Message, cpu_millicores=50, memory_mib=32)
+    async def work(context: JobContext, payload: Message) -> None: ...
+
     async with Client.connect(database.url, settings=settings) as client:
         await client.migrate()
-        submitted = await client.enqueue(reply, Message("a"), tenant="acme")
+        submitted = await client.enqueue(work, Message("a"), tenant="acme")
 
         async def is_too_large() -> bool:
             explanation = await client.explain(submitted.job_id, tenant="acme")
             return explanation.reason is WaitReason.UNSCHEDULABLE
 
-        workers = [Worker(client, registry, role=small)]
+        workers = [Worker(client, jobs, settings=small)]
         tasks = [asyncio.create_task(workers[0].run())]
         await until(is_too_large)
-        workers.append(Worker(client, registry, role=large))
+        workers.append(Worker(client, jobs, settings=large))
         tasks.append(asyncio.create_task(workers[1].run()))
         await finished(client, submitted.job_id)
         explanation = await client.explain(submitted.job_id, tenant="acme")

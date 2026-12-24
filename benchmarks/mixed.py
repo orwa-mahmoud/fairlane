@@ -9,9 +9,9 @@ import asyncio
 import multiprocessing
 import random
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
@@ -25,14 +25,11 @@ from fairlane import (
     JobState,
     Lane,
     Profile,
-    Resources,
     WaitReason,
     Worker,
 )
 from fairlane.domain.jobs.registration import JobDefinition
-from fairlane.domain.scheduling.budget import WorkerBudget
 from fairlane.domain.scheduling.ports import SchedulingPolicy
-from fairlane.domain.scheduling.roles import WorkerRole
 
 jobs = JobRegistry()
 
@@ -44,9 +41,7 @@ REPLY_SECONDS: Final = 0.03
 BULK_SECONDS: Final = 0.02
 EXPORT_SECONDS: Final = 0.8
 EXPORT_BLOCK_MIB: Final = 150
-EXPORT: Final = Resources(cpu_millicores=1000, memory_mib=256, tasks=1, processes=1)
-LARGE: Final = Resources(cpu_millicores=1600, memory_mib=900, tasks=1)
-IMPOSSIBLE: Final = Resources(cpu_millicores=100, memory_mib=1_000_000, tasks=1)
+EXPORT_MIB: Final = 256
 
 REPLIES: Final = 300
 EXPORTS: Final = 12
@@ -56,7 +51,8 @@ HOLD_SECONDS: Final = 3.0
 ROUND_ALLOWANCE_SECONDS: Final = 0.1
 """Room for a few scheduling rounds and transactions, which take about 10 ms each when idle."""
 
-TOTAL: Final = Resources(cpu_millicores=4000, memory_mib=4096, tasks=60, processes=2)
+CPU_MILLICORES: Final = 4000
+MEMORY_MIB: Final = 4096
 
 
 @dataclass
@@ -64,17 +60,24 @@ class Part:
     number: int
 
 
-@jobs.job("reply", Part, lane=Lane.INTERACTIVE)
+@jobs.job("reply", Part, lane=Lane.INTERACTIVE, cpu_millicores=50, memory_mib=32)
 async def reply(context: JobContext, part: Part) -> None:
     await asyncio.sleep(REPLY_SECONDS)
 
 
-@jobs.job("bulk", Part)
+@jobs.job("bulk", Part, cpu_millicores=50, memory_mib=32)
 async def bulk(context: JobContext, part: Part) -> None:
     await asyncio.sleep(BULK_SECONDS)
 
 
-@jobs.job("export", Part, lane=Lane.HEAVY, profile=Profile.COMPUTE, demand=EXPORT)
+@jobs.job(
+    "export",
+    Part,
+    lane=Lane.HEAVY,
+    profile=Profile.COMPUTE,
+    cpu_millicores=1000,
+    memory_mib=EXPORT_MIB,
+)
 def export(context: ComputeContext, part: Part) -> int:
     """Hold real memory and keep a core busy."""
     block = bytearray(EXPORT_BLOCK_MIB * 1024 * 1024)
@@ -86,41 +89,32 @@ def export(context: ComputeContext, part: Part) -> int:
     return rounds
 
 
-@jobs.job("large", Part, lane=Lane.HEAVY, demand=LARGE)
+@jobs.job("large", Part, lane=Lane.HEAVY, cpu_millicores=1600, memory_mib=900)
 async def large(context: JobContext, part: Part) -> None:
     await asyncio.sleep(EXPORT_SECONDS)
 
 
-@jobs.job("impossible", Part, lane=Lane.HEAVY, demand=IMPOSSIBLE)
+@jobs.job("impossible", Part, lane=Lane.HEAVY, cpu_millicores=100, memory_mib=1_000_000)
 async def impossible(context: JobContext, part: Part) -> None:
     raise AssertionError("This job can never start.")
 
 
-def share(part: float) -> Resources:
-    """Return a part of the total budget. Process slots are handed out by each layout."""
-    return Resources(
-        cpu_millicores=int(TOTAL.cpu_millicores * part),
-        memory_mib=int(TOTAL.memory_mib * part),
-        tasks=int(TOTAL.tasks * part),
-    )
+def worker_settings(part: float = 1.0, **own: Any) -> dict[str, Any]:
+    """Give a worker a part of the CPU and memory, and settings of its own."""
+    room = {"cpu_millicores": int(CPU_MILLICORES * part), "memory_mib": int(MEMORY_MIB * part)}
+    return room | own
 
 
-def budget(limit: Resources) -> WorkerBudget:
-    return WorkerBudget(limit=limit, overhead=Resources(), headroom_percent=0)
+def shared_workers() -> list[dict[str, Any]]:
+    """Keep a tenth free for each lane."""
+    lanes = ",".join(f"{lane}:10%-100%" for lane in Lane)
+    return [worker_settings(lanes=lanes, compute_max="50%")]
 
 
-def shared_roles() -> list[WorkerRole]:
-    return [WorkerRole.shared(budget(TOTAL))]
-
-
-def dedicated_roles() -> list[WorkerRole]:
+def dedicated_workers() -> list[dict[str, Any]]:
     """Split the same total: a quarter each for replies and bulk work, half for heavy jobs."""
-    heavy = share(0.5) + Resources(processes=TOTAL.processes)
-    return [
-        WorkerRole.dedicated(Lane.INTERACTIVE, budget(share(0.25))),
-        WorkerRole.dedicated(Lane.STANDARD, budget(share(0.25))),
-        WorkerRole.dedicated(Lane.HEAVY, budget(heavy)),
-    ]
+    parts = {Lane.INTERACTIVE: 0.25, Lane.STANDARD: 0.25, Lane.HEAVY: 0.5}
+    return [worker_settings(part, lanes=f"{lane}:100%-100%") for lane, part in parts.items()]
 
 
 def bounds() -> dict[str, float]:
@@ -135,7 +129,7 @@ def bounds() -> dict[str, float]:
     }
 
 
-async def mixed(site: Site, trial: Trial, roles: Sequence[WorkerRole]) -> None:
+async def mixed(site: Site, trial: Trial, layout: Sequence[Mapping[str, Any]]) -> None:
     trial.bounds = bounds()
     trial.sample_counts = {
         REPLY_DELAY: REPLIES,
@@ -150,16 +144,16 @@ async def mixed(site: Site, trial: Trial, roles: Sequence[WorkerRole]) -> None:
 
     policy = SchedulingPolicy(hold_after_seconds=HOLD_SECONDS)
     async with AsyncExitStack() as stack:
-        connections = max(2, site.options.pool_size * 3 // len(roles))
+        connections = max(2, site.options.pool_size * 3 // len(layout))
         clients = [
             await stack.enter_async_context(site.client(clock=clock, pool_size=connections))
-            for _ in roles
+            for _ in layout
         ]
         producer = await stack.enter_async_context(site.client(clock=clock, pool_size=3))
         await producer.migrate()
         workers = [
-            Worker(client, jobs, role=role, policy=policy)
-            for client, role in zip(clients, roles, strict=True)
+            Worker(client, jobs, settings=replace(client.settings, **own), policy=policy)
+            for client, own in zip(clients, layout, strict=True)
         ]
         await _queue_bulk(site, producer)
         # Set the clock so that a minute turns, and all schedules run, during the measurement.
@@ -291,7 +285,7 @@ async def _sample_children(trial: Trial) -> None:
                 used = await asyncio.to_thread(resident_mib, child.pid)
                 most = trial.figures.get("most memory of one export, MiB", 0.0)
                 trial.figures["most memory of one export, MiB"] = max(float(most), used)
-        trial.figures["memory one export reserves, MiB"] = EXPORT.memory_mib
+        trial.figures["memory one export reserves, MiB"] = EXPORT_MIB
         await asyncio.sleep(0.1)
 
 
@@ -312,9 +306,9 @@ def _judge(trial: Trial) -> None:
 
 async def mixed_shared(site: Site, trial: Trial) -> None:
     """One worker serves every lane."""
-    await mixed(site, trial, shared_roles())
+    await mixed(site, trial, shared_workers())
 
 
 async def mixed_dedicated(site: Site, trial: Trial) -> None:
     """One worker per lane, with the same total budget."""
-    await mixed(site, trial, dedicated_roles())
+    await mixed(site, trial, dedicated_workers())

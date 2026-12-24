@@ -58,7 +58,8 @@ class Fleet:
 
     async def start(self, name: str) -> None:
         """Run the worker command, or a program with a limit for each tenant, which it lacks."""
-        command = ["fairlane", "worker", "support.fault_jobs:jobs", "--name", name, "--tasks", "12"]
+        command = ["fairlane", "worker", "support.fault_jobs:jobs", "--name", name]
+        command += ["--jobs-at-once", "12"]
         if self._tenant_limit:
             limit = str(self._tenant_limit)
             command = ["support.worker_process", self._url, "support.fault_jobs", limit]

@@ -23,7 +23,6 @@ from fairlane.domain.jobs.entities import (
     JobEvent,
     JobState,
     JobSubmission,
-    Lane,
     Lease,
     Progress,
     Resolution,
@@ -83,7 +82,7 @@ from fairlane.infrastructure.persistence.sql_base import (
 from fairlane.infrastructure.persistence.stored_jobs import stored_job
 from fairlane.infrastructure.persistence.worker_queries import WorkerQueries
 
-type _PerTenant[T] = Mapping[tuple[str | None, Lane], T]
+type _PerTenant[T] = Mapping[tuple[str | None, str], T]
 
 _ITS_TURN: Final = (
     " AND (j.ordering_key IS NULL OR j.active_key IS NOT NULL OR ("
@@ -253,7 +252,7 @@ class SqlStore(
         *,
         owner: str,
         lease_seconds: float,
-        tenant_limits: Mapping[Lane, int] | None = None,
+        tenant_limits: Mapping[str, int] | None = None,
         ended: Collection[str] = (),
     ) -> Mapping[str, Job]:
         async def work(session: Session) -> dict[str, Job]:
@@ -581,12 +580,12 @@ class SqlStore(
         blockers = await self._look(work)
         return blockers[0] if blockers and blockers[0].id != job.id else None
 
-    async def running_jobs(self, *, tenant: str | None, lane: Lane) -> int:
+    async def running_jobs(self, *, tenant: str | None, lane: str) -> int:
         async with self._read() as session:
             rows = await session.rows(
                 "SELECT COUNT(*) AS jobs FROM fairlane_jobs"
                 " WHERE state = 'running' AND lane = ? AND tenant = ?",
-                lane.value,
+                lane,
                 tenant_value(tenant),
             )
         found: int = rows[0]["jobs"]
@@ -672,8 +671,8 @@ class SqlStore(
             tenants += await self._longest_without_a_start(session, lane)
         return tenants
 
-    async def _longest_without_a_start(self, session: Session, lane: Lane) -> list[Row]:
-        return await session.rows(self.waiting_tenants, lane.value, TENANTS_PER_ROUND)
+    async def _longest_without_a_start(self, session: Session, lane: str) -> list[Row]:
+        return await session.rows(self.waiting_tenants, lane, TENANTS_PER_ROUND)
 
     async def _overview(self, session: Session) -> tuple[int, _PerTenant[int], int | None]:
         """Read the time, what each tenant runs and when the next delayed job is due."""
@@ -699,6 +698,8 @@ class SqlStore(
         self, session: Session, work: WorkFilter, room: int
     ) -> tuple[list[Candidate], _PerTenant[datetime]]:
         """Find candidates, and since when their tenants have gone without a start."""
+        if not work.by_tenant:
+            return await self._first_in(session, work, room), {}
         tenants = await self._waiting_tenants(session, work)
         last_started = {
             _scope(row): from_micros(row["last_started_at"])
@@ -708,13 +709,13 @@ class SqlStore(
         return await self._candidates(session, work, tenants, room), last_started
 
     async def _within_limits(
-        self, session: Session, chosen: Sequence[Row], limits: Mapping[Lane, int], over: "_Over"
+        self, session: Session, chosen: Sequence[Row], limits: Mapping[str, int], over: "_Over"
     ) -> list[Row]:
         """Keep the first jobs of each tenant that its limits have room for.
 
         Jobs whose work is ``over`` do not count, though the database still has them as running.
         """
-        limited = [row for row in chosen if Lane(row["lane"]) in limits]
+        limited = [row for row in chosen if row["lane"] in limits]
         if not limited:
             return list(chosen)
         tenants = tuple(sorted({row["tenant"] for row in limited}))
@@ -726,7 +727,7 @@ class SqlStore(
         running = Counter({(row["tenant"], row["lane"]): row["jobs"] for row in counted})
         kept = []
         for row in chosen:
-            limit = limits.get(Lane(row["lane"]))
+            limit = limits.get(row["lane"])
             scope = row["tenant"], row["lane"]
             if limit is None or running[scope] < limit:
                 running[scope] += 1
@@ -960,7 +961,7 @@ class SqlStore(
     async def _store_job(self, session: Session, job_id: str, job: JobSubmission) -> None:
         """Insert a job, make its tenant known and tell workers."""
         tenant = tenant_value(job.tenant)
-        await self._remember_tenant(session, tenant, job.lane.value)
+        await self._remember_tenant(session, tenant, job.lane)
         if job.ordering_key is not None:
             await self._lock_ordering_key(session, tenant, job.ordering_key)
         statement, values = self._insertion(job_id, job)
@@ -978,7 +979,7 @@ class SqlStore(
             job.kind,
             job.payload_version,
             job.payload,
-            job.lane.value,
+            job.lane,
             job.priority,
             job.demand.cpu_millicores,
             job.demand.memory_mib,
@@ -1023,8 +1024,8 @@ class _Over(NamedTuple):
     job_ids: tuple[str, ...]
 
 
-def _scope(row: Row) -> tuple[str | None, Lane]:
-    return tenant_name(row["tenant"]), Lane(row["lane"])
+def _scope(row: Row) -> tuple[str | None, str]:
+    return tenant_name(row["tenant"]), row["lane"]
 
 
 def _view(

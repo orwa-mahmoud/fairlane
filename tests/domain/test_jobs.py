@@ -65,7 +65,7 @@ REPLY = Reply(
 def test_submission_round_trip_keeps_every_value() -> None:
     codec = Codec(Reply)
     due = datetime(2026, 10, 25, 1, 30, fold=1, tzinfo=ZoneInfo("Europe/London"))
-    demand = Resources(cpu_millicores=250, memory_mib=128, tasks=1)
+    demand = Resources(cpu_millicores=250, memory_mib=128)
     submission = JobSubmission(
         tenant="acme",
         kind="reply",
@@ -179,7 +179,7 @@ def test_profile_must_match_the_handler() -> None:
         {"priority": 101},
         {"max_attempts": 0},
         {"payload_version": True},
-        {"demand": Resources(tasks=2)},
+        {"lane": "two words"},
         {"due_at": datetime.fromisoformat("2026-01-01T00:00:00")},
         {"due_at": datetime(2026, 3, 29, 1, 30, tzinfo=ZoneInfo("Europe/London"))},
     ],

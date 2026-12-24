@@ -40,9 +40,7 @@ async def confirm_order(context: JobContext, payload: Confirmation) -> None:
         try:
             await mail.send(payload.address, message)
         except ConnectionRefusedError as error:
-            raise EffectNotAppliedError(
-                "the mail server refused the connection"
-            ) from error
+            raise EffectNotAppliedError("the mail server refused the connection") from error
 
     await context.step("send", send, repeatable=False)
 ```

@@ -4,7 +4,7 @@ import re
 from collections.abc import Iterator
 from typing import Final
 
-from fairlane.domain.jobs.entities import Lane
+from fairlane.domain.jobs.entities import LANE_NAME_RULE, Lane, is_lane_name
 from fairlane.domain.scheduling.capacity import Capacity, LaneRoom, Mode
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import ConfigurationError
@@ -13,7 +13,6 @@ DEFAULT_JOBS_AT_ONCE: Final = 50
 """How many jobs a worker runs at once when nothing is set."""
 
 _PERCENT: Final = 100
-_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _AMOUNT: Final = re.compile(r"(\d+)(%?)")
 
 _LANE_FORM: Final = {
@@ -24,11 +23,6 @@ _COMPUTE_FORM: Final = {
     Mode.FIFO: "a number of jobs, such as 2",
     Mode.WEIGHTED: "a percent of the worker's CPU and memory, such as 50%",
 }
-
-
-def is_lane_name(name: str) -> bool:
-    """Tell whether a lane can have this name."""
-    return _NAME.fullmatch(name) is not None
 
 
 def read_capacity(
@@ -85,10 +79,7 @@ def _rooms(text: str, mode: Mode, total: Resources) -> Iterator[tuple[str, LaneR
     for part in filter(None, (entry.strip() for entry in text.split(","))):
         name, colon, numbers = part.partition(":")
         if not is_lane_name(name):
-            raise ConfigurationError(
-                f"lanes has {part!r}. A lane's name has up to 64 letters, digits, "
-                "'-', '_' and '.', and starts with a letter or digit."
-            )
+            raise ConfigurationError(f"lanes has {part!r}. {LANE_NAME_RULE}")
         if name in seen:
             raise ConfigurationError(f"lanes names {name!r} twice.")
         seen.add(name)

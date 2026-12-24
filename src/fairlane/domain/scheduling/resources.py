@@ -1,7 +1,9 @@
 """Amounts of CPU, memory and concurrency."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import reduce
 from typing import Final
 
 from fairlane.errors import InvalidResourcesError
@@ -89,3 +91,9 @@ class Resources:
     def fits(self, available: "Resources") -> bool:
         """Tell whether ``available`` covers this amount."""
         return not self.shortage(available)
+
+
+def least(amounts: Iterable[Resources]) -> Resources:
+    """Return the smallest amount of each dimension, or nothing when there are no amounts."""
+    found = list(amounts)
+    return reduce(Resources.least, found) if found else Resources()

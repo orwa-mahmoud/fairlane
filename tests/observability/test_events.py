@@ -14,7 +14,7 @@ from fairlane.domain.jobs.entities import JobEvent, Lane
 from fairlane.errors import JobFailedError
 from support.databases import Database
 from support.jobs import Message
-from support.workers import STANDARD_ROLE, finished
+from support.workers import finished, own
 
 
 @pytest_asyncio.fixture
@@ -40,7 +40,7 @@ def define(seconds: float = 0.0) -> JobRegistry:
 async def run(client: Client, jobs: JobRegistry, texts: list[str], *observers: Observer) -> None:
     """Run one job per text to its end with the given observers."""
     definition = jobs.resolve("send", 1)
-    worker = Worker(client, jobs, role=STANDARD_ROLE, name="w", observers=observers)
+    worker = Worker(client, jobs, settings=own(client), name="w", observers=observers)
     task = asyncio.create_task(worker.run())
     for text in texts:
         submitted = await client.enqueue(

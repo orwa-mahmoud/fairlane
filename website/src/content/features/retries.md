@@ -35,9 +35,7 @@ class Sync:
     "sync-account",
     Sync,
     max_attempts=8,
-    retry=RetryPolicy(
-        first_delay_seconds=5, multiplier=3, longest_delay_seconds=3600
-    ),
+    retry=RetryPolicy(first_delay_seconds=5, multiplier=3, longest_delay_seconds=3600),
 )
 async def sync_account(context: JobContext, sync: Sync) -> None:
     response = await http.get(f"https://api.example.com/accounts/{sync.account}")

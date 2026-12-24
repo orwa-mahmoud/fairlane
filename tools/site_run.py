@@ -21,15 +21,14 @@ from fairlane import (
     JobContext,
     JobRegistry,
     Lane,
-    Resources,
+    Settings,
     Worker,
-    WorkerBudget,
-    WorkerRole,
 )
 from fairlane.domain.jobs.registration import JobDefinition
 
 SECONDS = 8.0
 BACKLOG = 1500
+SLOTS = 12
 TENANTS = ("globex", "initech", "acme")
 
 jobs = JobRegistry()
@@ -83,17 +82,17 @@ async def _run(context: JobContext, work: Work, lane: Lane) -> None:
     recording.runs.append(Run(context.tenant, lane.value, submitted, started, recording.now()))
 
 
-@jobs.job("reply", Work, lane=Lane.INTERACTIVE)
+@jobs.job("reply", Work, cpu_millicores=100, memory_mib=100, lane=Lane.INTERACTIVE)
 async def reply(context: JobContext, work: Work) -> None:
     await _run(context, work, Lane.INTERACTIVE)
 
 
-@jobs.job("export", Work, lane=Lane.STANDARD)
+@jobs.job("export", Work, cpu_millicores=100, memory_mib=100, lane=Lane.STANDARD)
 async def export(context: JobContext, work: Work) -> None:
     await _run(context, work, Lane.STANDARD)
 
 
-@jobs.job("report", Work, lane=Lane.HEAVY)
+@jobs.job("report", Work, cpu_millicores=100, memory_mib=100, lane=Lane.HEAVY)
 async def report(context: JobContext, work: Work) -> None:
     await _run(context, work, Lane.HEAVY)
 
@@ -104,8 +103,8 @@ def export_seconds(number: int) -> float:
 
 
 async def record(path: Path) -> dict[str, Any]:
-    limit = Resources(cpu_millicores=16000, memory_mib=16384, tasks=12, processes=1)
-    role = WorkerRole.shared(WorkerBudget(limit=limit))
+    room = 100 * SLOTS
+    settings = Settings(cpu_millicores=room, memory_mib=room, lanes="interactive:20%-100%")
     async with Client.connect(f"sqlite:///{path}") as client:
         await client.migrate()
         for number in range(BACKLOG):
@@ -129,7 +128,7 @@ async def record(path: Path) -> dict[str, Any]:
             for number in range(16)
         ]
 
-        worker = Worker(client, jobs, role=role)
+        worker = Worker(client, jobs, settings=settings)
         recording.zero = time.monotonic()
         running = asyncio.create_task(worker.run())
         async with asyncio.TaskGroup() as group:
@@ -143,7 +142,7 @@ async def record(path: Path) -> dict[str, Any]:
             "version": version("fairlane"),
             "database": "SQLite",
             "seconds": SECONDS,
-            "slots": role.budget.usable.tasks,
+            "slots": SLOTS,
             "backlog": BACKLOG,
             "runs": [asdict(run) for run in sorted(shown, key=lambda run: run.started)],
         }

@@ -9,7 +9,7 @@ from fairlane.errors import SchemaError, StoreError
 from fairlane.infrastructure.persistence import schema, sql_store
 from support.databases import Database
 from support.jobs import Message, registry, reply
-from support.workers import STANDARD_ROLE, finished, running
+from support.workers import finished, own, running
 
 ADD_COLUMN = "ALTER TABLE fairlane_history ADD extra {number} DEFAULT 5 NOT NULL"
 
@@ -90,7 +90,7 @@ async def test_worker_with_another_schema_touches_nothing(
         await client.migrate()
         monkeypatch.undo()
     with pytest.raises(SchemaError, match="Upgrade Fairlane" if newer else "fairlane migrate"):
-        await Worker(client, registry, role=STANDARD_ROLE).run()
+        await Worker(client, registry, settings=own(client)).run()
     job = await client.get(submitted.job_id, tenant="acme")
     assert job is not None
     assert (job.state, job.attempts) == (JobState.WAITING, 0)
@@ -99,4 +99,4 @@ async def test_worker_with_another_schema_touches_nothing(
 async def test_empty_database_is_reported_before_work_starts(database: Database) -> None:
     async with Client.connect(database.url) as client:
         with pytest.raises(SchemaError, match="fairlane migrate"):
-            await Worker(client, registry, role=STANDARD_ROLE).run()
+            await Worker(client, registry, settings=own(client)).run()
