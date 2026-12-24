@@ -306,6 +306,31 @@ async def test_failed_send_is_retried_only_when_it_certainly_did_not_happen(
     assert resolved.state is JobState.SUCCEEDED
 
 
+async def test_step_that_ends_leaves_the_one_beside_it_unconfirmed(client: Client) -> None:
+    jobs = JobRegistry()
+
+    async def handler(context: JobContext) -> None:
+        charged = asyncio.Event()
+
+        async def charge() -> None:
+            charged.set()
+            await asyncio.Event().wait()
+
+        async def notify() -> None:
+            await charged.wait()
+
+        charging = asyncio.create_task(context.step("charge", charge, repeatable=False))
+        await context.step("notify", notify, repeatable=False)
+        charging.cancel()
+        raise ConnectionError
+
+    task = define(jobs, handler, attempts=1)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert job.state is JobState.UNCERTAIN
+
+
 async def test_finished_step_is_not_repeated_by_a_later_attempt(client: Client) -> None:
     jobs = JobRegistry()
     downloads = 0
