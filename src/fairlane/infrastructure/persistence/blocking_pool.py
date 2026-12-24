@@ -2,12 +2,14 @@
 
 import asyncio
 import logging
+import os
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Any, Protocol
 
 from fairlane._finish import finish
+from fairlane.errors import StoreError
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 
 logger = logging.getLogger("fairlane.store")
@@ -52,6 +54,7 @@ class BlockingPool[ConnectionT: BlockingConnection]:
         self._connect = connect
         self.gate = ConnectionGate(size)
         self._idle: list[Lent[ConnectionT]] = []
+        self._process = os.getpid()
 
     @property
     def in_use(self) -> int:
@@ -61,6 +64,7 @@ class BlockingPool[ConnectionT: BlockingConnection]:
     @asynccontextmanager
     async def lend(self, *, urgent: bool = False) -> AsyncIterator[Lent[ConnectionT]]:
         """Lend a connection. One that could not roll back is closed instead of reused."""
+        self._require_own_process()
         async with self.gate.enter(urgent=urgent):
             lent = self._idle.pop() if self._idle else await self._open()
             try:
@@ -97,8 +101,19 @@ class BlockingPool[ConnectionT: BlockingConnection]:
         return False
 
     async def close(self) -> None:
+        self._require_own_process()
         while self._idle:
             await self._idle.pop().close()
+
+    def _require_own_process(self) -> None:
+        """Refuse connections that were opened before a fork, which leaves their threads behind."""
+        if not self._idle:
+            self._process = os.getpid()
+        elif self._process != os.getpid():
+            raise StoreError(
+                "This client was used before its process was forked, as a web server does that "
+                "loads the application first. Open a client in each process with Client.connect."
+            )
 
     async def _open(self) -> Lent[ConnectionT]:
         thread = ThreadPoolExecutor(1, thread_name_prefix="fairlane-database")

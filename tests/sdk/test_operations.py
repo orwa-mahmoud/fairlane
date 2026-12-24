@@ -3,6 +3,7 @@
 import asyncio
 import itertools
 import logging
+import os
 from typing import Any
 
 import pytest
@@ -116,6 +117,18 @@ async def test_wait_with_long_pauses_finds_a_job_that_ended_within_its_time(
         monkeypatch.setattr(client.store, "get", read_and_end_the_job_after_the_seventh_look)
         done = await client.wait(job_id, timeout_seconds=1.2)
     assert done.state is JobState.SUCCEEDED
+
+
+@pytest.mark.engine("sqlite", "sqlserver")
+async def test_use_of_a_client_after_a_fork_is_named_as_the_mistake(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as forked:
+        forked.setattr(os, "getpid", lambda: 0)
+        for use in (client.jobs, client.close):
+            with pytest.raises(StoreError, match="forked"):
+                await use()
+    assert await client.jobs() == []
 
 
 @pytest.mark.engine("postgres", "mysql")
