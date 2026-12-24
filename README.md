@@ -15,6 +15,8 @@ Background jobs for asyncio that are fair to every tenant, kept in your own SQL 
 - **One tenant cannot block the rest.** Give each a
   [limit by its plan](https://fairlane.orwamahmoud.com/features/tenant-limits/): free runs 2, pro
   runs 20. With CPU and memory set, tenants also take turns.
+  [PostgreSQL itself](https://fairlane.orwamahmoud.com/docs/databases/#let-postgresql-keep-tenants-apart)
+  can keep their rows apart.
 - **Start with one number, or none.** 50 jobs run at once until you change it, and a worker can
   [take the size of its server](https://fairlane.orwamahmoud.com/features/resource-budgets/).
   [Your own function](https://fairlane.orwamahmoud.com/features/choosing-the-next-job/#your-own-rule)

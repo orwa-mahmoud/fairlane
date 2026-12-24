@@ -171,9 +171,10 @@
     {
      "name": "migrate",
      "text": [
-      "Create or upgrade Fairlane's tables."
+      "Create or upgrade Fairlane's tables.",
+      "On PostgreSQL, ``guard`` makes the database show one of its users only the rows of the tenant that the transaction names. It stays in force, and every later call completes it on new tables, also without ``guard``."
      ],
-     "signature": "await migrate() -> None"
+     "signature": "await migrate(*, guard: TenantGuard | None = None) -> None"
     },
     {
      "name": "enqueue",
@@ -2080,6 +2081,32 @@
    "methods": []
   },
   {
+   "name": "TenantGuard",
+   "text": [
+    "Shows one database user only the rows of the tenant that its transaction names.",
+    "Pass it to ``Client.migrate``. Only PostgreSQL can do it."
+   ],
+   "fields": [
+    {
+     "name": "user",
+     "type": "str",
+     "text": "The database user to guard. It must exist and must not own the tables."
+    },
+    {
+     "name": "setting",
+     "type": "str",
+     "text": "The PostgreSQL setting that names the tenant, such as ``app.tenant``."
+    },
+    {
+     "name": "unset_means_all",
+     "type": "bool",
+     "text": "What the user sees while the setting is not set or empty: nothing, or every tenant.",
+     "default": "False"
+    }
+   ],
+   "methods": []
+  },
+  {
    "name": "TenantRule",
    "text": [
     "What one tenant gets. A limit that is not set does not apply.",
@@ -3007,7 +3034,25 @@
    "text": [
     "create or upgrade the tables"
    ],
-   "options": []
+   "options": [
+    {
+     "name": "--guard-user",
+     "text": "the database user who sees one tenant at a time",
+     "required": false,
+     "value": "USER"
+    },
+    {
+     "name": "--guard-setting",
+     "text": "the setting in which a transaction names its tenant, such as app.tenant",
+     "required": false,
+     "value": "NAME"
+    },
+    {
+     "name": "--unset-means-all",
+     "text": "show every tenant while the setting is not set or empty, instead of nothing",
+     "required": false
+    }
+   ]
   },
   {
    "name": "fairlane check",

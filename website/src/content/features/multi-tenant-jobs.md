@@ -68,9 +68,21 @@ Every workspace can have a `weekly-report` on Monday at eight in its own time zo
 No. All tenants share one queue, and [a limit or turns](/features/tenant-fairness/) keep one from holding up the others. To separate kinds of work, such as replies and exports, use
 [lanes](/features/priority-lanes/).
 
+## Can the database keep them apart?
+
+Yes, on PostgreSQL. A guarded database user sees only the rows of the tenant that its transaction names, also in your own SQL:
+
+```sh
+fairlane migrate --guard-user app --guard-setting app.tenant
+```
+
+A transaction that forgets the tenant sees nothing. [The guide](/docs/databases/#let-postgresql-keep-tenants-apart) shows how to create the
+user, and which one the workers use.
+
 ## What is not separated
 
-- **Access to the database.** Tenants are separated by name only. Code that can reach the database can reach every tenant.
+- **Access to the database.** Without that guard, tenants are separated by name only, and code that can reach the database can reach every
+  tenant.
 - **Storage.** The jobs of all tenants are in the same tables, and payloads are readable JSON. A tenant that must be fully apart needs a database and
   workers of its own.
 - **Users of one tenant.** They share its limit and its turn. [What should I use as the tenant?](/features/tenant-fairness/#what-should-i-use-as-the-tenant)

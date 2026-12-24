@@ -39,6 +39,15 @@ client = Client.connect(url, pool=my_pool)
 An asyncpg pool that you pass in stays yours and stays open. It needs at least two connections. Without one, a
 client opens at most `FAIRLANE_POOL_SIZE` connections, five by default. Each worker opens one more, to listen.
 
+## Let the database keep tenants apart
+
+```sh
+fairlane migrate --guard-user app --guard-setting app.tenant
+```
+
+PostgreSQL then shows the user `app` only the rows of the tenant that its transaction names. It is off unless you ask for it.
+[The guide](/docs/databases/#let-postgresql-keep-tenants-apart) shows the rest.
+
 ## What to expect
 
 - A job from another process started after a median of 9 ms, because no poll is involved. Redis adds nothing
