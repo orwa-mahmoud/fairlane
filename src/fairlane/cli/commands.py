@@ -213,6 +213,8 @@ async def list_jobs(client: Client, arguments: Namespace) -> Answer:
     text = output.table(shown, _columns(arguments, JOB_COLUMNS))
     if more is not None:
         text += f"\n\nMore: --before {more}"
+    if not jobs:
+        text += _left_out(arguments)
     return Answer({"jobs": documents, "next_before": more}, text)
 
 
@@ -257,6 +259,8 @@ async def list_schedules(client: Client, arguments: Namespace) -> Answer:
     stored = await client.schedules(tenant=_scope(arguments))
     documents = [schedule_document(schedule) for schedule in stored]
     text = output.table(documents, _columns(arguments, SCHEDULE_COLUMNS))
+    if not stored:
+        text += _left_out(arguments)
     return Answer({"schedules": documents}, text)
 
 
@@ -335,6 +339,8 @@ async def clean_up(client: Client, arguments: Namespace) -> Answer:
     counts = asdict(await act(retention, tenant=_scope(arguments)))
     lead = "Deleted" if arguments.delete else "Would delete (repeat with --delete)"
     text = f"{lead}: " + ", ".join(f"{count} {name}" for name, count in counts.items())
+    if not any(counts.values()):
+        text += _left_out(arguments)
     return Answer({**counts, "deleted": arguments.delete}, text)
 
 
@@ -430,6 +436,13 @@ def load_registry(path: str) -> JobRegistry:
 
 def _scope(arguments: Namespace) -> str | All | None:
     return ALL if arguments.all_tenants else arguments.tenant
+
+
+def _left_out(arguments: Namespace) -> str:
+    """Say after an empty answer that the work of tenants was not looked at."""
+    if _scope(arguments) is not None:
+        return ""
+    return "\nThis covers only work without a tenant. For the rest give --tenant or --all-tenants."
 
 
 def _columns(arguments: Namespace, columns: Sequence[str]) -> Sequence[str]:

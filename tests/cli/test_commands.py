@@ -397,6 +397,23 @@ async def test_jobs_without_a_tenant_are_operated_apart(operator: Operator) -> N
     assert (await operator.ok(*cleanup, "--all-tenants"))["failed"] == 1
 
 
+async def test_empty_answer_says_that_the_work_of_tenants_was_left_out(operator: Operator) -> None:
+    job = await operator.ok("enqueue", JOBS, "post", '{"flag": ""}', *TENANT)
+    await operator.ok("cancel", job["job_id"], *TENANT, *ORLA)
+
+    async def says(*command: str) -> bool:
+        process = await operator.start(*command)
+        async with asyncio.timeout(DEADLINE_SECONDS):
+            out, _ = await process.communicate()
+        assert process.returncode == 0
+        return b"--all-tenants" in out
+
+    for command in (("list",), ("schedules", "list"), ("cleanup", "--failed-days", "0")):
+        assert await says(*command)
+        assert not await says(*command, "--tenant", "globex")
+        assert not await says(*command, "--all-tenants")
+
+
 async def test_schedules_are_managed_by_name(operator: Operator, client: Client) -> None:
     await client.schedule(
         reply, Message("a"), name="daily", tenant="acme", rule="0 9 * * *", zone="Asia/Dubai"
