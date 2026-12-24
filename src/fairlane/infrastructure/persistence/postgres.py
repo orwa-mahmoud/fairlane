@@ -225,6 +225,8 @@ class PostgresStore(SqlStore):
     # Adding zero keeps PostgreSQL from walking the whole table in order of its primary key, which
     # it prefers when it expects to meet a matching row soon.
     lowest_sequence = "MIN(sequence + 0)"
+    # One array is one value, so the statement is the same for any number of kinds.
+    kind_is_one_of = "j.kind = ANY(?)"
     sqlalchemy_driver = SharedDriver(
         "postgresql+asyncpg", in_transaction=lambda connection: connection.is_in_transaction()
     )
@@ -307,6 +309,10 @@ class PostgresStore(SqlStore):
                 connection.transaction(isolation="read_committed"),
             ):
                 yield _Session(connection)
+
+    @override
+    def _names(self, names: Sequence[str]) -> object:
+        return list(names)
 
     @override
     def _write_once(self) -> AbstractAsyncContextManager[Session]:

@@ -68,6 +68,8 @@ class _Search:
     tenant: str | None = None
     """The tenant whose jobs are looked for, or None for those of all tenants."""
     kinds: _Kinds
+    handled: _Part
+    """The condition for a job of one of these kinds."""
     wanted: int
     """How many candidates are enough."""
     found: dict[int, Row] = field(default_factory=dict)
@@ -78,12 +80,10 @@ class _Search:
     @property
     def scope(self) -> _Part:
         """The condition for the jobs this search may find."""
-        handled = " OR ".join(["j.kind = ? AND j.payload_version = ?"] * len(self.kinds))
-        kinds = tuple(part for kind in self.kinds for part in kind)
+        handled, kinds = self.handled
         if self.tenant is None:
-            return _IN_LANE + " AND (" + handled + ")", (self.lane, *kinds)
-        text = _IN_LANE + _OF_TENANT + " AND (" + handled + ")"
-        return text, (self.lane, self.tenant, *kinds)
+            return _IN_LANE + handled, (self.lane, *kinds)
+        return _IN_LANE + _OF_TENANT + handled, (self.lane, self.tenant, *kinds)
 
     def pages(self, hint: str) -> list[_Part]:
         """Return the reads of the next page."""
@@ -214,6 +214,8 @@ class CandidateQueries(SqlBase):
     use the index for it."""
     lowest_sequence: ClassVar[str] = "MIN(sequence)"
     """The first waiting job of an ordering key, written so that the index answers it."""
+    kind_is_one_of: ClassVar[str] = "j.kind IN (?)"
+    """The condition for a job whose kind is in a list."""
 
     async def _candidates(
         self, session: Session, work: WorkFilter, tenants: Sequence[Row], room: int
@@ -223,26 +225,52 @@ class CandidateQueries(SqlBase):
             return []
         # Together the tenants fill the room. If some have too few jobs, the next round goes on.
         wanted = max(JOBS_PER_TENANT, ceil(min(room, LARGEST_GROUP) / len(tenants)))
+        groups = [(kinds, self._handled(kinds)) for kinds in work.kinds]
         return await self._find(
             session,
             [
-                _OfTenant(lane=row["lane"], tenant=row["tenant"], kinds=kinds, wanted=wanted)
+                _OfTenant(
+                    lane=row["lane"],
+                    tenant=row["tenant"],
+                    kinds=kinds,
+                    handled=handled,
+                    wanted=wanted,
+                )
                 for row in tenants
-                for kinds in work.kinds
+                for kinds, handled in groups
             ],
         )
 
     async def _first_in(self, session: Session, work: WorkFilter, room: int) -> list[Candidate]:
         """Find the jobs that come first over all tenants."""
         wanted = max(JOBS_PER_TENANT, min(room, LARGEST_GROUP))
+        groups = [(kinds, self._handled(kinds)) for kinds in work.kinds]
         return await self._find(
             session,
             [
-                _FirstIn(lane=lane, kinds=kinds, wanted=wanted)
+                _FirstIn(lane=lane, kinds=kinds, handled=handled, wanted=wanted)
                 for lane in work.lanes
-                for kinds in work.kinds
+                for kinds, handled in groups
             ],
         )
+
+    def _handled(self, kinds: _Kinds) -> _Part:
+        """Return the condition for a job of one of these kinds.
+
+        Most kinds share a payload version, so this is one list of names, or a few. A pair of
+        conditions for each kind would be compared one after another with every job.
+        """
+        by_version: dict[int, list[str]] = {}
+        for kind, version in kinds:
+            by_version.setdefault(version, []).append(kind)
+        one_version = "j.payload_version = ? AND " + self.kind_is_one_of
+        text = " AND (" + " OR ".join([one_version] * len(by_version)) + ")"
+        values = ((version, self._names(names)) for version, names in by_version.items())
+        return text, tuple(value for pair in values for value in pair)
+
+    def _names(self, names: Sequence[str]) -> object:
+        """Return the value that ``kind_is_one_of`` takes."""
+        return tuple(names)
 
     async def _find(self, session: Session, searches: Sequence[_Search]) -> list[Candidate]:
         while open_searches := [search for search in searches if not search.finished]:
