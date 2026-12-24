@@ -7,7 +7,8 @@ from typing import Any
 import pytest
 
 from fairlane import Client, JobContext, JobEvent, JobRegistry, JobState, RetryPolicy
-from fairlane.errors import StoreError
+from fairlane.domain.events import AttemptEnded, WorkerEvent
+from fairlane.errors import ConfigurationError, FairlaneError, StoreError
 from support.databases import Database
 from support.effects import add_effect, create_effects, effects
 from support.jobs import Message
@@ -38,6 +39,39 @@ async def test_the_change_and_the_end_are_stored_together(
     assert await effects(database) == [job.job_id]
     events = [entry.event for entry in await client.history(job.job_id, tenant="acme")]
     assert events == [JobEvent.SUCCEEDED]
+
+
+async def test_a_second_end_is_refused_and_the_first_one_stays(
+    client: Client, database: Database
+) -> None:
+    jobs = JobRegistry()
+    add = jobs.writes("add-effect")(add_effect)
+    outcomes: list[JobEvent] = []
+    refusals: list[FairlaneError] = []
+    went_on: list[str] = []
+
+    def note(event: WorkerEvent) -> None:
+        if isinstance(event, AttemptEnded):
+            outcomes.append(event.outcome)
+
+    @jobs.job("pay", Message, retry=AT_ONCE)
+    async def pay(context: JobContext, payload: Message) -> None:
+        await context.finish(add, context.job_id)
+        try:
+            await context.finish(add, context.job_id)
+        except FairlaneError as exc:
+            refusals.append(exc)
+        await asyncio.sleep(0)
+        went_on.append(context.job_id)
+
+    await create_effects(database)
+    async with running(client, jobs, observers=[note]):
+        job = await client.enqueue(pay, Message("a"), tenant="acme")
+        await finished(client, job.job_id)
+    assert await effects(database) == [job.job_id]
+    assert outcomes == [JobEvent.SUCCEEDED]
+    assert [type(refusal) for refusal in refusals] == [ConfigurationError]
+    assert went_on == [job.job_id]
 
 
 async def test_a_lost_answer_does_not_repeat_the_change(

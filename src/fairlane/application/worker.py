@@ -43,7 +43,7 @@ from fairlane.domain.scheduling.picker import Picker
 from fairlane.domain.scheduling.ports import SchedulingPolicy
 from fairlane.domain.scheduling.resources import least
 from fairlane.domain.workers import WorkerReport
-from fairlane.errors import StoreError
+from fairlane.errors import ConfigurationError, StoreError
 
 logger = logging.getLogger("fairlane.worker")
 
@@ -529,6 +529,10 @@ class WorkerRunner:
         arguments: Sequence[object],
         keywords: Mapping[str, object],
     ) -> ResultT:
+        if job.id in self._finished:
+            raise ConfigurationError(
+                f"Job {job.id} has ended with an earlier finish. A handler can call it once."
+            )
         definition = self._registry.resolve(job.submission.kind, job.submission.payload_version)
         progress = self._progress.newest(job.id)
 
