@@ -2,7 +2,7 @@
 
 Background jobs for asyncio that are fair to every tenant, kept in your own SQL database.
 
-![Company A sends 1,500 jobs. Jobs of companies B and C still get their turn: a quick reply starts after 3 to 8 ms, company B's export after 128 ms and company C's long report after 7 ms.](https://raw.githubusercontent.com/orwa-mahmoud/fairlane/main/.github/images/fair-turns.gif)
+![Company A sends 1,500 jobs. Jobs of companies B and C still get their turn: a quick reply starts after 3 to 11 ms, company B's export after 117 ms and company C's long report after 4 ms.](https://raw.githubusercontent.com/orwa-mahmoud/fairlane/main/.github/images/fair-turns.gif)
 
 *One worker with its CPU and memory set, and room kept for replies and for long reports.*
 
@@ -101,7 +101,7 @@ fairlane show JOB_ID --tenant acme --content
 
 `fairlane[redis]` adds wake-ups through Redis to any of them.
 
-**Status:** version 0.1 is verified on SQLite, PostgreSQL 17, MySQL 8.4 and SQL Server 2022, with
+**Status:** version 0.2 is verified on SQLite, PostgreSQL 17, MySQL 8.4 and SQL Server 2022, with
 and without Redis. The [database guide](https://fairlane.orwamahmoud.com/docs/databases/) says what differs between them.
 
 ## Learn more

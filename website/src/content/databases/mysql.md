@@ -17,7 +17,7 @@ export FAIRLANE_DATABASE_URL="mysql://user:password@host/database?encrypt=yes"
 fairlane migrate
 ```
 
-Fairlane needs MySQL 8.0.17 or newer. Version 0.1 is verified on MySQL 8.4.
+Fairlane needs MySQL 8.0.17 or newer. Version 0.2 is verified on MySQL 8.4.
 
 ## Encrypt the connection
 

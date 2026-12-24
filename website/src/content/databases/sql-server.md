@@ -17,7 +17,7 @@ export FAIRLANE_DATABASE_URL=sqlserver://user:password@host/database
 fairlane migrate
 ```
 
-Fairlane needs SQL Server 2019 or newer. Version 0.1 is verified on SQL Server 2022. The extra brings
+Fairlane needs SQL Server 2019 or newer. Version 0.2 is verified on SQL Server 2022. The extra brings
 Microsoft's ODBC driver, which comes under Microsoft's own license terms and needs
 [OpenSSL on macOS and libltdl and Kerberos libraries on Linux](https://learn.microsoft.com/en-us/sql/connect/python/mssql-python/installation?view=sql-server-ver17).
 

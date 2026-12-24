@@ -3,7 +3,7 @@
 Jobs, leases, schedules and history live in tables whose names start with `fairlane_`. Create them
 with `fairlane migrate`.
 
-Version 0.1 is verified on SQLite, PostgreSQL 17, MySQL 8.4 and SQL Server 2022, with and without
+Version 0.2 is verified on SQLite, PostgreSQL 17, MySQL 8.4 and SQL Server 2022, with and without
 Redis.
 
 | | SQLite | PostgreSQL | MySQL | SQL Server |

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-24)
 
 A worker is set up with one number, or with its CPU and memory. **This release changes how workers
 are set up**, so read [how to move from 0.1](#move-from-01-to-02) first.
