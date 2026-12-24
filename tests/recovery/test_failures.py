@@ -181,6 +181,41 @@ async def test_every_error_gives_its_job_a_code(
     assert job.attempts == (1 if job.state is JobState.UNCERTAIN else 2)
 
 
+class DeclinedError(JobFailedError):
+    """Leaves out the call of ``super().__init__``, which Python allows."""
+
+    def __init__(self, card: str) -> None:
+        self.card = card
+
+
+class NamelessError(JobFailedError):
+    def __str__(self) -> str:
+        raise LookupError("no text")
+
+
+@pytest.mark.parametrize(
+    ("error", "note"),
+    [
+        (DeclinedError("4242"), "DeclinedError: 4242"),
+        (NamelessError("x"), "NamelessError: The error could not be turned into text."),
+    ],
+)
+async def test_an_error_class_with_a_mistake_ends_the_attempt(
+    client: Client, error: JobFailedError, note: str
+) -> None:
+    jobs = JobRegistry()
+
+    async def handler(context: JobContext) -> None:
+        raise error
+
+    task = define(jobs, handler, attempts=1)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.outcome.error) == (JobState.FAILED, note)
+    assert job.outcome.error_code == type(error).__name__
+
+
 @pytest.mark.parametrize("wait", [3e11, math.inf, math.nan, "soon"])
 async def test_any_wait_that_a_handler_asks_for_ends_the_attempt(client: Client, wait: Any) -> None:
     """For example a wait in the wrong unit, taken from the answer of another service."""

@@ -154,6 +154,11 @@ class JobFailedError(FairlaneError):
     error's class.
     """
 
+    # A class of the application may leave out the call of this one's __init__.
+    code: str | None = None
+    retry: bool = True
+    retry_after_seconds: float | None = None
+
     def __init__(
         self,
         message: str,
