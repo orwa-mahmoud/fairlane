@@ -166,16 +166,17 @@ class WorkerRunner:
         """Work until stopped, then drain. Nothing is touched when the schema does not fit."""
         await self._store.check_schema()
         self._events.start()
-        await self._report()
-        background: list[asyncio.Task[Any]] = [
-            asyncio.create_task(self._keep_reporting()),
-            asyncio.create_task(self._leases.run()),
-            asyncio.create_task(self._progress.run()),
-            asyncio.create_task(self._store.listen(self._signal.wake)),
-        ]
-        if self._transport is not None:
-            background.append(asyncio.create_task(self._transport.listen(self._signal.wake)))
+        background: list[asyncio.Task[Any]] = []
         try:
+            await self._report()
+            background += [
+                asyncio.create_task(self._keep_reporting()),
+                asyncio.create_task(self._leases.run()),
+                asyncio.create_task(self._progress.run()),
+                asyncio.create_task(self._store.listen(self._signal.wake)),
+            ]
+            if self._transport is not None:
+                background.append(asyncio.create_task(self._transport.listen(self._signal.wake)))
             while not self.stopping:
                 await self._signal.wait(await self._round())
             await self._drain()

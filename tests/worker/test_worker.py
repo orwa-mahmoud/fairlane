@@ -23,6 +23,7 @@ from fairlane import (
     Worker,
 )
 from fairlane.application import progress
+from fairlane.domain.workers import WorkerReport
 from fairlane.errors import InvalidJobError, StoreBusyError
 from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 from support.databases import SqliteDatabase
@@ -341,6 +342,28 @@ async def test_cancelled_worker_returns_jobs_and_connections(
     assert job is not None
     assert (job.state, job.lease) == (JobState.WAITING, None)
     assert pool.in_use == 0
+
+
+async def test_worker_cancelled_while_it_starts_is_not_listed(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An application may stop before its worker has read the queue for the first time."""
+    report, listed = client.store.report_worker, asyncio.Event()
+
+    async def slowly(said: WorkerReport, *, next_in_seconds: float) -> None:
+        await report(said, next_in_seconds=next_in_seconds)
+        listed.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(client.store, "report_worker", slowly)
+    task = asyncio.create_task(Worker(client, JobRegistry()).run())
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        await listed.wait()
+    assert len(await client.workers()) == 1
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await client.workers() == []
 
 
 async def test_payload_stays_out_of_failure_logs(
