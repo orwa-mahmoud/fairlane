@@ -467,7 +467,7 @@ dialog .coming.wrong { color: var(--_bad); }
   tbody tr:last-child { border-bottom: 0; }
   td, :is(th, td):first-child, :is(th, td):last-child { display: block; width: auto; height: auto; padding: 0; border: 0; text-align: start; }
   tr:has([aria-expanded="true"]) td:first-child { box-shadow: none; }
-  .jobs .is-job { order: -1; flex: 1 1 calc(100% - 3rem); }
+  .jobs .is-job { order: -1; flex: 1 1 calc(100% - 3rem); min-width: 0; }
   .jobs .is-choice { order: -2; }
   .jobs:has(.is-choice) .is-state { padding-inline-start: 2.125rem; }
   td:is(.is-choice, .is-state, .is-tenant, .is-owner, .is-when) { width: auto; }
