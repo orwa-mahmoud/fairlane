@@ -419,6 +419,31 @@ async def test_worker_ends_with_an_error_in_what_it_does_beside_its_jobs(
     assert given_back.state is JobState.WAITING
 
 
+async def test_error_in_looking_for_cancellations_ends_a_drain(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs, began, asked = JobRegistry(), asyncio.Event(), asyncio.Event()
+
+    @jobs.job("long", Message)
+    async def long(context: JobContext, payload: Message) -> None:
+        began.set()
+        await asked.wait()
+
+    async def fail(_: str) -> None:
+        asked.set()
+        raise RuntimeError("a mistake in the driver")
+
+    await client.enqueue(long, Message("a"))
+    worker = Worker(client, jobs, settings=own(client, poll_seconds=60))
+    task = asyncio.create_task(worker.run())
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        await began.wait()
+        monkeypatch.setattr(client.store, "cancel_requests", fail)
+        worker.stop()
+        with pytest.raises(RuntimeError, match="mistake"):
+            await task
+
+
 async def test_worker_that_cannot_listen_goes_on(
     client: Client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

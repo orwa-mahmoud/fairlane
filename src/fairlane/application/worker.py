@@ -495,6 +495,7 @@ class WorkerRunner:
         cancelling = asyncio.create_task(self._keep_stopping_cancelled())
         try:
             await asyncio.wait(self._tasks.values(), timeout=self._options.drain_seconds)
+            _raise_failure([cancelling])
         finally:
             cancelling.cancel()
             await asyncio.gather(cancelling, return_exceptions=True)
