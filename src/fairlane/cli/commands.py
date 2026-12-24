@@ -357,14 +357,10 @@ async def delete_tenant(client: Client, arguments: Namespace) -> Answer:
         raise ConfigurationError("Say who deletes the tenant with --actor.")
     again = arguments.confirm
     if again is None:
-        print(
+        again = _typed_line(
             f"This deletes {_tenant_counts(found)} of {tenant}, and cannot be undone.\n"
-            "Type the name of the tenant again: ",
-            end="",
-            file=sys.stderr,
-            flush=True,
+            "Type the name of the tenant again: "
         )
-        again = _typed_line()
     if again != tenant:
         raise ConfigurationError(
             "Nothing was deleted, because the name was not repeated exactly. Type it when asked, "
@@ -386,10 +382,11 @@ def _tenant_counts(counts: TenantDeletion) -> str:
     return ", ".join(f"{count} {name}" for name, count in named.items())
 
 
-def _typed_line() -> str:
-    """Read one line, which Ctrl+C ends as it would outside of the event loop."""
+def _typed_line(prompt: str) -> str:
+    """Ask for one line, which Ctrl+C ends as it would outside of the event loop."""
     before = signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
+        print(prompt, end="", file=sys.stderr, flush=True)
         return sys.stdin.readline().rstrip("\r\n")
     finally:
         signal.signal(signal.SIGINT, before)
