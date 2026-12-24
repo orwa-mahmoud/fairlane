@@ -126,6 +126,17 @@ A running job is not cancelled this way, because your open transaction would kee
 renewing its jobs. `cancel` raises `JobRunningError`. Commit first, then cancel without
 `connection`.
 
+## Cancel only what you saw
+
+`cancel` also asks a running job to stop. To leave a job alone that a worker has started since you
+read it, pass the `generation` you read. `cancel` then raises `StaleJobError` and the job goes on:
+
+```python
+job = await client.get(job_id, tenant="acme")
+...
+await client.cancel(job.id, tenant="acme", generation=job.generation, actor="orla")
+```
+
 ## Use the database in a handler
 
 A handler never holds a connection, so waiting for another service cannot exhaust the pool.

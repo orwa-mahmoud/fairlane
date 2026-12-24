@@ -341,6 +341,7 @@ class Client:
         job_id: str,
         *,
         tenant: str | None = None,
+        generation: int | None = None,
         actor: str,
         reason: str | None = None,
         connection: object | None = None,
@@ -352,13 +353,18 @@ class Client:
         ``running``, its ``cancel_requested`` is true and it becomes ``cancelled`` only once the
         handler has really stopped. A handler that finishes first keeps its result.
 
+        Pass the ``generation`` of the job as you read it to cancel only that version. If a worker
+        has started the job since, ``StaleJobError`` is raised and the job goes on.
+
         Pass ``connection`` to cancel the job together with your own writes: nothing happens to it
         if you roll back, and no worker starts it before you commit. Call ``wake`` after the
         commit. A job that is running raises ``JobRunningError``: cancel it after the commit,
         without ``connection``.
         """
         action = OperatorAction(actor=actor, reason=reason)
-        job = await self.store.cancel(job_id, tenant=tenant, action=action, connection=connection)
+        job = await self.store.cancel(
+            job_id, tenant=tenant, generation=generation, action=action, connection=connection
+        )
         await self._audit.record("cancel", job, action, connection=connection)
         return job
 

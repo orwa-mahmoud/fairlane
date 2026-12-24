@@ -9,6 +9,7 @@ import pytest_asyncio
 
 from fairlane import (
     Client,
+    Job,
     JobContext,
     JobEvent,
     JobRegistry,
@@ -193,6 +194,40 @@ async def test_cancelling_is_confirmed_only_after_the_handler_stops(client: Clie
     assert await events(client, job.id) == [JobEvent.CANCEL_REQUESTED, JobEvent.CANCELLED]
     with pytest.raises(InvalidTransitionError):
         await client.cancel(job.id, tenant="acme", actor="orla")
+
+
+async def test_cancelling_can_spare_a_job_that_started_since_it_was_read(client: Client) -> None:
+    jobs = JobRegistry()
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def handler(context: JobContext) -> None:
+        started.set()
+        await finish.wait()
+
+    task = define(jobs, handler)
+    unchanged, picked = [
+        await client.get(
+            (await client.enqueue(task, Message(text), tenant="acme")).job_id, tenant="acme"
+        )
+        for text in "ab"
+    ]
+    assert unchanged is not None
+    assert picked is not None
+
+    async def cancel(seen: Job) -> Job:
+        return await client.cancel(seen.id, tenant="acme", generation=seen.generation, actor="orla")
+
+    assert (await cancel(unchanged)).state is JobState.CANCELLED
+    async with running(client, jobs):
+        await started.wait()
+        with pytest.raises(StaleJobError):
+            await cancel(picked)
+        now = await client.get(picked.id, tenant="acme")
+        assert now is not None
+        assert (now.state, now.cancel_requested) == (JobState.RUNNING, False)
+        finish.set()
+        assert (await finished(client, picked.id)).state is JobState.SUCCEEDED
+    assert await events(client, picked.id) == [JobEvent.SUCCEEDED]
 
 
 async def test_shutdown_drains_then_returns_the_rest_uncounted(database: Database) -> None:

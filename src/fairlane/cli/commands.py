@@ -199,7 +199,11 @@ async def wait(client: Client, arguments: Namespace) -> Answer:
 
 async def cancel(client: Client, arguments: Namespace) -> Answer:
     job = await client.cancel(
-        arguments.job, tenant=arguments.tenant, actor=arguments.actor, reason=arguments.reason
+        arguments.job,
+        tenant=arguments.tenant,
+        generation=arguments.generation,
+        actor=arguments.actor,
+        reason=arguments.reason,
     )
     return _settled(job)
 

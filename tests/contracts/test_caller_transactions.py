@@ -221,6 +221,10 @@ async def test_a_running_job_is_refused_and_its_worker_keeps_all_its_jobs(
             await eventually(lambda: attempts == len(ids))
             with pytest.raises(JobRunningError, match="after the commit"):
                 await client.cancel(ids[0], tenant="acme", actor="orla", connection=mine.connection)
+            with pytest.raises(StaleJobError):
+                await client.cancel(
+                    ids[0], tenant="acme", generation=0, actor="orla", connection=mine.connection
+                )
             if not isinstance(database, SqliteDatabase):
                 await client.cancel(
                     bystander.id, tenant="acme", actor="orla", connection=mine.connection

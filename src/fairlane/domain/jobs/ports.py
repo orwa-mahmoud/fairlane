@@ -341,10 +341,13 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         job_id: str,
         *,
         tenant: str | None,
+        generation: int | None = None,
         action: OperatorAction,
         connection: object | None = None,
     ) -> Job:
         """Cancel a job that no worker holds, or ask the worker that runs it to stop.
+
+        With ``generation`` a job that changed since that was read is left alone.
 
         With ``connection`` this and the other operator actions join the caller's open
         transaction, as ``enqueue`` does. None of them then locks the row of a running job, not

@@ -240,7 +240,8 @@ class Job:
     attempt_limit: int = 1
     """Attempts allowed so far. An operator's retry raises it."""
     generation: int = 0
-    """Grows with every claim. ``retry`` and ``resolve`` use it to refuse a job that has changed."""
+    """Grows with every claim. ``retry`` and ``resolve`` use it to refuse a job that has changed,
+    and so does ``cancel`` when you pass it."""
     lease: Lease | None = None
     """The claim of the worker that runs it, or None."""
     cancel_requested: bool = False

@@ -215,7 +215,7 @@ def _add_jobs(group: "Group") -> None:
         "--timeout", type=float, metavar="SECONDS", help="how long to wait, for ever if left out"
     )
 
-    _actor(_job(group, "cancel", commands.cancel, "cancel a job"))
+    _version(_actor(_job(group, "cancel", commands.cancel, "cancel a job")), required=False)
     _version(_actor(_job(group, "retry", commands.retry, "give a failed job new attempts")))
     resolve = _job(group, "resolve", commands.resolve, "say what happened to an uncertain job")
     resolve.add_argument("outcome", choices=list(Resolution), help="what happened or what to do")
@@ -331,11 +331,11 @@ def _actor(command: ArgumentParser) -> ArgumentParser:
     return command
 
 
-def _version(command: ArgumentParser) -> ArgumentParser:
+def _version(command: ArgumentParser, *, required: bool = True) -> ArgumentParser:
     command.add_argument(
         "--generation",
         type=int,
-        required=True,
+        required=required,
         help="the generation 'show' printed, so that a job that changed since is left alone",
     )
     return command
