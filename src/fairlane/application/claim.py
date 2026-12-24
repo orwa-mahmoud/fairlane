@@ -40,7 +40,7 @@ MOST_HELD: Final = 500
 class Intake:
     """Matches ready jobs with free capacity.
 
-    The queue is read once per round and the decision is made without a connection. The chosen
+    The queue is read once per look and the decision is made without a connection. The chosen
     jobs are claimed together, in a separate short transaction that checks each choice again.
 
     A worker without a free slot may also claim jobs ahead. They are kept here and start without
@@ -89,7 +89,7 @@ class Intake:
         self._lane_started: dict[str, datetime] = {}
         self._refusals = 0
         self._likely_room = 0
-        """How many jobs the last round started, and the places it could not fill."""
+        """How many jobs the last look started, and the places it could not fill."""
         self.waiting: Counter[tuple[str, WaitReason]] = Counter()
         self.oldest_wait_seconds: dict[str, float] = {}
 
@@ -143,27 +143,8 @@ class Intake:
         room = max(self._ledger.places, self._likely_room) + self.wanted_ahead
         view = await self._read(room)
         self._viewed = _Moment(now=view.now, at=time.monotonic())
-        ended = self._ended
-        look = _Look(view, self._unfinished, ended)
-        rules = self._rules.of({candidate.tenant for candidate in look.waiting.values()})
-        while True:
-            load = self._load(view.now, rules, look.running, look.last_started, look.taken_keys)
-            decision = self._scheduler.pick(list(look.waiting.values()), load)
-            chosen = decision.starts[:LARGEST_GROUP]
-            early = self._choose_ahead(look.waiting, chosen, load)
-            if not (chosen or early):
-                break
-            claimed_at = time.monotonic()
-            jobs = await self._claim(chosen, early, ended, rules)
-            for _, job in look.settle(chosen, jobs):
-                look.begun += 1
-                self._lane_started[job.submission.lane] = view.now
-                start(job, claimed_at)
-            for candidate, job in look.settle(early, jobs):
-                self._ahead[job.id] = _Taken(candidate, job, claimed_at)
-                keep(job, claimed_at)
-            if len(jobs) == len(decision.starts) + len(early):
-                break  # Everything went as decided, so nothing else can start.
+        look = _Look(view, self._unfinished, self._ended)
+        decision = await self._start_from(look, start, keep)
         self._last_started = look.last_started
         self._likely_room = look.begun if look.waiting else look.begun + self._ledger.places
         self._remember(look.waiting, decision, view.now)
@@ -175,6 +156,33 @@ class Intake:
             refused=look.refused and not look.begun,
             due_in=due_in,
         )
+
+    async def _start_from(
+        self, look: "_Look", start: Callable[[Job, float], None], keep: Callable[[Job, float], None]
+    ) -> Decision:
+        """Choose and claim until nothing else in view may start, and return the last decision.
+
+        Another worker may take some of the chosen jobs first, which leaves room for others.
+        """
+        rules = self._rules.of({candidate.tenant for candidate in look.waiting.values()})
+        while True:
+            load = self._load(look.now, rules, look.running, look.last_started, look.taken_keys)
+            decision = self._scheduler.pick(list(look.waiting.values()), load)
+            chosen = decision.starts[:LARGEST_GROUP]
+            ahead = self._choose_ahead(look.waiting, chosen, load)
+            if not (chosen or ahead):
+                return decision
+            claimed_at = time.monotonic()
+            jobs = await self._claim(chosen, ahead, look.ended, rules)
+            for _, job in look.settle(chosen, jobs):
+                look.begun += 1
+                self._lane_started[job.submission.lane] = look.now
+                start(job, claimed_at)
+            for candidate, job in look.settle(ahead, jobs):
+                self._ahead[job.id] = _Taken(candidate, job, claimed_at)
+                keep(job, claimed_at)
+            if len(jobs) == len(decision.starts) + len(ahead):
+                return decision  # Everything went as decided, so nothing else can start.
 
     @property
     def _ended(self) -> Sequence[Job]:
@@ -193,15 +201,15 @@ class Intake:
         view = await self._store.ready(self._work, room=room)
         found = {candidate.job_id: candidate for candidate in self._sized(view.candidates)}
         last_started = dict(view.last_started)
-        work, usable, cut = self._work, 0, False
+        work, cut = self._work, False
         read_out: set[Scope] = set()
         for _ in range(READS_PER_LOOK):
             read_out.update(view.read_out)
-            usable, further = self._further(found.values(), view, room, read_out)
-            if further is None or further == work:
+            further = self._further(found.values(), view, room, read_out)
+            if further is None or further.work == work:
                 break
-            work = further
-            view = await self._store.ready(work, room=room - usable)
+            work = further.work
+            view = await self._store.ready(work, room=further.room)
             found |= {candidate.job_id: candidate for candidate in self._sized(view.candidates)}
             last_started |= view.last_started
         else:
@@ -221,8 +229,8 @@ class Intake:
         view: ReadyWork,
         room: int,
         read_out: Collection[Scope],
-    ) -> tuple[int, WorkFilter | None]:
-        """Return how many of the jobs found may start, and what else to look for.
+    ) -> "_Further | None":
+        """Say what else to look for, once as many of the jobs found as may start have a place.
 
         That is None when they fill every place or when nothing else waits that could start.
         ``read_out`` names the tenants and lanes in which no other job is left to find.
@@ -231,7 +239,7 @@ class Intake:
         seen = {(job.tenant, job.lane) for job in found}
         more = view.cut or (by_tenant and not seen <= set(read_out))
         if not more or not (self._rules.may_limit or by_tenant):
-            return 0, None
+            return None
         running = _in_progress(view.running, self._ended)
         tenants = {tenant for tenant, _ in running} | self._rules.failing
         rules = self._rules.of({candidate.tenant for candidate in found} | tenants)
@@ -248,13 +256,13 @@ class Intake:
         ]
         in_the_way = stuck or read_out  # Tenants in the view that others could take the place of.
         if outlook.usable >= room or not (in_the_way and lanes):
-            return outlook.usable, None
+            return None
         limited = [t for t, rule in rules.items() if rule is None or rule.has_limits]
         held_back = dict.fromkeys([*stuck, *limited, *(tenant for tenant, _ in read_out)])
         held = self._held(islice(held_back, MOST_HELD), lanes, outlook, read_out)
         further = replace(self._work, lanes=lanes, held=held)
         others = view.cut or any(further.kinds_of(*scope) for scope in held)
-        return outlook.usable, further if others else None
+        return _Further(further, room - outlook.usable) if others else None
 
     def _held(
         self,
@@ -374,7 +382,7 @@ class Intake:
     async def _claim(
         self,
         chosen: Sequence[Candidate],
-        early: Sequence[Candidate],
+        ahead: Sequence[Candidate],
         ended: Sequence[Job],
         rules: Mapping[str | None, TenantRule | None],
     ) -> Mapping[str, Job]:
@@ -384,7 +392,7 @@ class Intake:
         jobs it got count as claimed ahead, and those are returned to the queue as it stops.
         """
         jobs: Mapping[str, Job] = {}
-        wanted = [*chosen, *early]
+        wanted = [*chosen, *ahead]
         asked = {candidate.tenant: rules.get(candidate.tenant) for candidate in wanted}
         limited = {tenant: rule for tenant, rule in asked.items() if rule and rule.has_limits}
         for candidate in chosen:
@@ -433,7 +441,9 @@ class _Look:
         """How many jobs were started, without those claimed ahead."""
         self.refused = False
         """Whether another worker was quicker for one of them."""
-        self._now = view.now
+        self.now = view.now
+        self.ended = ended
+        """The jobs whose work had ended by then. They count as running no more."""
         self._seen = {(candidate.tenant, candidate.lane) for candidate in self.waiting.values()}
 
     def settle(
@@ -449,7 +459,7 @@ class _Look:
                 self.refused = True
                 continue
             _count(self.running, candidate)
-            self.last_started[candidate.tenant, candidate.lane] = self._now
+            self.last_started[candidate.tenant, candidate.lane] = self.now
             yield candidate, job
 
     def only_limits_hold(self, decision: Decision) -> bool:
@@ -484,6 +494,15 @@ def _in_progress(
         if scope in left:
             left[scope] -= counted(job.submission.demand)
     return left
+
+
+@dataclass(frozen=True, slots=True)
+class _Further:
+    """What to look for in another read of the queue."""
+
+    work: WorkFilter
+    room: int
+    """How many more jobs could start."""
 
 
 @dataclass(frozen=True, slots=True)

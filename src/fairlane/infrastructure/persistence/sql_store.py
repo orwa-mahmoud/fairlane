@@ -58,16 +58,10 @@ from fairlane.infrastructure.persistence.change_queries import ChangeQueries
 from fairlane.infrastructure.persistence.claim_queries import ClaimQueries
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.list_queries import ListQueries
-from fairlane.infrastructure.persistence.locking import (
-    held_jobs,
-    lost_job,
-)
+from fairlane.infrastructure.persistence.locking import held_jobs, lost_job
 from fairlane.infrastructure.persistence.retention_queries import RetentionQueries
 from fairlane.infrastructure.persistence.schedule_queries import ScheduleQueries
-from fairlane.infrastructure.persistence.schema import (
-    from_micros,
-    to_micros,
-)
+from fairlane.infrastructure.persistence.schema import from_micros, to_micros
 from fairlane.infrastructure.persistence.schema_queries import SchemaQueries
 from fairlane.infrastructure.persistence.sql_base import (
     Row,
@@ -281,6 +275,8 @@ class SqlStore(
             if job.worker_lost_at is not None:
                 # Nobody is left to hear the request.
                 await self._end_lost(session, job.id, now)
+            # The job's worker can stop it, and the next one of its ordering key may start.
+            await self._announce(session)
 
         return await self._act(job_id, tenant, check, change, connection)
 
@@ -351,23 +347,12 @@ class SqlStore(
         target = RESOLVED_STATE[resolution]
 
         async def change(session: Session, job: Job, now: int) -> None:
-            if resolution in (Resolution.REPEAT, Resolution.CONTINUE):
-                # Each step by its whole key, so that no lock covers the steps of other jobs.
-                steps = [(job.id, name) for name in await self._unfinished_steps(session, job.id)]
-                if resolution is Resolution.REPEAT:
-                    await session.run_each(
-                        "DELETE FROM fairlane_steps WHERE job_id = ? AND name = ?", steps
-                    )
-                else:
-                    await session.run_each(
-                        "UPDATE fairlane_steps SET finished_at = ?, result = 'null'"
-                        " WHERE job_id = ? AND name = ?",
-                        [(now, *step) for step in steps],
-                    )
+            await self._decide_steps(session, job, resolution, now)
             if target is JobState.WAITING:
                 await self._run_again(session, job, now)
             else:
                 await self._move(session, job, target, now)
+                await self._announce(session)  # The next job of its ordering key may start.
             note = resolution.value + (f": {action.reason}" if action.reason else "")
             await self._record(session, job, JobEvent.RESOLVED, now, action.actor, note=note)
 
@@ -701,6 +686,25 @@ class SqlStore(
             job.id,
         )
         await self._announce(session)
+
+    async def _decide_steps(
+        self, session: Session, job: Job, resolution: Resolution, now: int
+    ) -> None:
+        """Let the steps with an unknown outcome run again, or count them as done."""
+        if resolution not in (Resolution.REPEAT, Resolution.CONTINUE):
+            return
+        # Each step by its whole key, so that no lock covers the steps of other jobs.
+        steps = [(job.id, name) for name in await self._unfinished_steps(session, job.id)]
+        if resolution is Resolution.REPEAT:
+            await session.run_each(
+                "DELETE FROM fairlane_steps WHERE job_id = ? AND name = ?", steps
+            )
+        else:
+            await session.run_each(
+                "UPDATE fairlane_steps SET finished_at = ?, result = 'null'"
+                " WHERE job_id = ? AND name = ?",
+                [(now, *step) for step in steps],
+            )
 
     async def _record(
         self, session: Session, job: Job, event: JobEvent, now: int, actor: str, *, note: str | None
