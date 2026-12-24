@@ -27,7 +27,8 @@ from support.jobs import Message
 from support.workers import eventually, until
 
 BY_NUMBER: Mapping[str, Any] = {"lanes": "replies,reports"}
-BY_SIZE: Mapping[str, Any] = BY_NUMBER | {
+BY_SIZE: Mapping[str, Any] = {
+    **BY_NUMBER,
     "jobs_at_once": None,
     "cpu_millicores": 4000,
     "memory_mib": 4000,
@@ -142,7 +143,7 @@ async def test_plans_limit_their_tenants_and_others_use_the_rest(
     await submit(client, "plain", None, 30)
     places = {"jobs_at_once": 10} if mode is BY_NUMBER else {"cpu_millicores": 1000}
     async with two_workers(
-        client, site, lambda tenant: plans.get(tenant or "", TenantRule()), **(mode | places)
+        client, site, lambda tenant: plans.get(tenant or "", TenantRule()), **{**mode, **places}
     ):
         await stays(lambda: site.running == {"free": 2, "pro": 6, None: 12})
 
@@ -205,15 +206,15 @@ async def test_a_job_larger_than_its_tenant_may_use_is_explained_and_hides_nothi
 
 async def test_a_new_plan_counts_from_the_next_start(client: Client) -> None:
     site = Site()
-    plan = {"jobs": 4}
+    plan = {"acme": TenantRule(jobs=4)}
     await submit(client, "plain", "acme", 20)
-    async with two_workers(client, site, lambda _: TenantRule(**plan), **BY_NUMBER):
+    async with two_workers(client, site, lambda _: plan["acme"], **BY_NUMBER):
         await stays(lambda: site.running["acme"] == 4)
-        plan["jobs"] = 2
+        plan["acme"] = TenantRule(jobs=2)
         await stays(lambda: site.running["acme"] == 4)
         site.end("acme", 3)
         await stays(lambda: site.running["acme"] == 2 and len(site.started) == 5)
-        plan["jobs"] = 6
+        plan["acme"] = TenantRule(jobs=6)
         await stays(lambda: site.running["acme"] == 6)
 
 
@@ -245,7 +246,7 @@ async def test_small_tenant_gets_the_next_place_of_a_large_one(client: Client) -
     site = Site()
     weights = {"large": 50, "small": 2}
     await submit(client, "plain", "large", 40)
-    settings = BY_SIZE | {"cpu_millicores": 500}
+    settings = {**BY_SIZE, "cpu_millicores": 500}
     async with two_workers(
         client, site, lambda tenant: TenantRule(weight=weights[str(tenant)]), **settings
     ):

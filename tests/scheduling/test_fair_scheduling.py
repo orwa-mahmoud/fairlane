@@ -354,7 +354,7 @@ def test_held_large_job_does_not_starve_small_jobs_of_waiting_tenants() -> None:
 
 def test_job_that_waits_for_its_lane_keeps_no_room_from_other_lanes() -> None:
     """Only a report that ends can let the next one start, so a free core would stay idle."""
-    lanes = {Lane.STANDARD: LaneRoom(), Lane.HEAVY: LaneRoom(most=units(5))}
+    lanes: dict[str, LaneRoom] = {Lane.STANDARD: LaneRoom(), Lane.HEAVY: LaneRoom(most=units(5))}
     capacity = Capacity(mode=Mode.WEIGHTED, total=units(10), lanes=lanes)
     worker = Simulation(capacity, SchedulingPolicy(hold_after_seconds=5))
     for _ in range(2):
@@ -369,7 +369,7 @@ def test_job_that_waits_for_its_lane_keeps_no_room_from_other_lanes() -> None:
 
 
 def test_calculation_that_waits_for_its_limit_keeps_no_room_from_other_work() -> None:
-    lanes = {Lane.STANDARD: LaneRoom()}
+    lanes: dict[str, LaneRoom] = {Lane.STANDARD: LaneRoom()}
     capacity = Capacity(mode=Mode.WEIGHTED, total=units(10), lanes=lanes, compute_most=units(5))
     worker = Simulation(capacity, SchedulingPolicy(hold_after_seconds=5))
     calculation = replace(EXPORT, processes=1)
@@ -385,7 +385,7 @@ def test_calculation_that_waits_for_its_limit_keeps_no_room_from_other_work() ->
 
 
 def test_small_jobs_cannot_keep_a_large_one_of_their_lane_below_its_limit_forever() -> None:
-    lanes = {Lane.STANDARD: LaneRoom(), Lane.HEAVY: LaneRoom(most=units(6))}
+    lanes: dict[str, LaneRoom] = {Lane.STANDARD: LaneRoom(), Lane.HEAVY: LaneRoom(most=units(6))}
     capacity = Capacity(mode=Mode.WEIGHTED, total=units(20), lanes=lanes)
     worker = Simulation(capacity, SchedulingPolicy(hold_after_seconds=10))
     flood = repeat(3, lambda: worker.add(Lane.HEAVY, tenant="small", priority=100))

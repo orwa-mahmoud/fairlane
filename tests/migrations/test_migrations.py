@@ -29,7 +29,7 @@ def add_version(
     monkeypatch: pytest.MonkeyPatch, *statements: str, works_with: int | None = None
 ) -> None:
     """Pretend that this release knows one schema version more, which no earlier one can use."""
-    newer = sql_store.SCHEMA_VERSION + 1
+    newer = max(schema.MIGRATIONS) + 1
     monkeypatch.setitem(schema.MIGRATIONS, newer, statements)
     monkeypatch.setitem(schema.WORKS_WITH, newer, works_with or newer)
     monkeypatch.setattr(sql_store, "SCHEMA_VERSION", newer)
