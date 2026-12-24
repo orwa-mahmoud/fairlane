@@ -212,18 +212,16 @@ class ScheduleQueries(SqlBase):
     async def run_schedules(self, *, limit: int) -> float | None:
         async with self._read() as session:
             now = await self._now(session)
-            due = await session.rows(
-                "SELECT tenant, name FROM fairlane_schedules WHERE paused = 0"
-                " AND next_run_at <= ? ORDER BY next_run_at, tenant, name LIMIT ?",
-                now,
-                limit,
-            )
-        for row in due:
-            try:
-                await self._run_due(row["name"], row["tenant"])
-            except ConfigurationError:
-                # For example a zone that this host has no data for. The others still run.
-                logger.exception("Schedule %s cannot run on this host.", row["name"])
+        last: Row = {"next_run_at": -1, "tenant": "", "name": ""}
+        while limit and (due := await self._due_schedules(now, last, limit)):
+            for row in due:
+                try:
+                    await self._run_due(row["name"], row["tenant"])
+                    limit -= 1
+                except ConfigurationError:
+                    # For example a zone that this host has no data for. The others still run.
+                    logger.exception("Schedule %s cannot run on this host.", row["name"])
+            last = due[-1]
         async with self._read() as session:
             upcoming = await session.rows(
                 "SELECT MIN(next_run_at) AS next_run_at FROM fairlane_schedules"
@@ -232,6 +230,23 @@ class ScheduleQueries(SqlBase):
             )
         next_run_at = upcoming[0]["next_run_at"]
         return None if next_run_at is None else (next_run_at - now) / 1_000_000
+
+    async def _due_schedules(self, now: int, last: Row, limit: int) -> Sequence[Row]:
+        """Return the next schedules that are due, behind the last one that was looked at."""
+        async with self._read() as session:
+            return await session.rows(
+                "SELECT tenant, name, next_run_at FROM fairlane_schedules WHERE paused = 0"
+                " AND next_run_at <= ? AND (next_run_at > ?"
+                " OR next_run_at = ? AND (tenant > ? OR tenant = ? AND name > ?))"
+                " ORDER BY next_run_at, tenant, name LIMIT ?",
+                now,
+                last["next_run_at"],
+                last["next_run_at"],
+                last["tenant"],
+                last["tenant"],
+                last["name"],
+                limit,
+            )
 
     async def _run_due(self, name: str, tenant: str) -> None:
         async def work(session: Session) -> None:

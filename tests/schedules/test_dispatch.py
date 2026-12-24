@@ -1,6 +1,7 @@
 """Submitting the jobs of recurring work, on every database."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -172,6 +173,22 @@ async def test_cancelled_future_job_never_runs(store: JobStore, clock: ManualClo
     stored = await store.get(job.job_id, tenant="acme")
     assert stored is not None
     assert stored.state is JobState.CANCELLED
+
+
+async def test_schedules_that_cannot_run_do_not_hide_the_others(
+    store: JobStore, clock: ManualClock, database: Database
+) -> None:
+    for number in range(4):
+        await store.put_schedule(replace(hourly(), name=f"report-{number}"))
+    transaction = await database.begin()
+    await transaction.run(
+        "UPDATE fairlane_schedules SET zone = 'Mars/Olympus' WHERE name <> 'report-3'"
+    )
+    await transaction.commit()
+    await transaction.close()
+    clock.advance(HOUR)
+    await store.run_schedules(limit=2)
+    assert hours(await submitted(database, store)) == [1]
 
 
 async def test_worker_runs_a_schedule_and_knows_which_run_it_is(database: Database) -> None:
