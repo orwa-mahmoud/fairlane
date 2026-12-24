@@ -797,10 +797,16 @@ export class FairlaneUi extends Element {
   /** @param {string} text */
   async _copy(text) {
     const button = this._root.activeElement;
-    await navigator.clipboard.writeText(text);
+    let outcome = "Copied";
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (error) {
+      console.error("fairlane-ui could not use the clipboard", error);
+      outcome = "Not copied";
+    }
     if (!(button instanceof HTMLElement)) return;
-    const label = button.textContent;
-    button.textContent = "Copied";
+    const label = (button.dataset.label ??= button.textContent ?? "");
+    button.textContent = outcome;
     setTimeout(() => (button.textContent = label), 1_500);
   }
 
