@@ -294,6 +294,10 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
 
     async def get(self, job_id: str, *, tenant: str | None) -> Job | None: ...
 
+    async def is_due(self, job: Job) -> bool:
+        """Tell whether the job's time has come, by the clock of the database."""
+        ...
+
     async def find(self, kind: str, idempotency_key: str, *, tenant: str | None) -> Job | None:
         """Read the job a repeated submission with this key would return."""
         ...

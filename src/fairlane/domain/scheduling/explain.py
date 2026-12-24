@@ -82,19 +82,21 @@ class Explanation:
 def explain(
     job: Job,
     *,
+    is_due: bool,
     blocker: Job | None,
     workers: Sequence[WorkerReport],
     tenant_running: Mapping[str, Resources],
 ) -> Explanation:
     """Explain a job from the stored facts and the latest reports of live workers.
 
+    A job whose time has come waits like any other, also before a worker has seen that it is due.
     ``tenant_running`` is what the running jobs of its tenant count, by lane.
     """
-    if job.state in DELAYED:
+    if job.state in DELAYED and not is_due:
         return _because(job, WaitReason.DELAYED, starts_after=job.due_at)
     if job.worker_lost_at is not None:
         return _because(job, WaitReason.WORKER_LOST)
-    if job.state is not JobState.WAITING:
+    if job.state not in (JobState.WAITING, *DELAYED):
         summary = f"The job is {job.state}."
         return Explanation(state=job.state, reason=None, summary=summary)
     if blocker is not None:
