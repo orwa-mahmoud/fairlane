@@ -2,7 +2,7 @@
 
 import asyncio
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 
 import pytest
 import pytest_asyncio
@@ -82,6 +82,19 @@ async def test_events_carry_the_correlation_for_traces(client: Client) -> None:
     (event,) = ended
     assert (event.job.correlation_id, event.outcome) == ("request-7", JobEvent.SUCCEEDED)
     assert event.duration_seconds >= 0
+
+
+async def test_plain_function_that_returns_an_awaitable_receives_events(client: Client) -> None:
+    received: list[WorkerEvent] = []
+
+    async def export(event: WorkerEvent) -> None:
+        received.append(event)
+
+    def forward(event: WorkerEvent) -> Awaitable[None]:
+        return export(event)
+
+    await run(client, define(), ["a"], forward)
+    assert any(isinstance(event, AttemptEnded) for event in received)
 
 
 async def test_stalled_exporter_stops_neither_jobs_nor_renewals(
