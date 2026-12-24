@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Final
 
 from fairlane.domain.scheduling.resources import Dimension, Resources
 
@@ -15,6 +16,12 @@ class Mode(StrEnum):
     WEIGHTED = "weighted"
     """By resources: as many jobs as fit the CPU and memory. Lanes have an order and tenants take
     turns."""
+
+
+_COUNTED: Final[Mapping[Mode, tuple[Dimension, ...]]] = {
+    Mode.FIFO: (Dimension.TASKS,),
+    Mode.WEIGHTED: (Dimension.CPU, Dimension.MEMORY),
+}
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -46,9 +53,7 @@ class Capacity:
     @property
     def counted(self) -> tuple[Dimension, ...]:
         """What the mode looks at. Amounts of anything else are always zero."""
-        if self.mode is Mode.FIFO:
-            return (Dimension.TASKS,)
-        return Dimension.CPU, Dimension.MEMORY
+        return _COUNTED[self.mode]
 
     def cost(self, demand: Resources) -> Resources:
         """Return what one job takes of the total."""

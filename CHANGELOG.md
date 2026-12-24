@@ -45,6 +45,7 @@ Operate a queue:
 Fixed:
 
 - Payloads and results accept a `UUID` that came from a database driver, such as asyncpg's own type.
+- A calculation job that waits for the limit of calculation jobs leaves CPU and memory to other work.
 
 ### Move from 0.1 to 0.2
 

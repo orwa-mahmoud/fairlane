@@ -63,13 +63,16 @@ class StopReason(Enum):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WorkerTiming:
-    """How often a worker looks around and how long it waits."""
+class WorkerOptions:
+    """How often a worker looks around, how long it waits and what it keeps."""
 
     lease_seconds: float
     poll_seconds: float
     drain_seconds: float
     report_seconds: float
+    max_result_bytes: int
+    keep_error_messages: bool
+    jobs_ahead: int
 
 
 class WorkerRunner:
@@ -82,13 +85,10 @@ class WorkerRunner:
         registry: JobRegistry,
         capacity: Capacity,
         policy: SchedulingPolicy,
-        timing: WorkerTiming,
+        options: WorkerOptions,
         signal: WakeSignal,
         name: str,
         executors: Mapping[Profile, Executor],
-        max_result_bytes: int,
-        keep_error_messages: bool = False,
-        jobs_ahead: int = 0,
         memory: MemoryWatch | None = None,
         pick: Pick | None = None,
         transport: WakeTransport | None = None,
@@ -97,20 +97,16 @@ class WorkerRunner:
         self.name = name
         self._store = store
         self._registry = registry
-        self._timing = timing
+        self._options = options
         self._signal = signal
         self._executors = executors
-        self._max_result_bytes = max_result_bytes
-        self._keep_error_messages = keep_error_messages
         self._memory = memory
         self._transport = transport
         self._events = EventStream(observers)
         self._rules = RuleBook(policy.tenant_rule, mode=capacity.mode, worker=name)
         runnable = registry.runnable(capacity, executors)
         self._demands = {(each.kind, each.version): each.demand for each in registry.options}
-        self._ledger = ResourceLedger(
-            capacity, smallest=least(options.demand for options in runnable)
-        )
+        self._ledger = ResourceLedger(capacity, smallest=least(each.demand for each in runnable))
         self._capacity_freed = asyncio.Event()
         self.stopping = False
         self._upkeep_at = 0.0
@@ -124,7 +120,9 @@ class WorkerRunner:
         """Jobs whose work has ended and whose outcome is being stored. Their places are free."""
         self._finished: dict[str, Settlement] = {}
         """How the running handlers that ended their jobs themselves did so."""
-        self._leases = LeaseKeeper(store, lease_seconds=timing.lease_seconds, on_lost=self._abandon)
+        self._leases = LeaseKeeper(
+            store, lease_seconds=options.lease_seconds, on_lost=self._abandon
+        )
         self._progress = ProgressKeeper(store)
         self._outcomes = OutcomeWriter(store)
         order = order_for(capacity, policy)
@@ -142,10 +140,10 @@ class WorkerRunner:
             ),
             demand_of=lambda kind, version: registry.resolve(kind, version).options.demand,
             owner=name,
-            lease_seconds=timing.lease_seconds,
+            lease_seconds=options.lease_seconds,
             unfinished=self._tasks,
             leaving=self._leaving,
-            jobs_ahead=jobs_ahead,
+            jobs_ahead=options.jobs_ahead,
             memory=memory,
         )
 
@@ -189,7 +187,7 @@ class WorkerRunner:
 
     async def _keep_reporting(self) -> None:
         while True:
-            await asyncio.sleep(self._timing.report_seconds)
+            await asyncio.sleep(self._options.report_seconds)
             await self._report()
 
     async def _report(self) -> None:
@@ -221,7 +219,7 @@ class WorkerRunner:
             )
         )
         try:
-            await self._store.report_worker(report, next_in_seconds=self._timing.report_seconds)
+            await self._store.report_worker(report, next_in_seconds=self._options.report_seconds)
         except StoreError:
             logger.warning("Worker %s could not report its state.", self.name, exc_info=True)
 
@@ -265,7 +263,7 @@ class WorkerRunner:
                 "Worker %s cannot read the queue. It keeps trying.", self.name, exc_info=error
             )
         self._failed_rounds += 1
-        poll = self._timing.poll_seconds
+        poll = self._options.poll_seconds
         longest = max(poll, LONGEST_OUTAGE_PAUSE_SECONDS)
         grown = poll * 2.0 ** min(self._failed_rounds - 1, 16)
         return min(grown, longest) * _jitter.between(0.8, 1.2)
@@ -284,7 +282,7 @@ class WorkerRunner:
                     await self._end_unstarted([job], JobState.CANCELLED)
                 self._stop_job(job_id, StopReason.CANCELLED)
         run_in = await self._store.run_schedules(limit=SCHEDULES_PER_ROUND)
-        pause = self._timing.poll_seconds * _jitter.between(0.8, 1.2)
+        pause = self._options.poll_seconds * _jitter.between(0.8, 1.2)
         self._upkeep_at = time.monotonic() + (pause if run_in is None else min(pause, run_in))
 
     def _report_lost(self, job: Job, state: JobState) -> None:
@@ -325,7 +323,7 @@ class WorkerRunner:
             definition = self._registry.resolve(submission.kind, submission.payload_version)
             executor = self._executors[definition.options.profile]
             settlement = await run_attempt(
-                executor, job, definition, context, keep_message=self._keep_error_messages
+                executor, job, definition, context, keep_message=self._options.keep_error_messages
             )
             self._make_room(job)
             if stored := await self._settle(job, settlement):
@@ -423,7 +421,7 @@ class WorkerRunner:
             except StoreError:
                 if self._leases.seconds_left(job.id) <= 0:
                     raise
-            await asyncio.sleep(min(self._timing.poll_seconds, OUTAGE_PAUSE_SECONDS))
+            await asyncio.sleep(min(self._options.poll_seconds, OUTAGE_PAUSE_SECONDS))
 
     def _stop_job(self, job_id: str, reason: "StopReason") -> bool:
         """Stop a running handler. Once it has ended, the database decides what its outcome is."""
@@ -441,7 +439,7 @@ class WorkerRunner:
     async def _drain(self) -> None:
         await self._give_back_ahead()
         if self._tasks:
-            await asyncio.wait(self._tasks.values(), timeout=self._timing.drain_seconds)
+            await asyncio.wait(self._tasks.values(), timeout=self._options.drain_seconds)
 
     # What handlers may ask for, through their context.
 
@@ -465,7 +463,7 @@ class WorkerRunner:
 
         def settlement(result: ResultT) -> Settlement:
             require_plain(operation.name, result)
-            text = definition.results.encode(result, max_bytes=self._max_result_bytes)
+            text = definition.results.encode(result, max_bytes=self._options.max_result_bytes)
             return Settlement(state=JobState.SUCCEEDED, result=text, progress=progress)
 
         # From here on the database decides. A renewal that no longer finds the lease is no loss.

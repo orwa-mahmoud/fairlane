@@ -282,7 +282,8 @@ function note(job) {
   if (job.error && job.state !== "succeeded") {
     // An error without a code of its own already begins with its code, the name of its class.
     const says = job.error_code && job.error.split(":")[0] !== job.error_code;
-    return html`${says && html`<code>${job.error_code}</code>`}
+    const code = says && html`<code>${job.error_code}</code>`;
+    return html`${code}
       <span class="error">${job.error}</span>`;
   }
   return html`<code>${job.id.slice(0, 8)}</code>`;
