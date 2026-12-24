@@ -6,7 +6,13 @@ from collections import defaultdict
 from collections.abc import Iterator
 from typing import Final
 
-from fairlane.domain.events import AttemptEnded, AttemptStarted, WorkerEvent, WorkerSampled
+from fairlane.domain.events import (
+    AttemptEnded,
+    AttemptStarted,
+    JobLost,
+    WorkerEvent,
+    WorkerSampled,
+)
 from fairlane.domain.scheduling.resources import Dimension
 
 BUCKETS: Final = (0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 15.0, 60.0, 300.0, 1800.0)
@@ -37,6 +43,7 @@ class Metrics:
     def __init__(self) -> None:
         self._lock = threading.Lock()  # Events come from a thread, and readers from anywhere.
         self._ended: dict[Labels, int] = defaultdict(int)
+        self._lost: dict[Labels, int] = defaultdict(int)
         self._waits: dict[Labels, _Histogram] = defaultdict(_Histogram)
         self._durations: dict[Labels, _Histogram] = defaultdict(_Histogram)
         self._samples: dict[str, WorkerSampled] = {}
@@ -51,6 +58,9 @@ class Metrics:
                     labels = self._job_labels(event)
                     self._durations[labels].add(event.duration_seconds)
                     self._ended[(*labels, ("outcome", event.outcome.value))] += 1
+                case JobLost():
+                    labels = self._job_labels(event)
+                    self._lost[(*labels, ("outcome", event.outcome.value))] += 1
                 case WorkerSampled():
                     self._samples[event.worker] = event
 
@@ -59,7 +69,7 @@ class Metrics:
         with self._lock:
             return "\n".join(self._lines()) + "\n"
 
-    def _job_labels(self, event: AttemptStarted | AttemptEnded) -> Labels:
+    def _job_labels(self, event: AttemptStarted | AttemptEnded | JobLost) -> Labels:
         kind = event.job.kind
         if kind not in self._kinds and len(self._kinds) >= MOST_KINDS:
             kind = OTHER
@@ -67,9 +77,13 @@ class Metrics:
         return (("kind", kind), ("lane", event.job.lane.value))
 
     def _lines(self) -> Iterator[str]:
-        yield "# TYPE fairlane_attempts_total counter"
-        for labels, count in self._ended.items():
-            yield _line("fairlane_attempts_total", labels, count)
+        for name, counts in (
+            ("fairlane_attempts_total", self._ended),
+            ("fairlane_lost_jobs_total", self._lost),
+        ):
+            yield f"# TYPE {name} counter"
+            for labels, count in counts.items():
+                yield _line(name, labels, count)
         for name, histograms in (
             ("fairlane_start_delay_seconds", self._waits),
             ("fairlane_attempt_duration_seconds", self._durations),

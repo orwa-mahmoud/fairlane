@@ -43,6 +43,7 @@ server = await asyncio.start_server(serve, "127.0.0.1", 9100)
 | `fairlane_waiting_jobs` | How many wait |
 | `fairlane_start_delay_seconds` | How long jobs waited before they started |
 | `fairlane_attempts_total` | Attempts by kind, lane and outcome |
+| `fairlane_lost_jobs_total` | Jobs that failed for good or became uncertain because their worker is gone, by kind, lane and outcome |
 | `fairlane_attempt_duration_seconds` | How long attempts take |
 | `fairlane_running_jobs` | How many jobs each worker runs |
 | `fairlane_reserved`, `fairlane_capacity` | How full each worker is |
