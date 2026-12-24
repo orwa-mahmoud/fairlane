@@ -36,7 +36,6 @@ async def place_order(client: Client, path: str, order: Order, *, accepted: bool
     """Write the order and submit its job in one transaction."""
     connection = sqlite3.connect(path)
     try:
-        connection.execute("INSERT INTO orders VALUES (?, ?)", (order.number, order.email))
         job = await client.enqueue(
             confirm_order,
             order,
@@ -44,6 +43,8 @@ async def place_order(client: Client, path: str, order: Order, *, accepted: bool
             idempotency_key=f"order-{order.number}",
             connection=connection,
         )
+        # After the job, because sqlite3 stops the event loop while it waits for another writer.
+        connection.execute("INSERT INTO orders VALUES (?, ?)", (order.number, order.email))
         if accepted:
             connection.commit()
             client.wake()  # The job exists from now on, so workers may look.

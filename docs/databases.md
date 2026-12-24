@@ -111,6 +111,11 @@ To end the guard, drop the policies whose names start with `fairlane_guard_` on 
 One file, on a local disk, for processes on one host. It uses write-ahead logging, so there are two
 more files beside it. Do not put it on a network drive.
 
+In a transaction of your own, submit the job before your own writes. `enqueue` waits for another
+writer without stopping the event loop, and after it your transaction is the only writer. `sqlite3`
+itself stops the loop while it waits. A worker or a client of the same process that is writing then
+cannot finish, and you get `database is locked` after 5 seconds.
+
 ## MySQL
 
 The default login of MySQL 8 needs an encrypted connection. Add `?encrypt=yes` to the URL. Fairlane

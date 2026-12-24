@@ -18,6 +18,7 @@ from fairlane.errors import (
     StoreBusyError,
     StoreError,
 )
+from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import SqliteDatabase
@@ -43,6 +44,29 @@ async def test_default_python_connection_joins_its_implicit_transaction(
     assert await client.get(job.job_id, tenant="acme") is None
     connection.commit()
     connection.close()
+    assert await client.get(job.job_id, tenant="acme") is not None
+
+
+async def test_caller_waits_for_a_writer_that_needs_the_event_loop(
+    client: Client, database: SqliteDatabase
+) -> None:
+    """A worker or a client of the same process is one."""
+    connection = sqlite3.connect(database.path, timeout=1)
+    pool = SqlitePool(database.path, size=2, busy_timeout_seconds=1)
+    writes = asyncio.Event()
+
+    async def write() -> None:
+        async with pool.write():
+            writes.set()
+            await asyncio.sleep(0.05)
+
+    async with asyncio.TaskGroup() as group:
+        group.create_task(write())
+        await writes.wait()
+        job = await client.enqueue(reply, Message("hi"), tenant="acme", connection=connection)
+    connection.commit()
+    connection.close()
+    await pool.close()
     assert await client.get(job.job_id, tenant="acme") is not None
 
 
