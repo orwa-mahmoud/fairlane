@@ -4,6 +4,7 @@ import asyncio
 import sqlite3
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import closing
 from enum import StrEnum
 from typing import Any
 
@@ -474,6 +475,34 @@ async def test_outcome_survives_a_short_database_outage(
         blocker.rollback()
         blocker.close()
         job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
+
+
+@pytest.mark.engine("sqlite")
+async def test_finished_job_is_not_repeated_when_its_worker_stops_during_an_outage(
+    client: Client, database: SqliteDatabase
+) -> None:
+    jobs = JobRegistry()
+    ended = asyncio.Event()
+
+    async def handler(context: JobContext) -> None:
+        ended.set()
+
+    task = define(jobs, handler)
+    submitted = await client.enqueue(task, Message("a"), tenant="acme")
+    settings = own(client, drain_seconds=0.05, lease_seconds=5)
+    worker = Worker(client, jobs, settings=settings)
+    run = asyncio.create_task(worker.run())
+    await ended.wait()
+    with closing(sqlite3.connect(database.path, isolation_level=None)) as blocker:
+        blocker.execute("BEGIN IMMEDIATE")
+        await asyncio.sleep(0.15)  # Longer than the store waits for a lock.
+        worker.stop()
+        await asyncio.sleep(0.15)
+        blocker.rollback()
+    await run
+    job = await client.get(submitted.job_id, tenant="acme")
+    assert job is not None
     assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
 
 
