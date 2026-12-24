@@ -29,7 +29,13 @@ from fairlane.errors import (
 from fairlane.infrastructure.persistence.blocking_pool import BlockingPool, Lent
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
-from fairlane.infrastructure.persistence.sql_base import Row, Session, Then, expand
+from fairlane.infrastructure.persistence.sql_base import (
+    MissingTablesError,
+    Row,
+    Session,
+    Then,
+    expand,
+)
 from fairlane.infrastructure.persistence.sql_store import (
     SqlStore,
     claimable_jobs,
@@ -56,6 +62,7 @@ MOST_UNITS: Final = 4000
 _DUPLICATE: Final = (2601, 2627)
 _UNDONE: Final = (1205, 3960)
 _LOCK_TIMEOUT: Final = 1222
+_NO_SUCH_TABLE_OR_COLUMN: Final = (208, 207)
 _TIMEOUT_STATES: Final = ("HYT00", "HYT01")
 _UNREACHABLE: Final = "08001"
 _LINK_FAILURE: Final = "08"
@@ -505,6 +512,8 @@ def _translated(error: Any) -> StoreError:
         return StoreConflictError("SQL Server undid a transaction that met another one.")
     if error.native_error == _LOCK_TIMEOUT or error.sqlstate in _TIMEOUT_STATES:
         return StoreBusyError("SQL Server could not serve the request in time.")
+    if error.native_error in _NO_SUCH_TABLE_OR_COLUMN:
+        return MissingTablesError()
     if error.sqlstate == _UNREACHABLE:
         return StoreError(
             f"SQL Server cannot be reached (error {error.native_error}). Check that it runs, and "

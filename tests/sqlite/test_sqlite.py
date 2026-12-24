@@ -69,7 +69,7 @@ async def test_value_that_sqlite_cannot_take_is_reported(database: SqliteDatabas
 
 async def test_missing_tables_and_newer_schemas_are_reported(database: SqliteDatabase) -> None:
     async with Client.connect(database.url) as client:
-        with pytest.raises(StoreError, match="no such table"):
+        with pytest.raises(SchemaError, match="fairlane migrate"):
             await client.enqueue(reply, Message("hi"), tenant="acme")
         await client.migrate()
         connection = sqlite3.connect(database.path)

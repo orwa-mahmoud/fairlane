@@ -29,9 +29,7 @@ from fairlane.errors import (
     JobNotFoundError,
     ScheduleConflictError,
     ScheduleNotFoundError,
-    SchemaError,
     StaleJobError,
-    StoreBusyError,
     StoreError,
     UnknownJobError,
 )
@@ -109,23 +107,7 @@ async def _with_client(arguments: Namespace) -> commands.Answer:
     redis_url = os.environ.get(REDIS_VARIABLE)
     async with Client.connect(url, settings=settings, redis_url=redis_url) as client:
         run: commands.Command = arguments.run
-        try:
-            return await run(client, arguments)
-        except StoreBusyError:
-            raise
-        except StoreError:
-            await _require_tables(client)
-            raise
-
-
-async def _require_tables(client: Client) -> None:
-    """Raise ``SchemaError`` when the tables made a query fail, which the query does not say."""
-    try:
-        await client.check_schema()
-    except SchemaError:
-        raise
-    except StoreError:
-        return  # The database does not answer, as the query has said.
+        return await run(client, arguments)
 
 
 def _report(error: Exception, *, json: bool) -> int:

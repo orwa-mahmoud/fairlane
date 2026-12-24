@@ -37,6 +37,7 @@ from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import (
     KEY_WAIT_SECONDS,
     UNSAID,
+    MissingTablesError,
     Row,
     Session,
     Then,
@@ -621,6 +622,8 @@ def _store_errors() -> Iterator[None]:
         raise StoreConflictError("PostgreSQL undid a transaction as the tables changed.") from exc
     except (asyncpg.LockNotAvailableError, asyncpg.TooManyConnectionsError) as exc:
         raise StoreBusyError("PostgreSQL could not serve the request in time.") from exc
+    except (asyncpg.UndefinedTableError, asyncpg.UndefinedColumnError) as exc:
+        raise MissingTablesError from exc
     except TimeoutError as exc:
         raise StoreBusyError("No PostgreSQL connection was free or answered in time.") from exc
     except asyncpg.InsufficientPrivilegeError as exc:

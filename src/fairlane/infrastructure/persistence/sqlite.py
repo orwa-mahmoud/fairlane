@@ -25,6 +25,7 @@ from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames, to_micros
 from fairlane.infrastructure.persistence.sql_base import (
     KEY_WAIT_SECONDS,
+    MissingTablesError,
     Row,
     Session,
     Then,
@@ -332,6 +333,8 @@ def _store_errors() -> Iterator[None]:
     except sqlite3.OperationalError as exc:
         if _code(exc) & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise StoreBusyError("SQLite stayed locked by another writer.") from exc
+        if str(exc).startswith(("no such table", "no such column")):
+            raise MissingTablesError from exc
         raise StoreError(f"SQLite could not complete the operation: {exc}") from exc
     except sqlite3.DatabaseError as exc:
         if _code(exc) in _DUPLICATE_ROW:

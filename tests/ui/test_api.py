@@ -16,6 +16,7 @@ from fairlane.domain.jobs.ports import Settlement
 from fairlane.errors import ConfigurationError, StoreBusyError
 from fairlane.ui import Action, Guard, Request, api, fairlane_ui
 from support.claims import claim_one, settle_one
+from support.databases import Database
 from support.jobs import Message, export, reply
 
 type Whose = str | All | None
@@ -604,3 +605,9 @@ async def test_database_that_is_away_is_logged_and_explained(
     assert "10.0.0.7" not in answer.text
     (record,) = caplog.records
     assert record.exc_info
+
+
+async def test_page_says_which_command_makes_the_missing_tables(database: Database) -> None:
+    async with Client.connect(database.url) as client:
+        answer = await Browser(client, Rules(everything)).get("/api/jobs")
+    assert (answer.status, "fairlane migrate" in answer.document["error"]) == (503, True)

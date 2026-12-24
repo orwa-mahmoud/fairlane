@@ -4,10 +4,12 @@ import logging
 from collections.abc import Collection
 from dataclasses import dataclass
 from http import HTTPStatus
+from typing import Final
 from urllib.parse import urlsplit
 
 from fairlane.errors import (
     ConfigurationError,
+    SchemaError,
     StoreError,
 )
 from fairlane.sdk.client import Client
@@ -30,6 +32,8 @@ from fairlane.ui.web import (
 )
 
 logger = logging.getLogger("fairlane.ui")
+
+DATABASE_AWAY: Final = "The jobs cannot be read or changed at the moment. Try again in a minute."
 
 
 def fairlane_ui(
@@ -98,9 +102,10 @@ class _AdminApi:
         except tuple(STATUS_OF) as exc:
             status = next(status for kind, status in STATUS_OF.items() if isinstance(exc, kind))
             await respond(send, status, {"error": str(exc)})
-        except StoreError:
+        except StoreError as exc:
             logger.exception("%s %s could not use the database", request.method, request.path)
-            message = "The jobs cannot be read or changed at the moment. Try again in a minute."
+            # Time does not bring the tables. Somebody has to run the command that the error names.
+            message = str(exc) if isinstance(exc, SchemaError) else DATABASE_AWAY
             await respond(send, HTTPStatus.SERVICE_UNAVAILABLE, {"error": message})
         else:
             if isinstance(answer, Stream):

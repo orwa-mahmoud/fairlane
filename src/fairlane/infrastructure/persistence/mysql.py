@@ -33,7 +33,13 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.gate import CLOSED_POOL, ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
-from fairlane.infrastructure.persistence.sql_base import Row, Session, Then, expand
+from fairlane.infrastructure.persistence.sql_base import (
+    MissingTablesError,
+    Row,
+    Session,
+    Then,
+    expand,
+)
 from fairlane.infrastructure.persistence.sql_store import (
     SqlStore,
     claimable_jobs,
@@ -53,6 +59,8 @@ NO_SUCH_INDEX: Final = 1091
 LOCK_WAIT_TIMEOUT: Final = 1205
 DEADLOCK: Final = 1213
 UNREACHABLE: Final = 2003
+NO_SUCH_TABLE: Final = 1146
+NO_SUCH_COLUMN: Final = 1054
 LOCKED_ROW: Final = 3572
 """A locking read with NOWAIT met a row that another transaction holds."""
 
@@ -593,6 +601,8 @@ def _translated(error: Exception) -> StoreError:
             f"signed it, add &{AUTHORITY_FILE}=/path/to/ca.pem to the URL."
         )
     code = error.args[0] if error.args else None
+    if code in (NO_SUCH_TABLE, NO_SUCH_COLUMN):
+        return MissingTablesError()
     if code in _MEANINGS:
         kind, message = _MEANINGS[code]
         return kind(message)
