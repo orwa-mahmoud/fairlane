@@ -397,6 +397,40 @@ def test_small_jobs_cannot_keep_a_large_one_of_their_lane_below_its_limit_foreve
     assert worker.run_until_started(export, flood, limit=60) <= 10 + 3
 
 
+def test_small_jobs_cannot_keep_a_large_one_of_their_tenant_below_its_limit_forever() -> None:
+    limit = TenantRule(cpu_millicores=600, memory_mib=600)
+    policy = SchedulingPolicy(hold_after_seconds=10, tenant_rule=limit)
+    worker = Simulation(only(Lane.STANDARD, size=20), policy)
+    flood = repeat(3, lambda: worker.add(Lane.STANDARD))
+    for _ in range(3):
+        flood()
+        worker.fill(seconds=3)
+        worker.tick()
+    export = worker.add(Lane.STANDARD, demand=EXPORT)
+    others: list[Candidate] = []
+
+    def arrive() -> None:
+        flood()
+        others.append(worker.add(Lane.STANDARD, tenant="globex"))
+
+    assert worker.run_until_started(export, arrive, limit=60) <= 10 + 3
+    assert set(others) <= set(worker.started)
+
+
+def test_small_calculations_cannot_keep_a_large_one_below_their_limit_forever() -> None:
+    lanes: dict[str, LaneRoom] = {Lane.STANDARD: LaneRoom()}
+    capacity = Capacity(mode=Mode.WEIGHTED, total=units(20), lanes=lanes, compute_most=units(6))
+    worker = Simulation(capacity, SchedulingPolicy(hold_after_seconds=10))
+    small, large = replace(TINY, processes=1), replace(EXPORT, processes=1)
+    flood = repeat(3, lambda: worker.add(Lane.STANDARD, tenant="small", demand=small))
+    for _ in range(3):
+        flood()
+        worker.fill(seconds=3)
+        worker.tick()
+    calculation = worker.add(Lane.STANDARD, tenant="large", demand=large)
+    assert worker.run_until_started(calculation, flood, limit=60) <= 10 + 3
+
+
 def test_tenant_limit_counts_running_jobs_and_frees_the_lane_for_others() -> None:
     worker = Simulation(SHARED, SchedulingPolicy(tenant_rule=TenantRule(jobs=1)))
     worker.add(Lane.STANDARD, tenant="a")
