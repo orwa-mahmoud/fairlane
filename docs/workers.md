@@ -354,7 +354,8 @@ Windows has no SIGTERM. Send Ctrl-Break to a worker's process group instead.
 
 ## Settings
 
-Each can be passed to `Settings(...)` or set as a variable. A value in code wins.
+Each can be passed to `Settings(...)` or set as a variable. A value in code wins, and an empty
+variable counts as not set.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

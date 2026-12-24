@@ -91,7 +91,14 @@ def test_settings_that_cannot_work_are_refused_with_what_to_change(
         Settings.load({}, **settings)
 
 
-@pytest.mark.parametrize(("text", "kept"), [("true", True), ("False", False)])
+def test_empty_variables_count_as_not_set() -> None:
+    names = ("JOBS_AT_ONCE", "CPU_MILLICORES", "LANES", "COMPUTE_MAX", "KEEP_ERROR_MESSAGES")
+    for empty in ("", " "):
+        environment = {f"FAIRLANE_{name}": empty for name in names}
+        assert Settings.load(environment) == Settings()
+
+
+@pytest.mark.parametrize(("text", "kept"), [("true", True), ("False", False), (" true ", True)])
 def test_error_messages_are_kept_when_the_environment_says_so(text: str, kept: bool) -> None:
     assert Settings.load({}).keep_error_messages is False
     assert Settings.load({"FAIRLANE_KEEP_ERROR_MESSAGES": text}).keep_error_messages is kept
