@@ -8,15 +8,14 @@ from dataclasses import asdict, dataclass, fields
 from typing import Final, Protocol
 
 from fairlane.domain.jobs.entities import Progress
-from fairlane.domain.jobs.failures import MAX_MESSAGE_LENGTH, Failure
+from fairlane.domain.jobs.failures import Failure
 from fairlane.domain.jobs.operations import Access
 from fairlane.infrastructure.execution import wire
 
-ENVELOPE_BYTES = 4096 + 12 * MAX_MESSAGE_LENGTH
-"""Room for the fields around a payload of the largest allowed size.
-
-One of them is the message of an error, in which JSON writes a character with up to 12 bytes.
-"""
+ENVELOPE_BYTES: Final = 16 * 1024
+"""Room for the fields around a payload of the largest allowed size, such as an error's message."""
+GROWTH_OF_JSON: Final = 2
+"""How much longer JSON can become as a text in JSON, which escapes its quotes and backslashes."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -79,18 +78,25 @@ class Pipe(Protocol):
     def close(self) -> None: ...
 
 
+def _largest(max_bytes: int) -> int:
+    """Return the most bytes of a message that carries a payload or result of ``max_bytes``."""
+    return GROWTH_OF_JSON * max_bytes + ENVELOPE_BYTES
+
+
 def send(connection: Pipe, message: Message, *, max_bytes: int) -> None:
     content = {field.name: getattr(message, field.name) for field in fields(message)}
     if isinstance(message, Call):
         content["access"] = message.access.value
     if isinstance(message, Done) and message.failure is not None:
         content["failure"] = asdict(message.failure)
-    data = wire.dumps([type(message).__name__, content], max_bytes=max_bytes + ENVELOPE_BYTES)
+    # A payload and a result were measured on their own, before they became a part of these.
+    most = _largest(max_bytes) if isinstance(message, (Run, Done)) else max_bytes + ENVELOPE_BYTES
+    data = wire.dumps([type(message).__name__, content], max_bytes=most)
     connection.send_bytes(data)
 
 
 def receive(connection: Pipe, *, max_bytes: int) -> Message:
-    name, content = wire.loads(connection.recv_bytes(max_bytes + ENVELOPE_BYTES))
+    name, content = wire.loads(connection.recv_bytes(_largest(max_bytes)))
     if name == Done.__name__ and content["failure"] is not None:
         content["failure"] = Failure(**content["failure"])
     if name == Call.__name__:

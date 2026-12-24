@@ -30,7 +30,8 @@ _COLLECTIONS: Final[dict[str, type]] = {
 
 
 def dumps(value: object, *, max_bytes: int) -> bytes:
-    data = json.dumps(_encode(value), separators=(",", ":")).encode()
+    text = json.dumps(_encode(value), separators=(",", ":"), ensure_ascii=False)
+    data = text.encode(errors="surrogatepass")  # As ``json.loads`` decodes it.
     if len(data) > max_bytes:
         raise PayloadTooLargeError(len(data), max_bytes)
     return data

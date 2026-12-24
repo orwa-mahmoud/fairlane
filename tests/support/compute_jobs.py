@@ -23,6 +23,11 @@ class Order:
 
 
 @dataclass
+class Page:
+    text: str
+
+
+@dataclass
 class Place:
     pid: int
     threads: int
@@ -131,6 +136,17 @@ def crash(context: ComputeContext, order: Order) -> None:
 @jobs.job("refuse", Order, profile=Profile.COMPUTE)
 def refuse(context: ComputeContext, order: Order) -> None:
     raise JobFailedError("page 3 is damaged", code="PAGE_DAMAGED", retry=False)
+
+
+@jobs.job("copy", Page, profile=Profile.COMPUTE)
+def copy(context: ComputeContext, page: Page) -> Page:
+    return page
+
+
+@jobs.job("refuse-at-length", Order, profile=Profile.COMPUTE)
+def refuse_at_length(context: ComputeContext, order: Order) -> None:
+    """Pass on the whole answer of another service as the reason."""
+    raise JobFailedError("\N{GRINNING FACE}" * order.number, retry=False)
 
 
 @jobs.job("misread", Order, profile=Profile.COMPUTE, max_attempts=1)

@@ -1,6 +1,7 @@
 """Compute jobs in real child processes."""
 
 import asyncio
+import json
 import multiprocessing
 import os
 import time
@@ -23,7 +24,9 @@ from fairlane import (
 from fairlane.errors import ConfigurationError
 from support.compute_jobs import (
     Order,
+    Page,
     answer,
+    copy,
     count,
     crash,
     customer_of,
@@ -38,6 +41,7 @@ from support.compute_jobs import (
     misread,
     record_and_finish,
     refuse,
+    refuse_at_length,
     spin,
     total,
 )
@@ -152,6 +156,17 @@ async def test_child_that_died_while_idle_costs_no_attempt(client: Client) -> No
     assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
 
 
+@pytest.mark.parametrize("letter", ["\N{ARABIC LETTER MEEM}", "\N{GRINNING FACE}", '"', "\x7f"])
+async def test_child_takes_and_returns_the_largest_payload(client: Client, letter: str) -> None:
+    room = client.settings.max_payload_bytes - len('{"text":""}')
+    page = Page(letter * (room // len(json.dumps(letter, ensure_ascii=False)[1:-1].encode())))
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(copy, page, tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert job.outcome.error is None
+    assert copy.results.decode(job.outcome.result or "") == page
+
+
 async def test_child_errors_keep_their_meaning(
     client: Client, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -162,6 +177,17 @@ async def test_child_errors_keep_their_meaning(
     assert job.outcome.error == "JobFailedError: page 3 is damaged"
     assert job.outcome.error_code == "PAGE_DAMAGED"
     assert "compute_jobs.py" in caplog.text
+
+
+async def test_child_that_gives_a_very_long_reason_is_not_tried_again(client: Client) -> None:
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(refuse_at_length, Order(100_000), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts, job.outcome.error_code) == (
+        JobState.FAILED,
+        1,
+        "JobFailedError",
+    )
 
 
 async def test_long_message_of_an_error_in_a_child_is_kept(client: Client) -> None:
