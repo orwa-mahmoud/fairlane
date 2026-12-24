@@ -316,6 +316,9 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
     async def careless(_request: Request, _action: Action, _tenant: Whose, _owner: Whose) -> Any:
         return True
 
+    def plain(_request: Request, _action: Action, _tenant: Whose, _owner: Whose) -> Any:
+        return "ada"
+
     refused = Browser(client, Rules(lambda *_: False))
     named = {"id": job.id, "tenant": "acme"}
     requests: list[tuple[str, str, object, dict[str, Any]]] = [
@@ -347,6 +350,8 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
             await Browser(client, broken).send(method, path, body, **query)
         with pytest.raises(ConfigurationError, match="guard"):
             await Browser(client, careless).send(method, path, body, **query)
+        with pytest.raises(ConfigurationError, match="async"):
+            await Browser(client, plain).send(method, path, body, **query)
     assert await client.get(job.id, tenant="acme") == job
     (schedule,) = await client.schedules()
     assert not schedule.schedule.paused

@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from http import HTTPStatus
+from inspect import isawaitable
 from typing import Final, Self
 
 from fairlane.domain.jobs.entities import ALL, All, JobSubmission, validate_name
@@ -100,7 +101,10 @@ class Access:
         return self.answers[action, whose]
 
     async def _ask(self, action: Action, whose: Whose) -> str | None:
-        name = await self.guard(self.request, action, whose.tenant, whose.owner)
+        asked = self.guard(self.request, action, whose.tenant, whose.owner)
+        if not isawaitable(asked):
+            raise ConfigurationError("The guard must be an async function.")
+        name = await asked
         if name is None:
             return None
         try:
