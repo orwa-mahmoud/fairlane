@@ -1,6 +1,6 @@
 # fairlane-ui
 
-The admin page of [Fairlane](https://fairlane.orwamahmoud.com/) as one web component. It lists jobs, schedules and workers, shows a job's progress and history, and lets an admin repair jobs and change when they run, as far as your guard allows.
+The admin page of [Fairlane](https://fairlane.orwamahmoud.com/) as one web component. It lists jobs, schedules and workers, shows a job's progress and history, and lets an admin repair jobs, run a delayed one now and change when they run, as far as your guard allows.
 
 It has no dependencies and works in React, Angular, Vue and plain HTML.
 

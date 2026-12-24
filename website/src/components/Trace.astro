@@ -1,8 +1,9 @@
 ---
-import { backlog, companies, database, facts, lanes, seconds, slots, version } from "../lib/run";
+import { backlog, companies, database, facts, lanes, seconds, setting, slots, version } from "../lib/run";
 
 const share = (value: number) => `${((Math.min(value, seconds) / seconds) * 100).toFixed(2)}%`;
 const number = new Intl.NumberFormat("en");
+/** Rows that are always free for replies and for long reports: 25% each. */
 const reserved = slots / 4;
 const summary =
   `Timeline of ${seconds} seconds. Exports of company A fill the middle rows, and four exports of company B run ` +
@@ -66,8 +67,9 @@ const summary =
       </div>
     </dl>
     <p>
-      A real recording, played at its real speed. The worker runs up to {slots} jobs at the same time, one in each row,
-      and keeps rows free for quick and for long jobs. Fairlane {version} on {database}.
+      A real recording, played at its real speed. The worker has CPU and memory for {slots} jobs, one in each row, so
+      tenants take turns. <code>FAIRLANE_LANES={setting}</code> keeps rows free for quick and for long jobs. Fairlane
+      {version} on {database}.
     </p>
   </figcaption>
 </figure>
@@ -284,6 +286,14 @@ const summary =
     margin: 0.15rem 0 0;
     color: var(--panel-quiet);
     font-size: 0.8125rem;
+  }
+
+  figcaption code {
+    padding: 0;
+    background: none;
+    box-shadow: none;
+    color: inherit;
+    overflow-wrap: anywhere;
   }
 
   figcaption > p {

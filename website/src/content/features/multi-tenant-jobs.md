@@ -3,8 +3,8 @@ order: 0
 topic: capacity
 label: Multi-tenant jobs
 title: "Multi-tenant background jobs in Python"
-description: "Name the tenant of each job, and one queue keeps turns, limits, keys, schedules and clean-up apart for every company or workspace that shares your app."
-answer: "Give each job the name of its tenant. All tenants share one queue and the same workers, take turns, and have their own jobs, keys, schedules and limits."
+description: "Name the tenant of each job, and one queue keeps limits, turns, keys, schedules and clean-up apart for every company or workspace that shares your app."
+answer: "Give each job the name of its tenant. All tenants share one queue and the same workers, and have their own jobs, keys, schedules and limits."
 ---
 
 ## One name is enough
@@ -22,19 +22,19 @@ Leave the tenant out for work that belongs to nobody, such as a nightly clean-up
 await client.enqueue(clean_files, CleanFiles(days=7))
 ```
 
-Jobs without a tenant share one turn, one set of keys and their own schedules. A call that forgets the tenant finds only them, and never the job of a tenant.
+Jobs without a tenant share one limit, one set of keys and their own schedules. A call that forgets the tenant finds only them, and never the job of a tenant.
 
 ## What does each tenant get?
 
 | Each tenant has | What that means |
 | --- | --- |
-| [Its turn](/features/tenant-fairness/) | A backlog of one tenant does not hold up the others |
-| [A limit and a share](/features/tenant-limits/) | Cap how many jobs it runs at once, or give it a larger part |
+| [A limit](/features/tenant-limits/) | Cap how many jobs it runs at once by its plan, so its backlog does not hold up the others |
+| [Its turn](/features/tenant-fairness/) | On a worker with CPU and memory, tenants take turns, and a weight gives one a larger part |
 | Its own jobs | Reading, listing, cancelling and retrying need its name |
 | Its own [idempotency keys](/features/idempotency-keys/) | Two tenants can both send `import-1`, and each gets its job |
 | Its own [order](/features/ordered-jobs/) | An ordering key holds back jobs of the same tenant only |
 | Its own [schedules](/features/schedules/) | The same name can exist for every tenant, each in its time zone |
-| Its own [clean-up](/features/retention/) | Delete the finished jobs of one tenant and leave the rest |
+| Its own [clean-up](/features/retention/) | Delete its finished jobs, or [everything of it](/features/retention/#when-a-tenant-leaves) when it leaves |
 
 ## Show a tenant its own jobs
 
@@ -65,7 +65,7 @@ Every workspace can have a `weekly-report` on Monday at eight in its own time zo
 
 ## Do I need a queue for each tenant?
 
-No. All tenants share one queue and take turns inside it. To separate kinds of work, such as replies and exports, use
+No. All tenants share one queue, and [a limit or turns](/features/tenant-fairness/) keep one from holding up the others. To separate kinds of work, such as replies and exports, use
 [lanes](/features/priority-lanes/).
 
 ## What is not separated
@@ -73,4 +73,4 @@ No. All tenants share one queue and take turns inside it. To separate kinds of w
 - **Access to the database.** Tenants are separated by name only. Code that can reach the database can reach every tenant.
 - **Storage.** The jobs of all tenants are in the same tables, and payloads are readable JSON. A tenant that must be fully apart needs a database and
   workers of its own.
-- **Users of one tenant.** They do not take turns with each other. [What should I use as the tenant?](/features/tenant-fairness/#what-should-i-use-as-the-tenant)
+- **Users of one tenant.** They share its limit and its turn. [What should I use as the tenant?](/features/tenant-fairness/#what-should-i-use-as-the-tenant)

@@ -36,6 +36,9 @@ Median and 95th percentile, from the call that submits a job to the start of its
 PostgreSQL wakes workers by itself, so Redis adds nothing there. On the others it replaces the wait
 for the next poll.
 
+The worker counted CPU and memory, kept a quarter of its room for each lane, and tenants took turns. In
+this release that is `FAIRLANE_LANES=interactive:25%-100%,standard:25%-100%,heavy:25%-100%`.
+
 The 1,500 jobs of the first tenant take 100 ms each. A
 [limit for each tenant](workers.md#keep-a-place-free-for-the-next-tenant) of 15 of the 16 places keeps one free.
 

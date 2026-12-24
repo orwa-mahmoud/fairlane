@@ -21,7 +21,7 @@ jobs that may run again.
 | `_defer_by=60`, `_defer_until=...` | `due_at=` with a time zone |
 | `raise Retry(defer=10)` | `raise JobFailedError("busy", retry_after_seconds=10)` |
 | `cron(work, hour=9, minute=0)` | `client.schedule(work, ..., rule="0 9 * * *")` |
-| `max_jobs`, `job_timeout` | `--tasks`, `timeout_seconds=` |
+| `max_jobs`, `job_timeout` | `FAIRLANE_JOBS_AT_ONCE`, `timeout_seconds=` |
 | `on_startup`, `ctx["db"]` | Open it in your module, or register [database operations](/docs/jobs/#use-the-database-in-a-handler) |
 
 ## A function, before and after

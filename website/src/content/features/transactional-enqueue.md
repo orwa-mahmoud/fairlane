@@ -48,6 +48,20 @@ client.wake()
 | SQL Server | Keep `autocommit` off |
 | SQLite | Nothing in Python's default mode. Run `BEGIN` first with `isolation_level=None` |
 
+## Cancel in the same transaction
+
+An order and its waiting job can also go together:
+
+```python
+async with connection.transaction():
+    await connection.execute("DELETE FROM orders ...")
+    await client.cancel(job_id, tenant="shop", actor="orla", connection=connection)
+client.wake()
+```
+
+`run_now`, `retry`, `resolve` and `run_schedule` take your connection too. A running job is refused here, because
+[your open transaction would hold up its worker](/docs/jobs/#change-a-job-in-your-own-transaction).
+
 ## Keep the transaction short
 
 A submission with an ordering key holds a lock until you commit, and other submissions with that key wait

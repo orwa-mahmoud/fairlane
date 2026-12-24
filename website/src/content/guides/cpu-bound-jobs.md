@@ -4,7 +4,7 @@ topic: resources
 label: Run CPU-heavy jobs
 title: Run CPU-heavy jobs without blocking asyncio
 description: A long computation in an async handler stops every other job in the process. Give it the compute profile and it runs in a child process instead.
-answer: Register the job with profile=Profile.COMPUTE and write a plain function. Fairlane runs it in a child process, counts its CPU and memory, and keeps the event loop free.
+answer: Register the job with profile=Profile.COMPUTE and write a plain function. Fairlane runs it in a child process and keeps the event loop free. FAIRLANE_COMPUTE_MAX limits how many run at once.
 ---
 
 ## The problem
@@ -21,24 +21,30 @@ moves, no lease is renewed and no reply is sent. Python's own documentation
     Report,
     profile=Profile.COMPUTE,
     lane=Lane.HEAVY,
-    demand=Resources(cpu_millicores=1000, memory_mib=512, tasks=1, processes=1),
 )
 def build_report(context: ComputeContext, report: Report) -> float: ...
 ```
 
 - The handler is a plain function, not an async one.
 - Define it at the top level of a module that can be imported, because the child imports it by name.
-- `demand` says what one job needs. A job starts only when that much of the worker's budget is free.
 
-## Set the worker's budget
+## Limit how many run at once
 
-```sh
-fairlane worker app:jobs --cpu-millicores 4000 --memory-mib 4096 --processes 2
+```ini
+FAIRLANE_JOBS_AT_ONCE=60
+FAIRLANE_COMPUTE_MAX=2
 ```
 
-These amounts are used for planning. Your container or operating system has to enforce them. If a child ends
-unexpectedly, it crashed or was stopped for using too much memory. Raise the job's `memory_mib` and the
-container's limit.
+60 jobs run at once, and at most 2 of them in child processes. Choose about as many as the server has cores to
+spare. Without the second line these jobs count like all others, and 60 of them could start 60 processes.
+
+When jobs differ much in size, count [CPU and memory](/features/resource-budgets/) instead. If a child ends
+unexpectedly, it crashed or was stopped for using too much memory.
+
+## Which jobs need it?
+
+Work that keeps a processor busy: drawing a PDF, resizing images, reading a large file. A call to a database or an
+AI service only waits, and needs no process of its own.
 
 ## Use the database from the child
 
@@ -47,7 +53,8 @@ The child gets the job's identity and payload, and no database connection. It as
 
 ## Waiting is not computing
 
-An async handler that waits for a slow service needs no child process. Lend its CPU to others during the wait:
+An async handler that waits for a slow service needs no child process. On a worker with CPU and memory, lend its
+CPU to others during the wait:
 
 ```python
 async with context.waiting():

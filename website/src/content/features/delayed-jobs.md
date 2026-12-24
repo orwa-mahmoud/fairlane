@@ -3,7 +3,7 @@ order: 2
 topic: time
 label: Delayed jobs
 title: "Run a background job later in Python"
-description: "Delay a job by minutes or months. The time is stored in your database, so a restart does not lose it, and you can cancel the job until then."
+description: "Delay a job by minutes or months. The time is stored in your database, so a restart does not lose it. Until then you can cancel the job or run it now."
 answer: "Pass due_at with a time zone to client.enqueue(). The job is stored now and starts when it is due, also if every process was restarted in between."
 ---
 
@@ -49,6 +49,18 @@ await client.cancel(job.job_id, tenant="shop", actor="checkout", reason="paid")
 ```
 
 It is just as good to check in the handler whether the reminder still makes sense. That also covers a payment one second before.
+
+## Run it now after all
+
+A job saved for tonight can run at once:
+
+```sh
+fairlane run-now JOB_ID --tenant shop --actor orla
+```
+
+It starts as soon as there is room and does not run again at the old time. The admin page has a button for it, and in Python it is
+`client.run_now(job_id, tenant="shop", actor="orla")`. The handler still finds the time you asked for in `context.scheduled_for`. A job
+that waits for its next attempt after a failure can be run now in the same way.
 
 ## How exact is it?
 

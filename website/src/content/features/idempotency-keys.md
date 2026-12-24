@@ -58,6 +58,19 @@ Do not use the current time or a random value made on the server. Both differ in
 The same key with another payload raises `IdempotencyConflictError`, which names the existing job. That protects you from a bug that
 would silently drop work.
 
+## Find the job by its key
+
+```python
+job = await client.find(create_invoice, idempotency_key="invoice-7", tenant="shop")
+```
+
+It returns the job, or `None` if there is none. In the handler, `context.idempotency_key` holds the key.
+
+## When another transaction is saving the same key
+
+Submitting [in your own transaction](/features/transactional-enqueue/) waits until the other one has ended. Pass `wait_for_key=False`, and you
+get `IdempotencyKeyBusyError` at once instead. Nothing was saved, and [you can try again later](/docs/jobs/#a-key-that-is-being-saved).
+
 ## How long a key is remembered
 
 Keys stay after the job has ended. A [clean-up](/features/retention/) removes those older than 30 days unless you say otherwise, and then the

@@ -25,6 +25,94 @@
    "methods": []
   },
   {
+   "name": "Capacity",
+   "text": [
+    "What a worker may run at once.",
+    "Amounts hold only what the mode counts: jobs in FIFO, CPU and memory in weighted mode."
+   ],
+   "fields": [
+    {
+     "name": "mode",
+     "type": "Mode",
+     "text": "Whether jobs are counted, or their CPU and memory."
+    },
+    {
+     "name": "total",
+     "type": "Resources",
+     "text": "What all running jobs may hold together."
+    },
+    {
+     "name": "lanes",
+     "type": "Mapping[str, LaneRoom]",
+     "text": "Every lane the worker knows. In weighted mode the first one goes first."
+    },
+    {
+     "name": "compute_most",
+     "type": "Resources | None",
+     "text": "What calculation jobs may hold of the total. None sets no limit of their own.",
+     "default": "None"
+    }
+   ],
+   "methods": [
+    {
+     "name": "counted",
+     "text": [
+      "What the mode looks at. Amounts of anything else are always zero."
+     ],
+     "type": "tuple[Dimension, ...]"
+    },
+    {
+     "name": "cost",
+     "text": [
+      "Return what one job takes of the total."
+     ],
+     "signature": "cost(demand: Resources) -> Resources"
+    },
+    {
+     "name": "obtainable",
+     "text": [
+      "Return the most that jobs of ``lane`` could ever hold on this worker."
+     ],
+     "signature": "obtainable(lane: str) -> Resources"
+    },
+    {
+     "name": "never",
+     "text": [
+      "Name what a job needs more of than this worker could ever give it."
+     ],
+     "signature": "never(lane: str, demand: Resources) -> tuple[Dimension, ...]"
+    },
+    {
+     "name": "most_jobs",
+     "text": [
+      "Return how many jobs could run at once if each were as small as ``smallest``."
+     ],
+     "signature": "most_jobs(smallest: Resources, *, compute: bool = False) -> int"
+    },
+    {
+     "name": "places",
+     "text": [
+      "Return how many jobs as small as ``smallest`` fit into ``free``."
+     ],
+     "signature": "places(free: Resources, smallest: Resources) -> int"
+    },
+    {
+     "name": "served",
+     "text": [
+      "The lanes that can get room, in their order."
+     ],
+     "type": "tuple[str, ...]"
+    },
+    {
+     "name": "has_room",
+     "text": [
+      "Tell whether an amount leaves room for a job, however small."
+     ],
+     "signature": "has_room(amount: Resources) -> bool"
+    }
+   ]
+  },
+  {
    "name": "Cleanup",
    "text": [
     "How many rows a cleanup deleted, or would delete."
@@ -91,11 +179,12 @@
      "name": "enqueue",
      "text": [
       "Store one job and return its identity.",
+      "``job`` is a registered handler, or a kind that ``JobRegistry.describe`` returned.",
       "``owner`` names the user the job is started for, so that ``jobs`` can list them. Use an id of yours, not a name or an address.",
-      "Repeating a call with the same tenant, job kind and ``idempotency_key`` returns the original job. Pass ``connection`` to commit the job together with your own writes: the job exists once you commit and never if you roll back.",
+      "Repeating a call with the same tenant, job kind and ``idempotency_key`` returns the original job. Pass ``connection`` to commit the job together with your own writes: the job exists once you commit and never if you roll back. It is a connection of your database's driver, or a SQLAlchemy ``AsyncSession`` or ``AsyncConnection`` that uses ``postgresql+asyncpg`` or ``mysql+asyncmy``.",
       "While another open transaction is saving the same key, the call waits for it to end. With ``wait_for_key=False`` it raises ``IdempotencyKeyBusyError`` instead and saves nothing."
      ],
-     "signature": "await enqueue(\n    job: JobDefinition[PayloadT, Any],\n    payload: PayloadT,\n    *,\n    tenant: str | None = None,\n    owner: str | None = None,\n    due_at: datetime | None = None,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n    idempotency_key: str | None = None,\n    correlation_id: str | None = None,\n    connection: object | None = None,\n    wait_for_key: bool = True,\n) -> Submitted",
+     "signature": "await enqueue(\n    job: JobKind[PayloadT],\n    payload: PayloadT,\n    *,\n    tenant: str | None = None,\n    owner: str | None = None,\n    due_at: datetime | None = None,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n    idempotency_key: str | None = None,\n    correlation_id: str | None = None,\n    connection: object | None = None,\n    wait_for_key: bool = True,\n) -> Submitted",
      "arguments": [
       {
        "name": "tenant",
@@ -143,13 +232,21 @@
      "signature": "await get(job_id: str, *, tenant: str | None = None) -> Job | None"
     },
     {
+     "name": "find",
+     "text": [
+      "Read the job that was submitted with this kind and key, or None.",
+      "It is the job that ``enqueue`` returns when the request is repeated. None means that this tenant never used the key, or that a clean-up has removed the key or its job."
+     ],
+     "signature": "await find(\n    kind: str,\n    *,\n    idempotency_key: str,\n    tenant: str | None = None,\n) -> Job | None"
+    },
+    {
      "name": "jobs",
      "text": [
       "List the jobs of a tenant, or those without one, newest first.",
-      "Give ``tenant=ALL`` for every tenant and the jobs without one. ``owner`` keeps only the jobs that were started for that user, ``error`` those whose latest error starts with that text, and ``job_id`` only that job. Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``, and those that need a decision are ``uncertain``. ``since`` and ``until`` keep the jobs that were submitted from the one time on and before the other.",
-      "``kind`` and ``error`` have no index of their own. With millions of jobs, ``after`` limits how far back one call looks for them."
+      "Give ``tenant=ALL`` for every tenant and the jobs without one. ``owner`` keeps only the jobs that were started for that user, ``error`` those whose latest error starts with that text, ``error_code`` those whose latest error has exactly that code, and ``job_id`` only that job. Pass the last job's ``sequence`` as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``, and those that need a decision are ``uncertain``. ``since`` and ``until`` keep the jobs that were submitted from the one time on and before the other.",
+      "``kind``, ``error`` and ``error_code`` have no index of their own. With millions of jobs, ``after`` limits how far back one call looks for them."
      ],
-     "signature": "await jobs(\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    error: str | None = None,\n    job_id: str | None = None,\n    before: int | None = None,\n    after: int | None = None,\n    since: datetime | None = None,\n    until: datetime | None = None,\n    limit: int = 50,\n) -> Sequence[Job]"
+     "signature": "await jobs(\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    error: str | None = None,\n    error_code: str | None = None,\n    job_id: str | None = None,\n    before: int | None = None,\n    after: int | None = None,\n    since: datetime | None = None,\n    until: datetime | None = None,\n    limit: int = 50,\n) -> Sequence[Job]"
     },
     {
      "name": "page",
@@ -158,7 +255,7 @@
       "The filters are those of ``jobs``. Use this for a table with pages, and ``jobs`` to go through every job once, because jobs move to other pages while new ones arrive.",
       "A list has pages for up to 10,000 jobs, so that a queue with millions of them answers as fast. Give a shorter time with ``since`` and ``until`` to see others."
      ],
-     "signature": "await page(\n    number: int = 1,\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    error: str | None = None,\n    job_id: str | None = None,\n    since: datetime | None = None,\n    until: datetime | None = None,\n    sort: JobSort = JobSort.SUBMITTED,\n    descending: bool = True,\n    limit: int = 50,\n) -> JobPage"
+     "signature": "await page(\n    number: int = 1,\n    *,\n    tenant: str | All | None = None,\n    owner: str | None = None,\n    states: Sequence[JobState] = (),\n    kind: str | None = None,\n    error: str | None = None,\n    error_code: str | None = None,\n    job_id: str | None = None,\n    since: datetime | None = None,\n    until: datetime | None = None,\n    sort: JobSort = JobSort.SUBMITTED,\n    descending: bool = True,\n    limit: int = 50,\n) -> JobPage"
     },
     {
      "name": "counts",
@@ -219,9 +316,20 @@
      "text": [
       "Cancel a job, or ask its worker to stop it.",
       "The returned job is ``cancelled`` when it had not started, or when its worker is lost and it was not in a step that must not repeat. While it is still ``running``, its ``cancel_requested`` is true and it becomes ``cancelled`` only once the handler has really stopped. A handler that finishes first keeps its result.",
+      "Pass the ``generation`` of the job as you read it to cancel only that version. If a worker has started the job since, ``StaleJobError`` is raised and the job goes on.",
       "Pass ``connection`` to cancel the job together with your own writes: nothing happens to it if you roll back, and no worker starts it before you commit. Call ``wake`` after the commit. A job that is running raises ``JobRunningError``: cancel it after the commit, without ``connection``."
      ],
-     "signature": "await cancel(\n    job_id: str,\n    *,\n    tenant: str | None = None,\n    actor: str,\n    reason: str | None = None,\n    connection: object | None = None,\n) -> Job"
+     "signature": "await cancel(\n    job_id: str,\n    *,\n    tenant: str | None = None,\n    generation: int | None = None,\n    actor: str,\n    reason: str | None = None,\n    connection: object | None = None,\n) -> Job"
+    },
+    {
+     "name": "run_now",
+     "text": [
+      "Run a job now whose time has not come: one with a later ``due_at``, or one that waits for its next attempt.",
+      "It is the same job, so it does not run again at the old time. It starts as soon as there is room, and its handler still finds the time you first asked for in ``scheduled_for``.",
+      "A job that already waits for a worker, runs or has ended stays as it is. That is no error: ``changed`` is then false, and ``summary`` says why in words.",
+      "Pass ``connection`` to do it together with your own writes, and call ``wake`` after the commit."
+     ],
+     "signature": "await run_now(\n    job_id: str,\n    *,\n    tenant: str | None = None,\n    actor: str,\n    reason: str | None = None,\n    connection: object | None = None,\n) -> RunNow"
     },
     {
      "name": "retry",
@@ -246,7 +354,7 @@
       "Create or replace a recurring job, named within its tenant.",
       "``rule`` is a cron rule with five fields, in the named time ``zone``. An application can call this on every start: storing the same rule again keeps the next run and catches up on missed ones, while a changed rule counts from now. Times that ``change_schedule`` set stay in force."
      ],
-     "signature": "await schedule(\n    job: JobDefinition[PayloadT, Any],\n    payload: PayloadT,\n    *,\n    name: str,\n    tenant: str | None = None,\n    owner: str | None = None,\n    rule: str,\n    zone: str,\n    missed: Missed = Missed.LATEST,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n) -> StoredSchedule",
+     "signature": "await schedule(\n    job: JobKind[PayloadT],\n    payload: PayloadT,\n    *,\n    name: str,\n    tenant: str | None = None,\n    owner: str | None = None,\n    rule: str,\n    zone: str,\n    missed: Missed = Missed.LATEST,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n) -> StoredSchedule",
      "arguments": [
       {
        "name": "name",
@@ -359,6 +467,22 @@
      "signature": "await clean_up(\n    retention: Retention,\n    *,\n    tenant: str | All | None = None,\n) -> Cleanup"
     },
     {
+     "name": "preview_tenant_deletion",
+     "text": [
+      "Count the rows ``delete_tenant`` would delete now."
+     ],
+     "signature": "await preview_tenant_deletion(tenant: str) -> TenantDeletion"
+    },
+    {
+     "name": "delete_tenant",
+     "text": [
+      "Delete everything of one tenant: its jobs with their results, steps and history, its idempotency keys and its schedules. This cannot be undone.",
+      "Stop submitting work for the tenant first. A job that a worker runs cannot be deleted under it: it is asked to stop, and ``left`` in the answer counts such jobs. Repeat the call until ``left`` is 0.",
+      "It works in small transactions. If it stops half way, call it again to finish. The audit log records who did it."
+     ],
+     "signature": "await delete_tenant(\n    tenant: str,\n    *,\n    actor: str,\n    reason: str | None = None,\n) -> TenantDeletion"
+    },
+    {
      "name": "wait",
      "text": [
       "Return the job once it has finished or needs an operator.",
@@ -397,6 +521,10 @@
     {
      "name": "attempt",
      "text": "This attempt's number, counted from 1."
+    },
+    {
+     "name": "idempotency_key",
+     "text": "The key the job was submitted with, or None. A schedule gives one to each run."
     }
    ],
    "methods": [
@@ -442,8 +570,8 @@
   {
    "name": "Deployment",
    "text": [
-    "The workers that share one host, and how many run in each role.",
-    "Creating it fails when their limits add up to more CPU or memory than the host has. Limits are what Fairlane plans with. The operating system or container must enforce them."
+    "The workers that share one host, and how many run with each capacity.",
+    "Creating it fails when their CPU or memory adds up to more than the host has. Workers that count jobs do not look at either, so they add nothing."
    ],
    "fields": [
     {
@@ -453,17 +581,46 @@
     },
     {
      "name": "workers",
-     "type": "Sequence[tuple[WorkerRole, int]]",
-     "text": "Each role with the number of workers that run in it."
+     "type": "Sequence[tuple[Capacity, int]]",
+     "text": "The ``capacity`` of each worker's ``Settings``, with the number of workers that use it."
     }
    ],
    "methods": [
     {
      "name": "require_room_for",
      "text": [
-      "Fail when no role could ever run one of the jobs, given by kind, lane and demand."
+      "Fail when no worker could ever run one of the jobs, given by kind, lane and demand.",
+      "The error names those jobs with the reason. ``jobs.demands`` of a registry has them all."
      ],
-     "signature": "require_room_for(jobs: Iterable[tuple[str, Lane, Resources]]) -> None"
+     "signature": "require_room_for(jobs: Iterable[tuple[str, str, Resources]]) -> None"
+    }
+   ]
+  },
+  {
+   "name": "ErrorCode",
+   "text": [
+    "The codes of the errors that Fairlane itself gives a job."
+   ],
+   "members": [
+    {
+     "name": "TIMED_OUT",
+     "value": "TIMED_OUT",
+     "text": "The attempt ran longer than its time limit."
+    },
+    {
+     "name": "WORKER_LOST",
+     "value": "WORKER_LOST",
+     "text": "The worker stopped responding during the attempt."
+    },
+    {
+     "name": "PROCESS_LOST",
+     "value": "PROCESS_LOST",
+     "text": "The child process of a calculation job ended without an answer."
+    },
+    {
+     "name": "UNKNOWN_OUTCOME",
+     "value": "UNKNOWN_OUTCOME",
+     "text": "The attempt was interrupted in a step that must not repeat, or its handler said that the outcome is unknown. Every uncertain job has this code, whatever interrupted it."
     }
    ]
   },
@@ -547,6 +704,12 @@
      "default": "None"
     },
     {
+     "name": "message",
+     "type": "str | None",
+     "text": "The text of the error, which may hold private data. Workers store it only with ``Settings.keep_error_messages``, and it is None when ``note`` already has the text.",
+     "default": "None"
+    },
+    {
      "name": "started_at",
      "type": "datetime | None",
      "text": "When the attempt started. None for an operator's action.",
@@ -606,7 +769,7 @@
     {
      "name": "generation",
      "type": "int",
-     "text": "Grows with every claim. ``retry`` and ``resolve`` use it to refuse a job that has changed.",
+     "text": "Grows with every claim. ``retry`` and ``resolve`` use it to refuse a job that has changed, and so does ``cancel`` when you pass it.",
      "default": "0"
     },
     {
@@ -712,6 +875,10 @@
     {
      "name": "attempt",
      "text": "This attempt's number, counted from 1."
+    },
+    {
+     "name": "idempotency_key",
+     "text": "The key the job was submitted with, or None. A schedule gives one to each run."
     },
     {
      "name": "correlation_id",
@@ -843,6 +1010,11 @@
      "name": "RUN_BY_HAND",
      "value": "run_by_hand",
      "text": "An operator ran a schedule's job outside its times."
+    },
+    {
+     "name": "RUN_NOW",
+     "value": "run_now",
+     "text": "An operator moved the time of a delayed job to now."
     }
    ]
   },
@@ -870,7 +1042,7 @@
     {
      "name": "searched_to",
      "type": "datetime | None",
-     "text": "Where a search for a kind or an error goes on, when it did not look at every job. Give it as ``until`` when the newest jobs come first, and as ``since`` when the oldest do.",
+     "text": "Where a search for a kind, an error or its code goes on, when it did not look at every job. Give it as ``until`` when the newest jobs come first, and as ``since`` when the oldest do.",
      "default": "None"
     }
    ],
@@ -891,7 +1063,7 @@
       "Register the decorated handler for ``kind`` and ``version``.",
       "An I/O handler is ``async def handler(context, payload)``. A compute handler is ``def handler(context, payload)`` and runs in a child process. Define compute jobs at the top level of an importable module, where the child can find them."
      ],
-     "signature": "job(\n    kind: str,\n    payload: type[PayloadT],\n    *,\n    version: int = 1,\n    profile: Profile = Profile.IO,\n    lane: Lane = Lane.STANDARD,\n    priority: int = 0,\n    demand: Resources | None = None,\n    max_attempts: int = 3,\n    retry: RetryPolicy = RetryPolicy(),\n    timeout_seconds: float | None = None,\n) -> Registration[PayloadT]",
+     "signature": "job(\n    kind: str,\n    payload: type[PayloadT],\n    *,\n    version: int = 1,\n    profile: Profile = Profile.IO,\n    lane: str = \"standard\",\n    priority: int = 0,\n    cpu_millicores: int | None = None,\n    memory_mib: int | None = None,\n    max_attempts: int = 3,\n    retry: RetryPolicy = RetryPolicy(),\n    timeout_seconds: float | None = None,\n) -> Registration[PayloadT]",
      "arguments": [
       {
        "name": "kind",
@@ -907,15 +1079,19 @@
       },
       {
        "name": "lane",
-       "text": "The service class the job runs in."
+       "text": "The lane the job runs in, ``standard`` when nothing is said. Use ``interactive``, ``heavy`` or a name of your own, such as ``replies``, that the worker's setting ``lanes`` lists."
       },
       {
        "name": "priority",
-       "text": "From -100 to 100. ``enqueue`` can choose another for one job."
+       "text": "From -100 to 100, and 0 when nothing is said. A higher number goes first. Waiting raises it by one step every 5 seconds. ``enqueue`` can choose another for one job."
       },
       {
-       "name": "demand",
-       "text": "The CPU, memory and slots one job holds. The default depends on the profile."
+       "name": "cpu_millicores",
+       "text": "The CPU one job needs, in thousandths of a core: 500 is half a core. A worker with CPU and memory requires it on every job, and one that counts jobs does not look at it."
+      },
+      {
+       "name": "memory_mib",
+       "text": "The memory one job needs, in MiB. State it together with ``cpu_millicores``."
       },
       {
        "name": "max_attempts",
@@ -932,9 +1108,74 @@
      ]
     },
     {
+     "name": "describe",
+     "text": [
+      "Describe a kind of job without its handler.",
+      "A process can submit the result without loading the code that runs it. The worker adds its handler with ``handles``, so what the job needs is written once. A worker that has no handler for a described kind leaves its jobs to others."
+     ],
+     "signature": "describe(\n    kind: str,\n    payload: type[PayloadT],\n    *,\n    version: int = 1,\n    profile: Profile = Profile.IO,\n    lane: str = \"standard\",\n    priority: int = 0,\n    cpu_millicores: int | None = None,\n    memory_mib: int | None = None,\n    max_attempts: int = 3,\n    retry: RetryPolicy = RetryPolicy(),\n    timeout_seconds: float | None = None,\n) -> JobKind[PayloadT]",
+     "arguments": [
+      {
+       "name": "kind",
+       "text": "The name jobs are stored under. Keep it when you rename the function."
+      },
+      {
+       "name": "version",
+       "text": "The version of the payload's shape. Register a new one beside the old one."
+      },
+      {
+       "name": "profile",
+       "text": "Whether the handler is async or computes in a process of its own."
+      },
+      {
+       "name": "lane",
+       "text": "The lane the job runs in, ``standard`` when nothing is said. Use ``interactive``, ``heavy`` or a name of your own, such as ``replies``, that the worker's setting ``lanes`` lists."
+      },
+      {
+       "name": "priority",
+       "text": "From -100 to 100, and 0 when nothing is said. A higher number goes first. Waiting raises it by one step every 5 seconds. ``enqueue`` can choose another for one job."
+      },
+      {
+       "name": "cpu_millicores",
+       "text": "The CPU one job needs, in thousandths of a core: 500 is half a core. A worker with CPU and memory requires it on every job, and one that counts jobs does not look at it."
+      },
+      {
+       "name": "memory_mib",
+       "text": "The memory one job needs, in MiB. State it together with ``cpu_millicores``."
+      },
+      {
+       "name": "max_attempts",
+       "text": "How often the job may be tried before it counts as failed."
+      },
+      {
+       "name": "retry",
+       "text": "How long to wait between attempts."
+      },
+      {
+       "name": "timeout_seconds",
+       "text": "The longest one attempt may take. None sets no limit."
+      }
+     ]
+    },
+    {
+     "name": "handles",
+     "text": [
+      "Register the decorated handler for a kind that ``describe`` returned.",
+      "The kind may come from another registry. This one then knows it too."
+     ],
+     "signature": "handles(kind: JobKind[PayloadT]) -> Registration[PayloadT]"
+    },
+    {
+     "name": "kind",
+     "text": [
+      "Return a kind that this process can submit, with or without a handler."
+     ],
+     "signature": "kind(name: str, version: int) -> JobKind[Any]"
+    },
+    {
      "name": "resolve",
      "text": [
-      "Return the handler for a stored job, or say what this process can handle."
+      "Return the handler for a stored job, or say what this process knows."
      ],
      "signature": "resolve(kind: str, version: int) -> JobDefinition[Any, Any]"
     },
@@ -946,11 +1187,32 @@
      "signature": "kinds_for(profiles: Collection[Profile]) -> tuple[tuple[str, int], ...]"
     },
     {
+     "name": "options",
+     "text": [
+      "The options of every job that has a handler."
+     ],
+     "type": "tuple[JobOptions, ...]"
+    },
+    {
+     "name": "without_handler",
+     "text": [
+      "The options of every job that is only described."
+     ],
+     "type": "tuple[JobOptions, ...]"
+    },
+    {
+     "name": "runnable",
+     "text": [
+      "Return the jobs that a worker could run if it had nothing else to do."
+     ],
+     "signature": "runnable(\n    capacity: Capacity,\n    profiles: Collection[Profile],\n) -> tuple[JobOptions, ...]"
+    },
+    {
      "name": "demands",
      "text": [
-      "The kind, lane and resources of every registered job."
+      "The kind, lane and resources of every registered job, with or without a handler."
      ],
-     "type": "tuple[tuple[str, Lane, Resources], ...]"
+     "type": "tuple[tuple[str, str, Resources], ...]"
     },
     {
      "name": "reads",
@@ -983,9 +1245,9 @@
     {
      "name": "add",
      "text": [
-      "Accept a definition once its options make a valid submission."
+      "Accept the handler of a kind that has none in this registry."
      ],
-     "signature": "add(definition: JobDefinition[Any, Any]) -> None"
+     "signature": "add(definition: JobDefinition[Any, Any], *, to: JobKind[Any]) -> None"
     }
    ]
   },
@@ -1083,7 +1345,7 @@
   {
    "name": "Lane",
    "text": [
-    "The service class a job runs in. Priority never moves a job to another lane."
+    "The lanes that every worker knows. Others can be added by name in ``Settings.lanes``."
    ],
    "members": [
     {
@@ -1107,7 +1369,7 @@
    "name": "Metrics",
    "text": [
     "Pass an instance to a worker's ``observers`` and serve ``prometheus()``.",
-    "Labels are the job kind, the lane, an outcome, a reason, a resource and the worker. Tenants, job ids and correlation ids never become labels. Kinds beyond the first hundred share the label ``other``."
+    "Labels are the job kind, the lane, an outcome, a reason, a resource, the worker and its mode. Tenants, job ids and correlation ids never become labels. Kinds beyond the first hundred share the label ``other``. Resources are those that the worker's mode counts: ``tasks``, or ``cpu_millicores`` and ``memory_mib``."
    ],
    "attributes": [],
    "signature": "Metrics()",
@@ -1141,6 +1403,24 @@
      "name": "ALL",
      "value": "all",
      "text": "Run each of them, up to the 100 most recent."
+    }
+   ]
+  },
+  {
+   "name": "Mode",
+   "text": [
+    "How a worker decides whether one more job fits, and in which order jobs start."
+   ],
+   "members": [
+    {
+     "name": "FIFO",
+     "value": "fifo",
+     "text": "By number: so many jobs at once, first in, first out. CPU and memory are not looked at."
+    },
+    {
+     "name": "WEIGHTED",
+     "value": "weighted",
+     "text": "By resources: as many jobs as fit the CPU and memory. Lanes have an order and tenants take turns."
     }
    ]
   },
@@ -1308,6 +1588,13 @@
      "signature": "amount(dimension: Dimension) -> int"
     },
     {
+     "name": "least",
+     "text": [
+      "Return the smaller amount in each dimension."
+     ],
+     "signature": "least(other: Resources) -> Resources"
+    },
+    {
      "name": "shortage",
      "text": [
       "Name every dimension in which ``available`` cannot cover this amount."
@@ -1394,6 +1681,33 @@
    ]
   },
   {
+   "name": "RunNow",
+   "text": [
+    "What became of a request to run a delayed job now."
+   ],
+   "fields": [
+    {
+     "name": "job",
+     "type": "Job",
+     "text": "The job as it is after the request."
+    },
+    {
+     "name": "changed",
+     "type": "bool",
+     "text": "False when the job's time had come already, so that there was nothing to do."
+    }
+   ],
+   "methods": [
+    {
+     "name": "summary",
+     "text": [
+      "The answer as a sentence."
+     ],
+     "type": "str"
+    }
+   ]
+  },
+  {
    "name": "Schedule",
    "text": [
     "A named rule that submits a job at each of its times."
@@ -1448,7 +1762,7 @@
   {
    "name": "SchedulingPolicy",
    "text": [
-    "How waiting time, tenants and priority are weighed."
+    "What a tenant gets, and how waiting time and priority are weighed."
    ],
    "fields": [
     {
@@ -1459,39 +1773,84 @@
     },
     {
      "name": "hold_after_seconds",
-     "type": "float",
-     "text": "A job next in turn that has waited this long may collect capacity as it drains.",
+     "type": "float | HoldTime",
+     "text": "With CPU and memory only: a job that does not fit and has waited this long gets the room that running jobs leave, and a lane that started nothing for this long gets a turn. A function gets a ``WaitingJob`` and returns the seconds for that job. A lane then gets its turn after 30 seconds. The function is called often and holds up the worker while it runs, so it must be quick and must not ask a database.",
      "default": "30.0"
     },
     {
-     "name": "tenant_limits",
-     "type": "Mapping[Lane, int]",
-     "text": "The most jobs one tenant may run at once in a lane, across all workers.",
-     "default": "{}"
-    },
-    {
-     "name": "tenant_weights",
-     "type": "Mapping[str, int] | Mapping[None, int] | Mapping[str | None, int]",
-     "text": "Relative shares. A tenant that is not listed weighs 1. None is for jobs without a tenant.",
-     "default": "{}"
+     "name": "tenant_rule",
+     "type": "TenantRules",
+     "text": "The share and the limits of each tenant: one ``TenantRule`` for all of them, or a function that gets a tenant and returns its rule, for example by plan. Jobs without a tenant share one rule, and the function gets None for them. The function is called often and holds up the worker while it runs, so it must be quick and must not ask a database. Not set means that all tenants weigh the same and none has a limit.",
+     "default": "TenantRule(lanes={})"
     }
    ],
    "methods": [
     {
-     "name": "weight",
+     "name": "lane_turn_seconds",
      "text": [
-      "Return a tenant's weight, which is 1 unless it was set."
+      "How long a lane may start nothing before it gets a turn."
      ],
-     "signature": "weight(tenant: str | None) -> int"
+     "type": "float"
+    },
+    {
+     "name": "hold_seconds",
+     "text": [
+      "Return how long a job waits before room is collected for it.",
+      "Raises whatever the application's function raises, and an error when it returns no time."
+     ],
+     "signature": "hold_seconds(candidate: Candidate, now: datetime) -> float"
     }
    ]
   },
   {
    "name": "Settings",
    "text": [
-    "Limits and intervals. Names end in their unit."
+    "Limits and intervals. Names end in their unit.",
+    "A worker uses one of two modes. FIFO is the default: ``jobs_at_once`` jobs run, first in, first out. With ``cpu_millicores`` and ``memory_mib`` it runs as many jobs as fit both."
    ],
    "fields": [
+    {
+     "name": "jobs_at_once",
+     "type": "int | None",
+     "text": "How many jobs a worker runs at once, first in, first out. 50 when nothing is set.",
+     "default": "None",
+     "variable": "FAIRLANE_JOBS_AT_ONCE"
+    },
+    {
+     "name": "cpu_millicores",
+     "type": "int | Literal[auto] | None",
+     "text": "The CPU for a worker's jobs, in thousandths of a core. Set it together with ``memory_mib`` and without ``jobs_at_once``. Every job must then state its own. ``auto`` takes all the CPU of the container, or of the computer when there is no limit. A worker reads it once, when it is made.",
+     "default": "None",
+     "variable": "FAIRLANE_CPU_MILLICORES"
+    },
+    {
+     "name": "memory_mib",
+     "type": "int | Literal[auto] | None",
+     "text": "The memory for a worker's jobs in MiB. Set it together with ``cpu_millicores``. ``auto`` takes all the memory of the container, or of the computer.",
+     "default": "None",
+     "variable": "FAIRLANE_MEMORY_MIB"
+    },
+    {
+     "name": "pause_above_memory",
+     "type": "str | None",
+     "text": "Start nothing new while more than this percent of the container's or the computer's memory is really in use, such as ``85%``. Running jobs go on. Only with ``cpu_millicores`` and ``memory_mib``. When not set, the memory in use is never read.",
+     "default": "None",
+     "variable": "FAIRLANE_PAUSE_ABOVE_MEMORY"
+    },
+    {
+     "name": "lanes",
+     "type": "str",
+     "text": "Lanes of your own, and what lanes get: ``replies:10-60,emails,reports:0-20``. The first number is always kept free for the lane and the second is the most it may use. Without numbers it shares what is free. With CPU and memory these are percents, such as ``replies:20%-100%``, and lanes named first go first. ``interactive``, ``standard`` and ``heavy`` always exist and may be named too. ",
+     "default": "\"\"",
+     "variable": "FAIRLANE_LANES"
+    },
+    {
+     "name": "compute_max",
+     "type": "int | str | None",
+     "text": "The most calculation jobs at once, such as ``2``, or with CPU and memory a percent of them, such as ``50%``. They count in the total either way. No limit of their own when not set.",
+     "default": "None",
+     "variable": "FAIRLANE_COMPUTE_MAX"
+    },
     {
      "name": "max_payload_bytes",
      "type": "int",
@@ -1547,9 +1906,46 @@
      "text": "How many jobs a worker with no free slot takes in advance. They start the moment a slot is free, which helps with many short jobs. Until then no other worker can run them, and more urgent work submitted meanwhile starts after them. ",
      "default": "0",
      "variable": "FAIRLANE_JOBS_AHEAD"
+    },
+    {
+     "name": "keep_error_messages",
+     "type": "bool",
+     "text": "Whether workers store the text of every error, up to 1,000 characters for each attempt. It may hold private data, so it is shown like payloads and results: with ``--content``, and on the admin page to those who may ``view_data``. Without it only the type of an error is stored, and the text of the errors that are meant for operators, such as ``JobFailedError``. ",
+     "default": "False",
+     "variable": "FAIRLANE_KEEP_ERROR_MESSAGES"
     }
    ],
    "methods": [
+    {
+     "name": "takes_server",
+     "text": [
+      "Whether a worker takes all the CPU or all the memory of its server."
+     ],
+     "type": "bool"
+    },
+    {
+     "name": "for_server",
+     "text": [
+      "Return the same settings with the numbers of a server in place of ``auto``.",
+      "A worker does this itself. Use it to check workers for a server that you know, for example in a ``Deployment``."
+     ],
+     "signature": "for_server(size: Resources) -> Self"
+    },
+    {
+     "name": "capacity",
+     "text": [
+      "What a worker with these settings may run at once.",
+      "With ``auto`` that depends on the server, so ask ``for_server`` first."
+     ],
+     "type": "Capacity"
+    },
+    {
+     "name": "pause_above_percent",
+     "text": [
+      "``pause_above_memory`` as a number."
+     ],
+     "type": "int | None"
+    },
     {
      "name": "load",
      "text": [
@@ -1639,6 +2035,113 @@
    "methods": []
   },
   {
+   "name": "TenantDeletion",
+   "text": [
+    "How many rows of a tenant a deletion removed, or would remove now."
+   ],
+   "fields": [
+    {
+     "name": "jobs",
+     "type": "int",
+     "text": "Jobs in every state, with their payloads and results.",
+     "default": "0"
+    },
+    {
+     "name": "steps",
+     "type": "int",
+     "text": "Stored steps of those jobs.",
+     "default": "0"
+    },
+    {
+     "name": "history",
+     "type": "int",
+     "text": "History entries.",
+     "default": "0"
+    },
+    {
+     "name": "keys",
+     "type": "int",
+     "text": "Idempotency keys.",
+     "default": "0"
+    },
+    {
+     "name": "schedules",
+     "type": "int",
+     "text": "Schedules.",
+     "default": "0"
+    },
+    {
+     "name": "left",
+     "type": "int",
+     "text": "Jobs that stay for now, because a worker runs them. They are not in the other numbers. A deletion asks them to stop. Repeat it until this is 0.",
+     "default": "0"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "TenantRule",
+   "text": [
+    "What one tenant gets. A limit that is not set does not apply.",
+    "Limits count the tenant's running jobs on all workers."
+   ],
+   "fields": [
+    {
+     "name": "weight",
+     "type": "int",
+     "text": "The tenant's share when tenants compete, with CPU and memory only. Twice the weight runs twice the jobs.",
+     "default": "1"
+    },
+    {
+     "name": "jobs",
+     "type": "int | None",
+     "text": "The most jobs it may run at once, over all lanes together.",
+     "default": "None"
+    },
+    {
+     "name": "lanes",
+     "type": "Mapping[str, int]",
+     "text": "The most jobs it may run at once in single lanes, for example ``{\"reports\": 1}``.",
+     "default": "{}"
+    },
+    {
+     "name": "cpu_millicores",
+     "type": "int | None",
+     "text": "The most CPU its running jobs may state together, with CPU and memory only.",
+     "default": "None"
+    },
+    {
+     "name": "memory_mib",
+     "type": "int | None",
+     "text": "The most memory its running jobs may state together, with CPU and memory only.",
+     "default": "None"
+    }
+   ],
+   "methods": [
+    {
+     "name": "has_limits",
+     "text": [
+      "Whether it sets any limit."
+     ],
+     "type": "bool"
+    },
+    {
+     "name": "require",
+     "text": [
+      "Refuse limits that a worker with this mode does not count."
+     ],
+     "signature": "require(mode: Mode) -> None"
+    },
+    {
+     "name": "shortage",
+     "text": [
+      "Name what a job needs more of than the tenant may still use while it holds ``held``."
+     ],
+     "signature": "shortage(cost: Resources, held: Resources) -> tuple[Dimension, ...]"
+    }
+   ]
+  },
+  {
    "name": "WaitReason",
    "text": [
     "Why a ready job was not started."
@@ -1652,7 +2155,22 @@
     {
      "name": "PROTECTED",
      "value": "protected",
-     "text": "The free capacity is guaranteed to another lane."
+     "text": "The free room is kept for another lane."
+    },
+    {
+     "name": "LANE_LIMIT",
+     "value": "lane_limit",
+     "text": "Its lane already uses the most it may on this worker."
+    },
+    {
+     "name": "COMPUTE_LIMIT",
+     "value": "compute_limit",
+     "text": "Calculation jobs already use the most they may on this worker."
+    },
+    {
+     "name": "MEMORY_IN_USE",
+     "value": "memory_in_use",
+     "text": "It would fit, but more memory is really in use than ``pause_above_memory`` allows."
     },
     {
      "name": "HELD",
@@ -1662,7 +2180,17 @@
     {
      "name": "TENANT_LIMIT",
      "value": "tenant_limit",
-     "text": "Its tenant already runs as many jobs in this lane as it may."
+     "text": "Its tenant already runs as much as it may."
+    },
+    {
+     "name": "OVER_TENANT_LIMIT",
+     "value": "over_tenant_limit",
+     "text": "It alone needs more than its tenant may use."
+    },
+    {
+     "name": "TENANT_RULE_FAILED",
+     "value": "tenant_rule_failed",
+     "text": "The application's function did not return a rule for its tenant."
     },
     {
      "name": "ORDERING",
@@ -1707,15 +2235,92 @@
    ]
   },
   {
+   "name": "WaitingJob",
+   "text": [
+    "What your own function learns about a waiting job. The payload is not part of it."
+   ],
+   "fields": [
+    {
+     "name": "id",
+     "type": "str",
+     "text": "The id of the job."
+    },
+    {
+     "name": "sequence",
+     "type": "int",
+     "text": "Grows with every saved job, so the highest one is the newest."
+    },
+    {
+     "name": "tenant",
+     "type": "str | None",
+     "text": "The tenant the job belongs to, or None."
+    },
+    {
+     "name": "kind",
+     "type": "str",
+     "text": "The name the job is registered under."
+    },
+    {
+     "name": "lane",
+     "type": "str",
+     "text": "The lane the job runs in."
+    },
+    {
+     "name": "priority",
+     "type": "int",
+     "text": "The priority it was saved with, without what waiting adds."
+    },
+    {
+     "name": "ordering_key",
+     "type": "str | None",
+     "text": "Jobs of a tenant with the same key run one after the other. You see only the first."
+    },
+    {
+     "name": "profile",
+     "type": "Profile",
+     "text": "Whether it is a calculation job, which runs in a process of its own."
+    },
+    {
+     "name": "cpu_millicores",
+     "type": "int",
+     "text": "The CPU its handler states. Zero when it states none."
+    },
+    {
+     "name": "memory_mib",
+     "type": "int",
+     "text": "The memory its handler states. Zero when it states none."
+    },
+    {
+     "name": "due_at",
+     "type": "datetime",
+     "text": "Since when it may start, in UTC."
+    },
+    {
+     "name": "waited_seconds",
+     "type": "float",
+     "text": "How long it has been waiting since then."
+    }
+   ],
+   "methods": []
+  },
+  {
    "name": "Worker",
    "text": [
     "Takes jobs from a client's queue and runs their registered handlers.",
-    "The worker uses the client's connections and leaves them open when it stops.",
+    "The worker uses the client's connections and leaves them open when it stops. ``settings`` are its own numbers and lanes, so one process can run several workers that differ. Without them it uses those of the client.",
+    "``pick`` is your own rule for which job goes first. It gets some of the waiting jobs, the oldest first, and returns them in the order you want, for example ``pick=lambda jobs: reversed(jobs)`` for the newest first. Without it the mode decides. Room, lanes, limits and ordering keys are checked as always. It is called often and holds up the worker while it runs, so it must be quick and must not ask a database.",
     "``observers`` receive typed events, for example a ``Metrics`` object. They run in the background and can neither delay nor fail a job."
    ],
    "attributes": [],
-   "signature": "Worker(\n    client: Client,\n    registry: JobRegistry,\n    *,\n    role: WorkerRole | None = None,\n    policy: SchedulingPolicy | None = None,\n    name: str | None = None,\n    observers: Sequence[Observer] = (),\n)",
+   "signature": "Worker(\n    client: Client,\n    registry: JobRegistry,\n    *,\n    settings: Settings | None = None,\n    policy: SchedulingPolicy | None = None,\n    pick: Pick | None = None,\n    name: str | None = None,\n    observers: Sequence[Observer] = (),\n)",
    "methods": [
+    {
+     "name": "capacity",
+     "text": [
+      "What it may run at once. With ``auto`` it holds the size that the worker found."
+     ],
+     "type": "Capacity"
+    },
     {
      "name": "stopping",
      "text": [
@@ -1736,41 +2341,6 @@
       "Take on no new jobs. ``run`` returns once running jobs end or the drain time is up."
      ],
      "signature": "stop() -> None"
-    }
-   ]
-  },
-  {
-   "name": "WorkerBudget",
-   "text": [
-    "A worker's share of its host.",
-    "``limit`` is what the process may use in total. ``overhead`` is what the worker itself needs. ``headroom_percent`` of the remaining CPU and memory stays free as a safety margin. Task and process slots are hard caps, so idle async jobs cannot pile up without bound."
-   ],
-   "fields": [
-    {
-     "name": "limit",
-     "type": "Resources",
-     "text": "What the process may use in total. Match it to the container."
-    },
-    {
-     "name": "overhead",
-     "type": "Resources",
-     "text": "What the worker itself needs.",
-     "default": "Resources(cpu_millicores=100, memory_mib=128)"
-    },
-    {
-     "name": "headroom_percent",
-     "type": "int",
-     "text": "The part of the remaining CPU and memory that stays free.",
-     "default": "10"
-    }
-   ],
-   "methods": [
-    {
-     "name": "usable",
-     "text": [
-      "What jobs may reserve."
-     ],
-     "type": "Resources"
     }
    ]
   },
@@ -1798,61 +2368,6 @@
    ]
   },
   {
-   "name": "WorkerRole",
-   "text": [
-    "The lanes one worker serves, each with a guaranteed minimum.",
-    "Running jobs are never interrupted, so a lane's unused minimum stays free instead of being lent out. Whatever no lane is guaranteed is shared by all of them."
-   ],
-   "fields": [
-    {
-     "name": "name",
-     "type": "str",
-     "text": "Shown by ``fairlane workers``."
-    },
-    {
-     "name": "budget",
-     "type": "WorkerBudget",
-     "text": "What the worker may use."
-    },
-    {
-     "name": "guarantees",
-     "type": "Mapping[Lane, Resources]",
-     "text": "The lanes it serves and what is kept for each."
-    }
-   ],
-   "methods": [
-    {
-     "name": "shared",
-     "text": [
-      "Serve every lane, guaranteeing each a quarter of the worker and one task slot.",
-      "Process slots are not divided, because a worker often has only one or two."
-     ],
-     "signature": "WorkerRole.shared(budget: WorkerBudget, *, name: str = \"shared\") -> Self"
-    },
-    {
-     "name": "dedicated",
-     "text": [
-      "Give the whole worker to one lane."
-     ],
-     "signature": "WorkerRole.dedicated(\n    lane: Lane,\n    budget: WorkerBudget,\n    *,\n    name: str | None = None,\n) -> Self"
-    },
-    {
-     "name": "obtainable",
-     "text": [
-      "The most one job in ``lane`` could ever hold on this worker."
-     ],
-     "signature": "obtainable(lane: Lane) -> Resources"
-    },
-    {
-     "name": "can_ever_run",
-     "text": [
-      "Tell whether a job could start here if the worker had nothing else to do."
-     ],
-     "signature": "can_ever_run(lane: Lane, demand: Resources) -> bool"
-    }
-   ]
-  },
-  {
    "name": "Action",
    "text": [
     "What a user wants to do. A guard compares it with what the user may do."
@@ -1866,12 +2381,17 @@
     {
      "name": "VIEW_DATA",
      "value": "view_data",
-     "text": "See what a job was given and what it returned."
+     "text": "See what a job was given, what it returned and the messages of its errors."
     },
     {
      "name": "RETRY",
      "value": "retry",
      "text": "Give a failed job new attempts."
+    },
+    {
+     "name": "RUN_NOW",
+     "value": "run_now",
+     "text": "Run a job now whose time has not come."
     },
     {
      "name": "CANCEL",
@@ -2010,9 +2530,9 @@
     },
     {
      "name": "lane",
-     "type": "Lane",
-     "text": "The service class the job runs in.",
-     "default": "Lane.STANDARD"
+     "type": "str",
+     "text": "The lane the job runs in: a built-in one or one of your own.",
+     "default": "\"standard\""
     },
     {
      "name": "priority",
@@ -2023,8 +2543,8 @@
     {
      "name": "demand",
      "type": "Resources",
-     "text": "The CPU, memory and slots the job holds while it runs.",
-     "default": "Resources(cpu_millicores=50, memory_mib=32, tasks=1)"
+     "text": "The CPU and memory the job states. Zero means that it states none.",
+     "default": "Resources()"
     },
     {
      "name": "max_attempts",
@@ -2076,6 +2596,12 @@
      "type": "str | None",
      "text": "The type of the latest error, with its message when that is safe to store.",
      "default": "None"
+    },
+    {
+     "name": "error_code",
+     "type": "str | None",
+     "text": "The code of the latest error: the one its ``JobFailedError`` was given, an ``ErrorCode`` of Fairlane, or the name of the error's class. None for errors stored by a release before 0.2.0.",
+     "default": "None"
     }
    ],
    "methods": []
@@ -2123,11 +2649,6 @@
      "text": "The worker's name."
     },
     {
-     "name": "role",
-     "type": "str",
-     "text": "The name of its role."
-    },
-    {
      "name": "running",
      "type": "int",
      "text": "How many jobs it runs."
@@ -2138,32 +2659,50 @@
      "text": "Whether it takes no new jobs."
     },
     {
-     "name": "usable",
-     "type": "Resources",
-     "text": "What its jobs may use together."
-    },
-    {
-     "name": "guarantees",
-     "type": "Mapping[Lane, Resources]",
-     "text": "The lanes it serves and what each is guaranteed."
+     "name": "capacity",
+     "type": "Capacity",
+     "text": "What it may run at once, and what each lane gets of it."
     },
     {
      "name": "used",
-     "type": "Mapping[Lane, Resources]",
-     "text": "What its jobs hold in each lane."
+     "type": "Mapping[str, Resources]",
+     "text": "What its jobs hold in each lane, in what its mode counts."
     },
     {
-     "name": "tenant_limits",
-     "type": "Mapping[Lane, int]",
-     "text": "The running jobs one tenant may have in each lane."
+     "name": "used_by_compute",
+     "type": "Resources",
+     "text": "What its calculation jobs hold."
     },
     {
-     "name": "kinds",
-     "type": "Sequence[tuple[str, int]]",
-     "text": "The job kinds and payload versions it has handlers for."
+     "name": "tenant_rule",
+     "type": "TenantRule | None",
+     "text": "What every tenant gets. None when a function of the application decides."
+    },
+    {
+     "name": "tenant_rules",
+     "type": "Mapping[str | None, TenantRule | None]",
+     "text": "With a function: the limits it last gave to tenants with waiting jobs. None is for a tenant whose rule could not be read."
+    },
+    {
+     "name": "demands",
+     "type": "Mapping[tuple[str, int], Resources]",
+     "text": "What one job takes, for each kind and payload version it has a handler for."
+    },
+    {
+     "name": "memory",
+     "type": "MemoryInUse | None",
+     "text": "The memory really in use. None when ``pause_above_memory`` is not set.",
+     "default": "None"
     }
    ],
    "methods": [
+    {
+     "name": "rule_of",
+     "text": [
+      "Return what the worker last gave a tenant, or None when its rule could not be read."
+     ],
+     "signature": "rule_of(tenant: str | None) -> TenantRule | None"
+    },
     {
      "name": "total_used",
      "text": [
@@ -2320,7 +2859,7 @@
    "base": "FairlaneError",
    "text": [
     "Raise this in a handler to fail an attempt with a message that is safe to store.",
-    "Any other exception is stored by its type name only, because its text may hold private data. Pass ``retry=False`` when another attempt cannot help, or ``retry_after_seconds`` when the other side said how long to wait."
+    "Any other exception is stored by its type name only, because its text may hold private data. Pass ``retry=False`` when another attempt cannot help, or ``retry_after_seconds`` when the other side said how long to wait. ``code`` is a short name for the reason, such as ``CARD_EXPIRED``, by which such jobs can be found. Without it the code is the name of the error's class."
    ]
   },
   {
@@ -2489,51 +3028,46 @@
      "required": true
     },
     {
-     "name": "--role",
-     "text": "serve every lane or only one",
-     "required": false,
-     "choices": [
-      "shared",
-      "interactive",
-      "standard",
-      "heavy"
-     ],
-     "value": "ROLE",
-     "default": "shared"
-    },
-    {
      "name": "--name",
      "text": "defaults to the host, the process and a random part",
      "required": false,
      "value": "NAME"
     },
     {
-     "name": "--cpu-millicores",
-     "text": "thousandths of a CPU core",
+     "name": "--jobs-at-once",
+     "text": "jobs that run at once, first in, first out",
      "required": false,
-     "value": "CPU_MILLICORES",
-     "default": "4000"
+     "value": "JOBS_AT_ONCE"
+    },
+    {
+     "name": "--cpu-millicores",
+     "text": "thousandths of a CPU core for the jobs, or auto for all of the server",
+     "required": false,
+     "value": "NUMBER"
     },
     {
      "name": "--memory-mib",
-     "text": "memory in MiB",
+     "text": "memory for the jobs in MiB, or auto for all of the server",
      "required": false,
-     "value": "MEMORY_MIB",
-     "default": "2048"
+     "value": "NUMBER"
     },
     {
-     "name": "--tasks",
-     "text": "jobs that may run at once",
+     "name": "--pause-above-memory",
+     "text": "start nothing new while more of the memory is really in use, such as 85%%",
      "required": false,
-     "value": "TASKS",
-     "default": "50"
+     "value": "PERCENT"
     },
     {
-     "name": "--processes",
-     "text": "compute jobs that may run at once",
+     "name": "--lanes",
+     "text": "what lanes get, such as replies:10-60,emails or replies:20%%-100%%",
      "required": false,
-     "value": "PROCESSES",
-     "default": "2"
+     "value": "LANES"
+    },
+    {
+     "name": "--compute-max",
+     "text": "the most calculation jobs, such as 2 or 50%% of the CPU and memory",
+     "required": false,
+     "value": "COMPUTE_MAX"
     }
    ]
   },
@@ -2628,7 +3162,7 @@
     },
     {
      "name": "--content",
-     "text": "include the payload and the result",
+     "text": "include the payload, the result and the messages of errors",
      "required": false
     }
    ]
@@ -2679,6 +3213,12 @@
      "text": "only jobs of this kind",
      "required": false,
      "value": "KIND"
+    },
+    {
+     "name": "--error-code",
+     "text": "only jobs whose latest error has exactly this code",
+     "required": false,
+     "value": "CODE"
     },
     {
      "name": "--before",
@@ -2741,6 +3281,43 @@
    "name": "fairlane cancel",
    "text": [
     "cancel a job"
+   ],
+   "options": [
+    {
+     "name": "JOB_ID",
+     "text": "the id that the submission returned",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
+     "value": "TENANT"
+    },
+    {
+     "name": "--actor",
+     "text": "who does this, for the job's history",
+     "required": true,
+     "value": "ACTOR"
+    },
+    {
+     "name": "--reason",
+     "text": "why, for the job's history",
+     "required": false,
+     "value": "REASON"
+    },
+    {
+     "name": "--generation",
+     "text": "the generation 'show' printed, so that a job that changed since is left alone",
+     "required": false,
+     "value": "GENERATION"
+    }
+   ]
+  },
+  {
+   "name": "fairlane run-now",
+   "text": [
+    "run a job now whose time has not come"
    ],
    "options": [
     {
@@ -3135,6 +3712,42 @@
    ]
   },
   {
+   "name": "fairlane delete-tenant",
+   "text": [
+    "count or delete everything of one tenant"
+   ],
+   "options": [
+    {
+     "name": "TENANT",
+     "text": "the company or workspace",
+     "required": true
+    },
+    {
+     "name": "--delete",
+     "text": "delete instead of counting, which is final",
+     "required": false
+    },
+    {
+     "name": "--confirm",
+     "text": "the tenant's name again, instead of typing it",
+     "required": false,
+     "value": "TENANT"
+    },
+    {
+     "name": "--actor",
+     "text": "who does this, needed to delete",
+     "required": false,
+     "value": "ACTOR"
+    },
+    {
+     "name": "--reason",
+     "text": "why, for the history of the jobs that still run",
+     "required": false,
+     "value": "REASON"
+    }
+   ]
+  },
+  {
    "name": "fairlane ui",
    "text": [
     "show the jobs in a browser until stopped. Set a password in FAIRLANE_UI_PASSWORD, and a name in FAIRLANE_UI_USER if it is not to be admin. Name what nobody may do in FAIRLANE_UI_DISABLED, for example change_schedule,add_schedule."
@@ -3156,7 +3769,7 @@
     },
     {
      "name": "--hide-data",
-     "text": "never send the payload or the result of a job",
+     "text": "never send the payload, the result or the error messages of a job",
      "required": false
     },
     {

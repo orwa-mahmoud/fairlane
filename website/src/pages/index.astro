@@ -18,11 +18,11 @@ const startOn = (id: string) => starts[COLUMNS.indexOf(id)]?.split(" / ")[0];
 /** What goes wrong with background jobs, and the page that deals with it. */
 const PROBLEMS = [
   ["A job ran, but the order was rolled back", "Write the job in the same transaction as the order.", "/features/transactional-enqueue/"],
-  ["One tenant blocks everyone else", "Tenants take turns, however long one backlog is.", "/features/tenant-fairness/"],
+  ["One tenant blocks everyone else", "Give each tenant a limit by its plan, or let tenants take turns.", "/features/tenant-fairness/"],
   ["The email went out twice", "Mark a step that must not be repeated blindly.", "/features/uncertain-jobs/"],
   ["The server restarted and the jobs are gone", "Jobs are rows in your database, so a restart loses none.", "/guides/fastapi-background-jobs/"],
   ["A worker died in the middle of a job", "Another worker takes the job over.", "/features/crash-recovery/"],
-  ["A heavy report freezes the application", "Run it in a child process with a budget.", "/guides/cpu-bound-jobs/"],
+  ["A heavy report freezes the application", "Run it in a child process, and say how many may run at once.", "/guides/cpu-bound-jobs/"],
   ["The cron job ran on every server", "Each run is created once for all workers.", "/guides/cron-once-across-servers/"],
   ["The worker is killed for using too much memory", "Say what a job needs, and it waits for room.", "/features/resource-budgets/"],
   ["Jobs are stuck and nobody knows why", "One command names the reason.", "/features/explain/"],
@@ -31,13 +31,20 @@ const PROBLEMS = [
 const REASONS = [
   ["delayed", "It is not due yet"],
   ["ordering", "An earlier job with its key comes first"],
-  ["busy", "Every slot it may use is taken"],
+  ["busy", "All the room it may use is taken"],
   ["tenant_limit", "Its tenant runs as many as it may"],
   ["unschedulable", "It needs more than any worker has"],
   ["no_worker", "No worker is running"],
 ] as const;
 
 const INSTALL = "pip install fairlane";
+const LANES = `FAIRLANE_JOBS_AT_ONCE=60
+FAIRLANE_LANES=replies:10-60,emails,reports:0-20`;
+const PLANS = `def rule_of(tenant: str | None) -> TenantRule:
+    return PRO if plans.get(tenant) == "pro" else FREE
+
+
+policy = SchedulingPolicy(tenant_rule=rule_of)`;
 const TRANSACTION = `async with connection.transaction():
     await connection.execute("INSERT INTO orders ...")
     await client.enqueue(
@@ -74,10 +81,9 @@ if (!program) throw new Error("README.md has no Python program.");
       <div class="pitch">
         <h1>Background jobs where one tenant can’t block the rest</h1>
         <p class="lead">
-          Fairlane is a job queue for Python and asyncio. Tenants, the companies or workspaces
-          that share your app, take turns. Urgent work keeps room of its own, and a heavy job starts only when its CPU
-          and memory are free. It runs on PostgreSQL, MySQL, SQL Server or SQLite,
-          without a broker.
+          Fairlane is a job queue for Python and asyncio. Set how many jobs run at once, a limit for each tenant, and
+          room that is always free for urgent work. A tenant is a company or workspace that shares your app. It runs on
+          PostgreSQL, MySQL, SQL Server or SQLite, without a broker.
         </p>
         <div class="start">
           <a class="button" href="/docs/quickstart/" data-event="quickstart">Get started</a>
@@ -125,13 +131,33 @@ if (!program) throw new Error("README.md has no Python program.");
     <p class="more"><a href="/features/">See all features</a> <a href="/guides/">Browse the guides</a></p>
   </section>
 
+  <section class="wrap pair">
+    <div>
+      <h2>Two lines decide what runs</h2>
+      <ul class="limits">
+        <li>
+          60 jobs run at once. <a href="/features/priority-lanes/">Ten places are always free for replies</a>, and at
+          most 20 reports run.
+        </li>
+        <li><a href="/features/tenant-limits/#a-limit-by-plan">A limit for each tenant by its plan</a>: free runs 2, pro runs 20.</li>
+        <li><a href="/features/resource-budgets/#take-the-size-of-the-server">Take the size of the server</a> instead of a number.</li>
+        <li><a href="/features/choosing-the-next-job/#your-own-rule">Your own function</a> for which job goes next.</li>
+      </ul>
+    </div>
+    <div class="stack">
+      <Code code={LANES} lang="ini" theme="css-variables" />
+      <Code code={PLANS} lang="python" theme="css-variables" />
+    </div>
+  </section>
+
   <section class="band">
     <div class="wrap pair">
       <div>
         <h2>The order and its job, or neither</h2>
         <p>
           Pass your open connection. Fairlane writes the job through it and leaves the commit to you, so there is never a
-          job for an order that does not exist, or an order that nobody confirms.
+          job for an order that does not exist, or an order that nobody confirms. A
+          <a href="/guides/sqlalchemy-transaction/">SQLAlchemy session</a> works too.
         </p>
         <table class="outcome">
           <thead>
@@ -475,6 +501,10 @@ if (!program) throw new Error("README.md has no Python program.");
     display: grid;
     padding: 0;
     list-style: none;
+  }
+
+  h2 + .limits {
+    margin-top: 1.6rem;
   }
 
   .limits li {

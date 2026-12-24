@@ -69,7 +69,7 @@ export const PARTS: Part[] = [
     description:
       "Every method of the Fairlane client: connect, enqueue, wait, explain, cancel, retry, resolve, schedule and clean up, with arguments and defaults.",
     lead: "The client submits jobs, reads them back and acts on them. One client serves a whole process.",
-    names: ["Client", "Submitted", "Retention", "Cleanup"],
+    names: ["Client", "Submitted", "RunNow", "Retention", "Cleanup", "TenantDeletion"],
   },
   {
     id: "jobs",
@@ -78,7 +78,7 @@ export const PARTS: Part[] = [
     description:
       "What a stored job holds: its submission, state, attempts, lease and outcome, the entries of its history and every reason why it can wait.",
     lead: "What the client returns when you read a job, its history or the reason why it waits.",
-    names: ["Job", "JobState", "JobPage", "JobSort", "JobSubmission", "Outcome", "Lease", "HistoryEntry", "JobEvent", "Progress", "Explanation", "WaitReason", "Resolution", "JobChange", "Activity"],
+    names: ["Job", "JobState", "JobPage", "JobSort", "JobSubmission", "Outcome", "ErrorCode", "Lease", "HistoryEntry", "JobEvent", "Progress", "Explanation", "WaitReason", "Resolution", "JobChange", "Activity"],
   },
   {
     id: "handlers",
@@ -92,11 +92,11 @@ export const PARTS: Part[] = [
   {
     id: "workers",
     label: "Workers",
-    title: "Worker reference: roles, budgets and policy",
+    title: "Worker reference: options, policy and reports",
     description:
-      "Every option of a Fairlane worker: its role, budget and guarantees, tenant weights and limits, priority aging, metrics and what it reports.",
+      "Every option of a Fairlane worker: its settings, your own order, the limits and weight of each tenant, priority aging, metrics and what it reports.",
     lead: "What a worker may use, which lanes it serves and how it shares its room.",
-    names: ["Worker", "WorkerRole", "WorkerBudget", "SchedulingPolicy", "Deployment", "Metrics", "StoredWorker", "WorkerReport", "WorkerHealth"],
+    names: ["Worker", "SchedulingPolicy", "TenantRule", "WaitingJob", "Capacity", "Mode", "Deployment", "Metrics", "StoredWorker", "WorkerReport", "WorkerHealth"],
   },
   {
     id: "schedules",

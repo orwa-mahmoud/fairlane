@@ -24,7 +24,7 @@ function rows(runs: Run[]): Run[][] {
 const inLane = (lane: string) => recorded.runs.filter((run) => run.lane === lane);
 const waited = (run: Run) => Math.round((run.started - run.submitted) * 1000);
 
-export const { version, database, seconds, slots, backlog } = recorded;
+export const { version, database, seconds, slots, backlog, lanes: setting } = recorded;
 export const lanes = LANES.map((lane) => ({ ...lane, rows: rows(inLane(lane.id)) }));
 /** The recorded tenants, under names that a visitor understands without the documentation. */
 export const companies = [

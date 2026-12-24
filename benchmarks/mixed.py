@@ -120,8 +120,8 @@ def dedicated_workers() -> list[dict[str, Any]]:
 def bounds() -> dict[str, float]:
     """Derive what a run must achieve, in seconds.
 
-    A reply finds a guaranteed slot or waits for one reply to end. The large job may wait until
-    its hold begins and then for the longest running job.
+    A reply finds a place that is kept free or waits for one reply to end. The large job may
+    wait until its hold begins and then for the longest running job.
     """
     return {
         REPLY_P95: REPLY_SECONDS + ROUND_ALLOWANCE_SECONDS,
@@ -310,5 +310,5 @@ async def mixed_shared(site: Site, trial: Trial) -> None:
 
 
 async def mixed_dedicated(site: Site, trial: Trial) -> None:
-    """One worker per lane, with the same total budget."""
+    """One worker per lane, with the same CPU and memory in total."""
     await mixed(site, trial, dedicated_workers())
