@@ -441,6 +441,16 @@ def test_command_in_another_folder_names_the_file_that_it_opened(
     assert str(tmp_path / "jobs.sqlite3") in capsys.readouterr().err
 
 
+async def test_module_that_starts_the_program_on_import_is_named(
+    database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = "import asyncio\n\nasync def main(): ...\n\nasyncio.run(main())\n"
+    (tmp_path / "started_on_import.py").write_text(program)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    result = await Operator(database.url).run("worker", "started_on_import:jobs")
+    assert (result.code, "If started_on_import starts" in result.err) == (1, True)
+
+
 async def test_malformed_setting_is_named(
     database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:

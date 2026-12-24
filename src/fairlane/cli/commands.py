@@ -407,6 +407,12 @@ def load_registry(path: str) -> JobRegistry:
     except ModuleNotFoundError as exc:
         hint = " Write the name of the module without .py." if module.endswith(".py") else ""
         raise ConfigurationError(f"Cannot import {exc.name!r} from {here}.{hint}") from exc
+    except RuntimeError as exc:  # asyncio.run raises it, because the command has a loop already.
+        exc.add_note(
+            f"If {module} starts your program when it is imported, put that line below "
+            "if __name__ == '__main__': so that the command can import the module."
+        )
+        raise
     if not isinstance(found, JobRegistry):
         raise ConfigurationError(f"{path!r} is not a JobRegistry.")
     return found
