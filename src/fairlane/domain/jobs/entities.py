@@ -310,7 +310,10 @@ def as_utc(name: str, value: datetime) -> datetime:
     """Convert to UTC, refusing times that do not name exactly one instant."""
     if value.tzinfo is None or value.utcoffset() is None:
         raise InvalidJobError(f"{name} must carry a time zone, for example datetime.now(UTC).")
-    instant = value.astimezone(UTC)
+    try:
+        instant = value.astimezone(UTC)
+    except OverflowError as exc:
+        raise InvalidJobError(f"{name} is not within the years 1 to 9999 in UTC.") from exc
     if instant.astimezone(value.tzinfo).replace(tzinfo=None) != value.replace(tzinfo=None):
         raise InvalidJobError(
             f"{name} falls in an hour that {value.tzinfo} skips when its clocks change."
