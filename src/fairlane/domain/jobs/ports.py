@@ -215,7 +215,7 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         ...
 
     async def check_schema(self) -> None:
-        """Raise ``SchemaError`` unless the tables are exactly what this release uses."""
+        """Raise ``SchemaError`` unless this release can work with the tables."""
         ...
 
     async def enqueue(

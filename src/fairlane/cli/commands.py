@@ -64,7 +64,7 @@ async def migrate(client: Client, _: Namespace) -> Answer:
 
 async def check(client: Client, _: Namespace) -> Answer:
     await client.check_schema()
-    return Answer({"schema": "current"}, "The tables match this release.")
+    return Answer({"schema": "current"}, "This release can work with the tables.")
 
 
 async def work(client: Client, arguments: Namespace) -> Answer:

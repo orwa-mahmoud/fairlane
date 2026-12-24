@@ -13,11 +13,24 @@ from support.workers import finished, own, running
 
 ADD_COLUMN = "ALTER TABLE fairlane_history ADD extra {number} DEFAULT 5 NOT NULL"
 
+TABLES = (
+    "fairlane_jobs",
+    "fairlane_history",
+    "fairlane_steps",
+    "fairlane_schedules",
+    "fairlane_tenants",
+    "fairlane_workers",
+    "fairlane_idempotency_keys",
+)
 
-def add_version(monkeypatch: pytest.MonkeyPatch, *statements: str) -> None:
-    """Pretend that this release knows one schema version more."""
-    newer = schema.SCHEMA_VERSION + 1
+
+def add_version(
+    monkeypatch: pytest.MonkeyPatch, *statements: str, works_with: int | None = None
+) -> None:
+    """Pretend that this release knows one schema version more, which no earlier one can use."""
+    newer = sql_store.SCHEMA_VERSION + 1
     monkeypatch.setitem(schema.MIGRATIONS, newer, statements)
+    monkeypatch.setitem(schema.WORKS_WITH, newer, works_with or newer)
     monkeypatch.setattr(sql_store, "SCHEMA_VERSION", newer)
 
 
@@ -94,6 +107,81 @@ async def test_worker_with_another_schema_touches_nothing(
     job = await client.get(submitted.job_id, tenant="acme")
     assert job is not None
     assert (job.state, job.attempts) == (JobState.WAITING, 0)
+
+
+async def test_worker_keeps_running_while_a_newer_release_adds_columns(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The columns arrive under open connections that have already read and written these tables."""
+    async with Client.connect(database.url) as older, Client.connect(database.url) as newer:
+        await older.migrate()
+
+        async def run_some(client: Client, key: str) -> None:
+            for number in range(5):
+                job = await client.enqueue(
+                    reply,
+                    Message("a"),
+                    tenant="acme",
+                    ordering_key="chat",
+                    idempotency_key=f"{key}-{number}",
+                )
+                assert (await finished(client, job.job_id)).state is JobState.SUCCEEDED
+
+        async with running(older, registry):
+            await run_some(older, "before")
+            with monkeypatch.context() as release:
+                add_version(
+                    release,
+                    *(
+                        f"ALTER TABLE {table} ADD extra {{number}} DEFAULT 5 NOT NULL"
+                        for table in TABLES
+                    ),
+                    works_with=schema.SCHEMA_VERSION,
+                )
+                await newer.migrate()
+                await newer.store.check_schema()
+            await run_some(older, "after")
+            async with running(newer, registry):
+                await run_some(older, "beside")
+                await run_some(newer, "newer")
+        # A worker of the older release also starts on these tables, and its migrate leaves them.
+        await older.migrate()
+        async with running(older, registry):
+            await run_some(older, "restarted")
+
+
+async def test_first_change_to_a_job_after_columns_arrive_succeeds(
+    client: Client, database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A database may undo a transaction that prepared its statements before the tables changed."""
+    jobs = [await client.enqueue(reply, Message("a"), tenant="acme") for _ in range(2)]
+    await client.cancel(jobs[0].job_id, tenant="acme", actor="orla")
+    with monkeypatch.context() as release:
+        add_version(
+            release,
+            "ALTER TABLE fairlane_jobs ADD extra {number} NULL",
+            works_with=schema.SCHEMA_VERSION,
+        )
+        async with Client.connect(database.url) as newer:
+            await newer.migrate()
+    await client.cancel(jobs[1].job_id, tenant="acme", actor="orla")
+    job = await client.get(jobs[1].job_id, tenant="acme")
+    assert job is not None
+    assert job.state is JobState.CANCELLED
+
+
+async def test_one_change_that_needs_a_newer_release_is_enough_to_refuse(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later change that is harmless by itself does not hide an earlier one that is not."""
+    known = schema.SCHEMA_VERSION
+    with monkeypatch.context() as release:
+        add_version(release, "CREATE TABLE fairlane_extra (n {number} NOT NULL)")
+        add_version(release, ADD_COLUMN, works_with=known)
+        await client.migrate()
+    for attempt in (client.migrate, client.check_schema):
+        with pytest.raises(SchemaError, match=f"knows version {known + 1} or later. Upgrade"):
+            await attempt()
 
 
 async def test_empty_database_is_reported_before_work_starts(database: Database) -> None:

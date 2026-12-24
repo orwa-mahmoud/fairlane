@@ -64,6 +64,7 @@ from fairlane.infrastructure.persistence.retention_queries import RetentionQueri
 from fairlane.infrastructure.persistence.schedule_queries import ScheduleQueries
 from fairlane.infrastructure.persistence.schema import (
     SCHEMA_VERSION,
+    WORKS_WITH,
     TypeNames,
     from_micros,
     statements,
@@ -524,11 +525,11 @@ class SqlStore(
         async with self._migrating() as session:
             current = await self._schema_version(session)
             if current > SCHEMA_VERSION:
-                raise SchemaError(current, SCHEMA_VERSION)
+                await self._require_support(session, current)
             for version in range(current + 1, SCHEMA_VERSION + 1):
                 for statement in statements(version, self.types):
                     await self._change_schema(session, statement)
-                await session.run("INSERT INTO fairlane_schema (version) VALUES (?)", version)
+                await self._record_version(session, version)
 
     @abstractmethod
     async def operate[ResultT](
@@ -612,8 +613,21 @@ class SqlStore(
         async with self._read() as session:
             exists = await self._has_schema(session)
             current = await self._schema_version(session) if exists else 0
-        if current != SCHEMA_VERSION:
-            raise SchemaError(current, SCHEMA_VERSION)
+            if current < SCHEMA_VERSION:
+                raise SchemaError(current, SCHEMA_VERSION)
+            if current > SCHEMA_VERSION:
+                await self._require_support(session, current)
+
+    async def _require_support(self, session: Session, current: int) -> None:
+        """Raise ``SchemaError`` unless every later change to the tables allows this release."""
+        rows = await session.rows(
+            "SELECT MAX(COALESCE(works_with, version)) AS oldest FROM fairlane_schema"
+            " WHERE version > ?",
+            SCHEMA_VERSION,
+        )
+        oldest: int = rows[0]["oldest"]
+        if oldest > SCHEMA_VERSION:
+            raise SchemaError(current, SCHEMA_VERSION, oldest=oldest)
 
     @abstractmethod
     async def _has_schema(self, session: Session) -> bool:
@@ -622,6 +636,16 @@ class SqlStore(
     async def _schema_version(self, session: Session) -> int:
         rows = await session.rows("SELECT MAX(version) AS version FROM fairlane_schema")
         return rows[0]["version"] or 0
+
+    async def _record_version(self, session: Session, version: int) -> None:
+        if version < min(WORKS_WITH):  # The table has no place for it yet.
+            await session.run("INSERT INTO fairlane_schema (version) VALUES (?)", version)
+            return
+        await session.run(
+            "INSERT INTO fairlane_schema (version, works_with) VALUES (?, ?)",
+            version,
+            WORKS_WITH[version],
+        )
 
     async def _change_schema(self, session: Session, statement: str) -> None:
         await session.run(statement)

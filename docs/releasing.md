@@ -16,13 +16,21 @@ Other modules and the tables themselves are internal.
 
 ## Tables
 
-Each release knows one schema version. Workers refuse to start on any other, so stop them before
-you run `fairlane migrate` and start the new ones after it. Upgrades add to what is stored and have
-no automatic way back.
+Each release knows one schema version, and each change to the tables stores the oldest version whose
+releases can still work with the result. A release accepts newer tables when every change it does not
+know allows it, so its workers go on beside newer ones. Otherwise its workers refuse to start, and
+the message says to upgrade Fairlane. A release whose tables are too old asks for `fairlane migrate`.
+
+A change that only adds something, such as a column that may be empty, allows the releases before it.
+A change that does not is named in the [changelog](../CHANGELOG.md). Stop the workers before you run
+`fairlane migrate` for it, because a running worker does not check the tables again. Releases 0.1.x
+accept only their own tables, so stop their workers for any change.
+
+Upgrades add to what is stored and have no automatic way back.
 
 **To go back to an earlier release**, restore the backup that was taken before `migrate`. Jobs
-submitted since then are lost with it, so decide quickly. When the schema version did not change,
-installing the earlier release is enough.
+submitted since then are lost with it, so decide quickly. When the earlier release accepts the
+tables, which its `fairlane check` tells, installing it is enough.
 
 ## Prepare a release
 
