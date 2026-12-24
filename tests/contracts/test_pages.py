@@ -64,6 +64,8 @@ async def test_only_jobs_submitted_in_the_chosen_time_are_listed_and_counted(
     assert (await queue.page(since=clock.now + timedelta(days=1))).total == 0
     assert (await queue.page(until=began)).total == 0
     with pytest.raises(InvalidJobError, match="time zone"):
+        await queue.counts(until=began.replace(tzinfo=None))
+    with pytest.raises(InvalidJobError, match="time zone"):
         await queue.page(since=began.replace(tzinfo=None))
 
 

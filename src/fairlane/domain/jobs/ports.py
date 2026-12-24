@@ -154,6 +154,13 @@ class Step:
     result: str | None = field(default=None, repr=False)
 
 
+def validate_period(since: datetime | None, until: datetime | None) -> None:
+    """Refuse a time that does not say which time zone it is in."""
+    for name, moment in (("since", since), ("until", until)):
+        if moment is not None and moment.tzinfo is None:
+            raise InvalidJobError(f"{name} needs a time zone.")
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class JobQuery:
     """One page of the jobs of a tenant, of no tenant or of ALL, newest first."""
@@ -181,9 +188,7 @@ class JobQuery:
     limit: int = 50
 
     def __post_init__(self) -> None:
-        for name, moment in (("since", self.since), ("until", self.until)):
-            if moment is not None and moment.tzinfo is None:
-                raise InvalidJobError(f"{name} needs a time zone.")
+        validate_period(self.since, self.until)
         if not isinstance(self.tenant, All):
             validate_tenant(self.tenant)
         validate_owner(self.owner)

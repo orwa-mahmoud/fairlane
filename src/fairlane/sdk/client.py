@@ -37,6 +37,7 @@ from fairlane.domain.jobs.ports import (
     PageQuery,
     RunNow,
     Submitted,
+    validate_period,
 )
 from fairlane.domain.jobs.registration import JobKind
 from fairlane.domain.jobs.retention import Cleanup, Retention, TenantDeletion
@@ -288,6 +289,7 @@ class Client:
         ``until`` count only the jobs that were submitted in that time.
         """
         validate_owner(owner)
+        validate_period(since, until)
         if stop_at is not None and stop_at < 1:
             raise InvalidJobError("stop_at must be at least 1.")
         return await self.store.counts(
