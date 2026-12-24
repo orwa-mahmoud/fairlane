@@ -3,6 +3,9 @@
 Jobs, leases, schedules and history live in tables whose names start with `fairlane_`. Create them
 with `fairlane migrate`.
 
+A migration tool that compares the database with your own models does not know these tables and may
+propose to drop them. Leave names that start with `fairlane_` out of its comparison.
+
 Version 0.2 is verified on SQLite, PostgreSQL 17, MySQL 8.4 and SQL Server 2022, with and without
 Redis.
 
