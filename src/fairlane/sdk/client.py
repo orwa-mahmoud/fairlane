@@ -409,6 +409,8 @@ class Client:
             job_id, tenant=tenant, generation=generation, action=action, connection=connection
         )
         await self._audit.record("cancel", job, action, connection=connection)
+        if connection is None:
+            self.wake()
         return job
 
     async def run_now(
@@ -658,7 +660,9 @@ class Client:
         action = OperatorAction(actor=actor, reason=reason)
         validate_name("tenant", tenant)
         audit_logger.info("delete everything by %s: work %s", action.actor, whose_work(tenant))
-        return await self.store.delete_tenant(tenant, action=action)
+        deleted = await self.store.delete_tenant(tenant, action=action)
+        self.wake()
+        return deleted
 
     async def wait(
         self, job_id: str, *, tenant: str | None = None, timeout_seconds: float | None = None

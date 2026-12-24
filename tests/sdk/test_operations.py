@@ -198,6 +198,10 @@ async def _cancel_while_the_worker_waits(operator: Client, client: Client) -> No
         await until(lambda: is_in(third, JobState.SUCCEEDED))
 
 
+async def test_cancellation_does_not_wait_for_the_next_poll(client: Client) -> None:
+    await _cancel_while_the_worker_waits(client, client)
+
+
 @pytest.mark.engine("postgres")
 async def test_cancellation_by_another_process_does_not_wait_for_the_next_poll(
     client: Client, database: Database
