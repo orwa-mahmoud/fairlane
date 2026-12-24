@@ -783,3 +783,20 @@ def test_backoff_grows_to_its_cap_and_spreads() -> None:
     policy = RetryPolicy(first_delay_seconds=2, multiplier=3, longest_delay_seconds=60)
     assert [policy.delay(attempt, spread=0) for attempt in (1, 2, 3, 4, 500)] == [2, 6, 18, 54, 60]
     assert policy.delay(2, spread=1) == 3
+
+
+@pytest.mark.parametrize(
+    ("first", "multiplier", "attempt", "wait"),
+    [
+        (1, 1e6, 60, 300),  # Grown beyond what a float holds.
+        (1, float("inf"), 2, 300),
+        (0, 1e6, 60, 0),
+        (0, float("inf"), 2, 0),
+        (1, 1.01, 600, 300),  # A slow growth reaches the cap too.
+    ],
+)
+def test_backoff_holds_its_cap_after_many_attempts(
+    first: float, multiplier: float, attempt: int, wait: float
+) -> None:
+    policy = RetryPolicy(first_delay_seconds=first, multiplier=multiplier)
+    assert policy.delay(attempt, spread=0) == wait

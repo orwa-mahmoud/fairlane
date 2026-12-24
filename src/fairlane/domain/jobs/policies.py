@@ -78,9 +78,13 @@ class RetryPolicy:
         ``spread`` from 0 to 1 shortens the wait by up to half, so that jobs which failed
         together do not all come back together.
         """
-        # The exponent is capped because a large one overflows before the cap applies.
-        grown = self.first_delay_seconds * self.multiplier ** min(attempt - 1, 64)
+        if not self.first_delay_seconds:
+            return 0.0
         longest = min(self.longest_delay_seconds, LONGEST_RETRY_WAIT_SECONDS)
+        try:
+            grown = self.first_delay_seconds * self.multiplier ** (attempt - 1)
+        except OverflowError:
+            grown = longest
         return min(grown, longest) * (1 - spread / 2)
 
 
