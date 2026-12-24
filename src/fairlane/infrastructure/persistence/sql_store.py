@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from itertools import batched
+from time import monotonic
 from typing import ClassVar, Final, NamedTuple
 from uuid import uuid4
 
@@ -66,6 +67,7 @@ from fairlane.errors import (
     LeaseLostError,
     SchemaError,
     StaleJobError,
+    StoreBusyError,
     StoreConflictError,
 )
 from fairlane.infrastructure.persistence.candidate_queries import CandidateQueries, passed_over
@@ -132,6 +134,11 @@ _FIRST_DUE: Final = (
 )
 LOCKED_PAUSE_SECONDS: Final = 0.1
 """The wait before looking again at delayed jobs that another transaction had locked."""
+PASS_OVER_SECONDS: Final = 60.0
+"""How long claims pass over locked tenants after one of them waited for a lock in vain.
+
+A worker that froze or lost its network in the middle of a claim may hold its tenants for hours.
+"""
 
 _INSERT_JOB: Final = (
     "INSERT INTO fairlane_jobs (id, tenant, kind, payload_version, payload, lane, priority,"
@@ -273,11 +280,15 @@ class SqlStore(
     due_jobs: ClassVar[str] = due_jobs()
     lost_job: ClassVar[str] = lost_job()
     limited_tenants: ClassVar[str] = limited_tenants()
+    free_tenants: ClassVar[str] = limited_tenants
+    """The same, but databases with row locks leave out what another transaction holds."""
     waiting_tenants: ClassVar[str] = waiting_tenants()
     sqlalchemy_driver: ClassVar[SharedDriver | None] = None
     """The driver whose connection a SQLAlchemy session can share, when there is one."""
     can_guard: ClassVar[bool] = False
     """Whether the database can show a user the rows of one tenant only."""
+    _only_free_until = 0.0
+    """Until this monotonic time, claims leave out tenants that another transaction holds."""
 
     async def enqueue(
         self,
@@ -345,13 +356,18 @@ class SqlStore(
         sizes: Mapping[str, Resources] | None = None,
         ended: Collection[str] = (),
     ) -> Mapping[str, Job]:
+        only_free = monotonic() < self._only_free_until
+        step_by_step = bool(rules or sizes or only_free)
+
         async def work(session: Session) -> dict[str, Job]:
-            if not (rules or sizes):
+            if not step_by_step:
                 rows = await self._start_waiting(session, job_ids, owner, lease_seconds)
                 return _started(rows, owner, lease_seconds)
             found = await self._waiting_jobs(session, job_ids)
             by_id = {row["id"]: row for row in found}
             chosen = [_sized(by_id[job_id], sizes or {}) for job_id in job_ids if job_id in by_id]
+            if only_free:
+                chosen = await self._of_free_tenants(session, chosen)
             if rules:
                 over = _Over(owner, tuple(ended))
                 chosen = await self._within_limits(session, chosen, rules, over)
@@ -369,7 +385,10 @@ class SqlStore(
         if not job_ids:
             return {}
         try:
-            return await repeated(self._write if rules or sizes else self._write_once, work)
+            return await repeated(self._write if step_by_step else self._write_once, work)
+        except StoreBusyError:
+            self._only_free_until = monotonic() + PASS_OVER_SECONDS
+            raise
         except DuplicateRowError:
             # The unique active key refuses a second running job of one ordering key.
             if len(job_ids) == 1:
@@ -926,6 +945,20 @@ class SqlStore(
         candidates, read_out = await self._candidates(session, work, tenants, room)
         cut = max(Counter(row["lane"] for row in tenants).values(), default=0) >= TENANTS_PER_ROUND
         return _Found(candidates, last_started, cut, read_out)
+
+    async def _of_free_tenants(self, session: Session, chosen: Sequence[Row]) -> list[Row]:
+        """Lock the tenants of the jobs, and leave out those that another transaction holds.
+
+        All lanes of a tenant have to be free, because its limits are about all of them together.
+        """
+        tenants = tuple(sorted({row["tenant"] for row in chosen}))
+        if not tenants:
+            return []
+        known = await session.rows(limited_tenants(), tenants)
+        free = await session.rows(self.free_tenants, tenants)
+        held = {_scope(row) for row in known} - {_scope(row) for row in free}
+        held_tenants = {tenant for tenant, _ in held}
+        return [row for row in chosen if tenant_name(row["tenant"]) not in held_tenants]
 
     async def _within_limits(
         self,

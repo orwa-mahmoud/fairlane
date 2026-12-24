@@ -47,6 +47,7 @@ from fairlane.infrastructure.persistence.sql_store import (
     claimable_jobs,
     due_jobs,
     held_jobs,
+    limited_tenants,
     lost_job,
     waiting_tenants,
 )
@@ -228,6 +229,7 @@ class MysqlStore(SqlStore):
     held_jobs = held_jobs(hint=_BY_ID, lock=" FOR UPDATE")
     due_jobs = due_jobs(lock=" FOR UPDATE SKIP LOCKED")
     lost_job = lost_job(hint=_BY_ID, lock=" FOR UPDATE SKIP LOCKED")
+    free_tenants = limited_tenants(lock=" FOR UPDATE SKIP LOCKED")
     # Finds the committed rows first. A lock on all rows of a tenant would wait for an application
     # that has submitted the first job of the tenant in another lane and has not committed yet.
     limited_tenants = (
