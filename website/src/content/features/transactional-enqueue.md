@@ -48,6 +48,8 @@ client.wake()
 | SQL Server | Keep `autocommit` off |
 | SQLite | Nothing in Python's default mode. Run `BEGIN` first with `isolation_level=None` |
 
+On SQLite, [submit the job before your own writes](/databases/sqlite/#enqueue-in-your-transaction).
+
 ## Cancel in the same transaction
 
 An order and its waiting job can also go together:
