@@ -177,7 +177,8 @@ class _Numbered:
     def _advance(self, numbers: Sequence[int]) -> None:
         newest = numbers[-1]
         # A server that restarts may skip thousands of numbers that nobody will ever use.
-        expected = range(max(self.place.last + 1, newest - NUMBERS_WATCHED), newest)
+        watched = ROWS_PER_READ + NUMBERS_WATCHED
+        expected = range(max(self.place.last + 1, newest - watched), newest)
         until = time.monotonic() + MISSING_SECONDS
         missing = self.place.missing | dict.fromkeys(
             sorted(set(expected).difference(numbers)), until

@@ -98,6 +98,27 @@ async def test_job_committed_after_a_later_one_is_found(
     assert await found(finder) == []
 
 
+@pytest.mark.engine("postgres", "mysql", "sqlserver")
+async def test_job_committed_after_many_later_ones_is_found(
+    store: JobStore, other_store: JobStore, database: Database
+) -> None:
+    """One look reads them all, and the smaller number is still missing at the end of it."""
+    await store.enqueue(submission())
+    finder = other_store.change_finder()
+    await finder.find()
+    slow, many = await database.begin(), await database.begin()
+    try:
+        first = await store.enqueue(submission(), connection=slow.connection)
+        later = [await store.enqueue(submission(), connection=many.connection) for _ in range(600)]
+        await many.commit()
+        assert len(await finder.find()) == len(later)
+        await slow.commit()
+    finally:
+        await many.close()
+        await slow.close()
+    assert await found(finder) == [(first.job_id, JobState.WAITING)]
+
+
 async def test_what_a_failed_look_missed_is_found_by_the_next(
     store: JobStore, other_store: JobStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
