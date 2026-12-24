@@ -177,7 +177,7 @@ class WorkerRunner:
         finally:
             self.stopping = True  # Also when it is cancelled: a job that ends lets no other start.
             for task in (*self._tasks.values(), *background):
-                task.cancel()
+                _cancel(task)
             await asyncio.gather(*self._tasks.values(), *background, return_exceptions=True)
             await self._give_back_ahead()
             await self._outcomes.close()
@@ -431,7 +431,7 @@ class WorkerRunner:
         if job_id not in self._tasks or job_id in self._stop_reasons or job_id in self._ended:
             return False
         self._stop_reasons[job_id] = reason
-        self._tasks[job_id].cancel()
+        _cancel(self._tasks[job_id])
         return True
 
     def _abandon(self, job_id: str) -> None:
@@ -547,6 +547,11 @@ def _settlement_when_stopped(reason: StopReason, context: JobContext) -> Settlem
     if reason is StopReason.CANCELLED:
         return Settlement(state=JobState.CANCELLED)
     return Settlement(state=JobState.WAITING)
+
+
+def _cancel(task: asyncio.Task[None]) -> None:
+    """Cancel a task once it has taken its first step. Before that it could not clean up."""
+    asyncio.get_running_loop().call_soon(task.cancel)
 
 
 def _reference(job: Job) -> JobReference:

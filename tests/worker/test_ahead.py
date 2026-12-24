@@ -131,6 +131,35 @@ async def test_a_worker_that_is_cancelled_gives_taken_jobs_back(client: Client) 
     assert [job and (job.state, job.attempts) for job in jobs] == [(JobState.WAITING, 0)] * 4
 
 
+async def test_a_cancellation_that_meets_the_start_of_a_taken_job_leaves_its_place_free(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = Gate()
+    job = gate.define()
+    ids = await submit(client, job, "ab")
+    look = client.store.cancel_requests
+    async with running(client, gate.jobs, jobs_at_once=1):
+
+        async def look_while_it_starts(name: str) -> Any:
+            wanted = await look(name)
+            if ids[1] in wanted:
+                gate.open.set()
+                for _ in range(100):
+                    if any(ids[1] in task.get_name() for task in asyncio.all_tasks()):
+                        break
+                    await asyncio.sleep(0)
+                gate.open.clear()
+            return wanted
+
+        await until(lambda: _is(taken(client), 2))
+        monkeypatch.setattr(client.store, "cancel_requests", look_while_it_starts)
+        await client.cancel(ids[1], tenant="acme", actor="orla")
+        assert (await finished(client, ids[1])).state is JobState.CANCELLED
+        gate.open.set()
+        third = (await submit(client, job, "c"))[0]
+        assert (await finished(client, third)).state is JobState.SUCCEEDED
+
+
 async def test_a_taken_job_can_be_cancelled_before_it_runs(client: Client) -> None:
     gate = Gate()
     ids = await submit(client, gate.define(), "ab")
