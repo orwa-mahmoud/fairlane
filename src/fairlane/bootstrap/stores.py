@@ -37,6 +37,11 @@ def open_store(
             return _sqlserver(url, settings, pool, clock)
 
 
+def file_of(url: str) -> Path | None:
+    """Return the whole path of the file that ``url`` opens, or None for a server."""
+    return _sqlite_path(url).absolute() if _backend_of(url) is Backend.SQLITE else None
+
+
 def _backend_of(url: str) -> Backend:
     """Return the backend a URL names, once its parts can be told from each other."""
     scheme, separator, rest = url.strip().partition(":")

@@ -17,6 +17,7 @@ import pytest
 import pytest_asyncio
 
 from fairlane import Client, JobState
+from fairlane.cli.main import main
 from fairlane.domain.jobs.ports import Settlement
 from support.claims import claim_one, settle_one
 from support.databases import Database
@@ -429,6 +430,15 @@ async def test_missing_tables_are_named_with_the_command_that_makes_them(
 ) -> None:
     result = await Operator(database.url).run(*command)
     assert (result.code, "fairlane migrate" in result.err) == (5, True)
+
+
+@pytest.mark.engine("sqlite")
+def test_command_in_another_folder_names_the_file_that_it_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert main(["--database", "sqlite:///jobs.sqlite3", "list"]) == 5
+    assert str(tmp_path / "jobs.sqlite3") in capsys.readouterr().err
 
 
 async def test_malformed_setting_is_named(

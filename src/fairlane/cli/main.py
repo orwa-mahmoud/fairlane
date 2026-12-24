@@ -14,6 +14,7 @@ from typing import Final
 
 from fairlane._numbers import LARGEST_NUMBER
 from fairlane.bootstrap.backends import BACKEND_DRIVERS, REDIS_DRIVER, WEB_SERVER, parse_backend
+from fairlane.bootstrap.stores import file_of
 from fairlane.cli import commands
 from fairlane.cli.output import as_json, writable
 from fairlane.configuration.settings import AUTO
@@ -29,6 +30,7 @@ from fairlane.errors import (
     JobNotFoundError,
     ScheduleConflictError,
     ScheduleNotFoundError,
+    SchemaError,
     StaleJobError,
     StoreError,
     UnknownJobError,
@@ -107,11 +109,18 @@ async def _with_client(arguments: Namespace) -> commands.Answer:
     redis_url = os.environ.get(REDIS_VARIABLE)
     async with Client.connect(url, settings=settings, redis_url=redis_url) as client:
         run: commands.Command = arguments.run
-        return await run(client, arguments)
+        try:
+            return await run(client, arguments)
+        except SchemaError as exc:
+            # SQLite makes an empty file when a command starts in another folder than the app.
+            if file := file_of(url):
+                exc.add_note(f"The database is the file {file}. Name another one if it is wrong.")
+            raise
 
 
 def _report(error: Exception, *, json: bool) -> int:
     message = str(error) or "The job did not settle in time. It is not affected."
+    message = " ".join([message, *getattr(error, "__notes__", ())])
     kind = type(error).__name__
     text = as_json({"error": {"type": kind, "message": message}}) if json else message
     print(text if json else f"fairlane: {text}", file=sys.stderr)
