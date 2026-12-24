@@ -13,6 +13,32 @@ async def send_invoice(context: JobContext, invoice: Invoice) -> str: ...
 When a payload changes shape, register the new one with `version=2` beside the old one. Queued jobs
 of version 1 keep running, and a worker never takes a version it has no handler for.
 
+### Submit without the handler
+
+A web app can submit jobs without loading the code that runs them. Describe the job in a module that
+both sides import:
+
+```python
+# contracts.py
+jobs = JobRegistry()
+send_invoice = jobs.describe("send-invoice", Invoice, lane="mails", max_attempts=5)
+```
+
+The web app calls `client.enqueue(send_invoice, Invoice(number=7))`. The worker adds the handler:
+
+```python
+# handlers.py, run with: fairlane worker handlers:jobs
+from contracts import Invoice, jobs, send_invoice
+
+
+@jobs.handles(send_invoice)
+async def run_send_invoice(context: JobContext, invoice: Invoice) -> str: ...
+```
+
+`describe` takes the same options as `job`, so the lane, priority, CPU and memory are written once.
+A worker leaves the jobs of a kind without a handler to other workers, and names these kinds in its
+log when it starts. If no worker has the handler, the jobs wait and `fairlane explain` says so.
+
 ## Submit a job
 
 ```python

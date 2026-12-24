@@ -74,7 +74,7 @@ class UnknownJobError(FairlaneError):
 
     def __init__(self, kind: str, version: int, known_versions: tuple[int, ...]) -> None:
         detail = (
-            f"This process handles version {', '.join(map(str, known_versions))} of it."
+            f"This process knows version {', '.join(map(str, known_versions))} of it."
             if known_versions
             else "No version of it is registered in this process."
         )

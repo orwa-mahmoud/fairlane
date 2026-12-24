@@ -133,10 +133,10 @@ def _on_stop_signal(stop: Callable[[], None]) -> None:
 
 async def enqueue(client: Client, arguments: Namespace) -> Answer:
     registry = load_registry(arguments.jobs)
-    definition = registry.resolve(arguments.kind, arguments.payload_version)
+    kind = registry.kind(arguments.kind, arguments.payload_version)
     submitted = await client.enqueue(
-        definition,
-        definition.payloads.decode(arguments.payload),
+        kind,
+        kind.payloads.decode(arguments.payload),
         tenant=arguments.tenant,
         owner=arguments.owner,
         due_at=arguments.due_at,

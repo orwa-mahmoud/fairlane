@@ -27,6 +27,8 @@ from support.compute_jobs import (
     count,
     crash,
     customer_of,
+    double,
+    doubled,
     hang,
     hoard,
     identify,
@@ -88,6 +90,13 @@ async def test_child_sees_the_key_its_job_was_submitted_with(client: Client) -> 
             submitted = await client.enqueue(keyed, Order(1), tenant="acme", idempotency_key=key)
             job = await finished(client, submitted.job_id)
             assert job.outcome.result == result
+
+
+async def test_child_runs_the_handler_of_a_described_kind(client: Client) -> None:
+    submitted = await client.enqueue(doubled, Order(21), tenant="acme")
+    async with running(client, jobs):
+        job = await finished(client, submitted.job_id)
+    assert double.results.decode(job.outcome.result or "") == 42
 
 
 async def test_ids_of_a_database_driver_pass_between_child_and_worker(client: Client) -> None:

@@ -159,6 +159,23 @@ def test_unknown_kind_and_version_say_what_is_handled() -> None:
         jobs.job("reply", Reply, version=2)(handle_again)
 
 
+def test_described_kind_takes_one_handler_and_no_second_description() -> None:
+    jobs = JobRegistry()
+    described = jobs.describe("reply", Reply)
+
+    async def handler(context: JobContext, payload: Reply) -> None: ...
+
+    with pytest.raises(UnknownJobError, match="No handler"):
+        jobs.resolve("reply", 1)
+    with pytest.raises(ConfigurationError, match="already registered"):
+        jobs.job("reply", Reply)
+    with pytest.raises(ConfigurationError, match="already registered"):
+        jobs.handles(JobRegistry().describe("reply", Reply))(handler)
+    jobs.handles(described)(handler)
+    with pytest.raises(ConfigurationError, match="already registered"):
+        jobs.handles(described)(handler)
+
+
 def test_profile_must_match_the_handler() -> None:
     async def handle(context: JobContext, payload: Reply) -> None: ...
 

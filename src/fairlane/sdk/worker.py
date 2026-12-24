@@ -55,6 +55,7 @@ class Worker:
         self._signal = WakeSignal()
         self.name = name or f"{socket.gethostname()}-{os.getpid()}-{uuid4().hex[:8]}"
         self._processes = self._most_processes(registry)
+        self._without_handler = [f"{o.kind} version {o.version}" for o in registry.without_handler]
         executors: dict[Profile, Executor] = {
             Profile.IO: AsyncExecutor(max_result_bytes=chosen.max_payload_bytes)
         }
@@ -91,6 +92,12 @@ class Worker:
     async def run(self) -> None:
         """Run jobs until ``stop`` is called. Cancelling it returns unfinished jobs at once."""
         logger.info("Worker %s serves the lanes %s.", self.name, ", ".join(self._capacity.served))
+        if self._without_handler:
+            logger.warning(
+                "Worker %s has no handler for %s and leaves these jobs to other workers.",
+                self.name,
+                ", ".join(self._without_handler),
+            )
         counts_jobs = self._capacity.mode is Mode.FIFO
         if self._processes and counts_jobs and self._capacity.compute_most is None:
             logger.info(
@@ -116,9 +123,12 @@ class Worker:
         return self._capacity.most_jobs(least(demands), compute=True) if demands else 0
 
     def _warn_of_jobs_too_large(self, registry: JobRegistry) -> None:
-        for kind, lane, demand in registry.demands:
-            if lane in self._capacity.served and self._capacity.never(lane, demand):
-                logger.warning("Worker %s can never run job %s: it is too large.", self.name, kind)
+        for options in registry.options:
+            lane = options.lane
+            if lane in self._capacity.served and self._capacity.never(lane, options.demand):
+                logger.warning(
+                    "Worker %s can never run job %s: it is too large.", self.name, options.kind
+                )
 
 
 def _require_known(registry: JobRegistry, capacity: Capacity) -> None:
