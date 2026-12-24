@@ -37,13 +37,13 @@ from fairlane.domain.jobs.ports import (
     Submitted,
 )
 from fairlane.domain.jobs.registration import JobKind
-from fairlane.domain.jobs.retention import Cleanup, Retention
+from fairlane.domain.jobs.retention import Cleanup, Retention, TenantDeletion
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
 from fairlane.domain.scheduling.explain import Explanation, explain
 from fairlane.domain.workers import StoredWorker, WorkerHealth
 from fairlane.errors import InvalidJobError, JobNotFoundError
-from fairlane.sdk.audit import AuditLog
+from fairlane.sdk.audit import AuditLog, audit_logger, whose_work
 
 FIRST_PAUSE_SECONDS = 0.01
 
@@ -601,6 +601,28 @@ class Client:
         can be stopped and repeated at any time.
         """
         return await self.store.clean_up(retention, tenant=tenant)
+
+    async def preview_tenant_deletion(self, tenant: str) -> TenantDeletion:
+        """Count the rows ``delete_tenant`` would delete now."""
+        return await self.store.preview_tenant_deletion(tenant)
+
+    async def delete_tenant(
+        self, tenant: str, *, actor: str, reason: str | None = None
+    ) -> TenantDeletion:
+        """Delete everything of one tenant: its jobs with their results, steps and history, its
+        idempotency keys and its schedules. This cannot be undone.
+
+        Stop submitting work for the tenant first. A job that a worker runs cannot be deleted
+        under it: it is asked to stop, and ``left`` in the answer counts such jobs. Repeat the
+        call until ``left`` is 0.
+
+        It works in small transactions. If it stops half way, call it again to finish. The audit
+        log records who did it.
+        """
+        action = OperatorAction(actor=actor, reason=reason)
+        validate_name("tenant", tenant)
+        audit_logger.info("delete everything by %s: work %s", action.actor, whose_work(tenant))
+        return await self.store.delete_tenant(tenant, action=action)
 
     async def wait(
         self, job_id: str, *, tenant: str | None = None, timeout_seconds: float | None = None

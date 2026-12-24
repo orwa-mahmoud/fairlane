@@ -47,6 +47,25 @@ class Cleanup:
     """Idempotency keys."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TenantDeletion:
+    """How many rows of a tenant a deletion removed, or would remove now."""
+
+    jobs: int = 0
+    """Jobs in every state, with their payloads and results."""
+    steps: int = 0
+    """Stored steps of those jobs."""
+    history: int = 0
+    """History entries."""
+    keys: int = 0
+    """Idempotency keys."""
+    schedules: int = 0
+    """Schedules."""
+    left: int = 0
+    """Jobs that stay for now, because a worker runs them. They are not in the other numbers. A
+    deletion asks them to stop. Repeat it until this is 0."""
+
+
 class RetentionStore(Protocol):
     """Deletes what a retention policy no longer needs."""
 

@@ -123,6 +123,29 @@ fairlane cleanup --all-tenants --delete
 Waiting, running and uncertain jobs are never deleted. After a key is deleted, the same request
 creates a new job, so keep keys longer than any caller may retry.
 
+## Delete everything of one tenant
+
+Without `--delete` the command only counts.
+
+```sh
+fairlane delete-tenant acme
+fairlane delete-tenant acme --delete --actor orla
+```
+
+It deletes the tenant's jobs in every state, with their results, steps and history, and its
+idempotency keys and schedules. This cannot be undone, so the command asks you to type the tenant's
+name again. A script gives it with `--confirm acme`.
+
+Stop submitting work for the tenant first. A running job cannot be deleted under its worker. It is
+asked to stop, the command says how many jobs are left and ends with exit code 1. Run it again once
+they have ended. Do the same if it was interrupted: it goes on with what is left.
+
+In code, `client.preview_tenant_deletion("acme")` counts and
+`client.delete_tenant("acme", actor="orla")` deletes. Repeat the call until `left` is 0. The
+`fairlane.audit` log of your application then records who deleted which tenant. The command keeps no
+such record, because the history goes too. A worker's report may name the tenant until
+the next one, which comes within seconds. The last report of a lost worker is deleted later.
+
 ## Upgrade
 
 1. Stop the workers.
