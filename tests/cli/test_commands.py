@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import signal
 import sys
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -41,11 +42,12 @@ class Result:
 class Operator:
     """Runs the installed ``fairlane`` command against one database."""
 
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, **variables: str) -> None:
         self._environment = {
             **os.environ,
             "FAIRLANE_DATABASE_URL": url,
             "FAIRLANE_POLL_SECONDS": "0.05",
+            **variables,
         }
 
     async def start(self, *arguments: str) -> asyncio.subprocess.Process:
@@ -214,6 +216,47 @@ async def test_worker_is_listed_and_stops_on_a_signal(
     assert (await operator.ok("workers"))["workers"] == []
 
 
+async def test_options_of_a_worker_fit_the_lanes_of_its_environment(
+    operator: Operator, database: Database
+) -> None:
+    configured = Operator(database.url, FAIRLANE_LANES="replies:20%-100%")
+    room = ("--cpu-millicores", "1000", "--memory-mib", "1000")
+    process = await configured.start("worker", "support.operated_jobs:jobs", *room)
+    assert process.stderr is not None
+    try:
+        async with asyncio.timeout(DEADLINE_SECONDS):
+            said = await process.stderr.readline()
+    finally:
+        process.kill()
+        await process.communicate()
+    assert b"1000 millicores" in said
+    assert b"replies:20%-100%" in said
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Ctrl-C reaches no process of another group")
+async def test_interrupted_command_ends_without_a_traceback(operator: Operator) -> None:
+    await operator.ok("enqueue", JOBS, "post", '{"flag": ""}', *TENANT)
+    process = await operator.start("delete-tenant", "acme", "--delete", *ORLA)
+    assert process.stderr is not None
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        await process.stderr.readuntil(b"again: ")
+        process.send_signal(signal.SIGINT)
+        _, err = await process.communicate()
+    assert (process.returncode, b"Traceback" in err) == (130, False)
+    assert len((await operator.ok("list", *TENANT))["jobs"]) == 1
+
+
+async def test_error_of_several_lines_stays_in_its_row(operator: Operator, client: Client) -> None:
+    submitted = await client.enqueue(reply, Message("a"), tenant="acme")
+    job = await claim_one(client.store, submitted.job_id, owner="worker-1", lease_seconds=60)
+    assert job is not None
+    failed = Settlement(state=JobState.FAILED, error="JobFailedError: closed\nuntil Monday")
+    await settle_one(client.store, job, failed)
+    process = await operator.start("list", *TENANT)
+    out, _ = await process.communicate()
+    assert len(out.decode().splitlines()) == 2
+
+
 async def test_listing_pages_through_every_job_once(operator: Operator, client: Client) -> None:
     for number in range(7):
         await client.enqueue(reply if number % 2 else export, Message("a"), tenant="acme")
@@ -322,6 +365,9 @@ async def test_refusals_have_distinct_codes_and_no_private_data(
         ("--database", f"sqlite:///{tmp_path}/empty.sqlite3", "check"): 5,
         ("--database", "oracle://user:hidden@host/db", "check"): 2,
         ("list", *TENANT, "--limit", "100000"): 2,
+        ("cleanup", "--failed-days", "1e300"): 2,
+        ("worker", "app"): 2,
+        ("worker", ".app:jobs"): 2,
     }
     for arguments, code in cases.items():
         result = await operator.run(*arguments)
@@ -330,6 +376,16 @@ async def test_refusals_have_distinct_codes_and_no_private_data(
         assert json.loads(result.err)["error"]["message"]
         assert "hidden" not in result.err
         assert "Traceback" not in result.err
+
+
+@pytest.mark.parametrize(
+    "command", [("list",), ("workers",), ("enqueue", JOBS, "post", '{"flag": ""}')]
+)
+async def test_missing_tables_are_named_with_the_command_that_makes_them(
+    database: Database, command: tuple[str, ...]
+) -> None:
+    result = await Operator(database.url).run(*command)
+    assert (result.code, "fairlane migrate" in result.err) == (5, True)
 
 
 async def test_malformed_setting_is_named(

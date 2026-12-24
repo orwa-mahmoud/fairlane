@@ -1,11 +1,14 @@
 """How long finished work is kept."""
 
 from dataclasses import dataclass, fields
-from typing import Protocol
+from typing import Final, Protocol
 
 from fairlane._numbers import is_zero_or_more
 from fairlane.domain.jobs.entities import All
 from fairlane.errors import ConfigurationError
+
+LONGEST_DAYS: Final = 1_000_000
+"""The largest age in days, which leaves every date that a database works out in its range."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -29,8 +32,10 @@ class Retention:
     def __post_init__(self) -> None:
         for field in fields(self):
             value = getattr(self, field.name)
-            if value is not None and not is_zero_or_more(value):
-                raise ConfigurationError(f"{field.name} cannot be negative.")
+            if value is not None and not (is_zero_or_more(value) and value <= LONGEST_DAYS):
+                raise ConfigurationError(
+                    f"{field.name} must be a number of days from 0 to {LONGEST_DAYS}."
+                )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -167,6 +167,7 @@ and beside the new ones. [Compatibility and releases](releasing.md#tables) says 
 | 4 | Refused, because the job changed or is in another state |
 | 5 | The database is unavailable or its tables do not match |
 | 6 | `wait`: the time ran out |
+| 130 | Interrupted with Ctrl-C |
 
 ## Troubleshooting
 
