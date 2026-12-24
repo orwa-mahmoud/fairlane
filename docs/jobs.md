@@ -11,7 +11,9 @@ async def send_invoice(context: JobContext, invoice: Invoice) -> str: ...
 ```
 
 When a payload changes shape, register the new one with `version=2` beside the old one. Queued jobs
-of version 1 keep running, and a worker never takes a version it has no handler for.
+of version 1 keep running, and a worker never takes a version it has no handler for. A new field with
+a default value needs no new version, but deploy the workers before the callers: a worker with the old
+class fails a job that has the field.
 
 ### Submit without the handler
 

@@ -61,4 +61,10 @@ a worker with that version starts.
 
 Change the version when old payloads no longer fit the new class. A change inside the handler needs none, and neither does a new field with a default value.
 
+Two things to know about a new field with a default value:
+
+- **Deploy the workers first.** A worker with the old class does not know the field, and a job that has it fails there for good.
+- **A repeated request can be refused.** With the same idempotency key, a request from before the deployment and one from after it have
+  different payloads, so the second raises `IdempotencyConflictError`. The error names the first job.
+
 Schedules hold a payload too. Call `client.schedule` with the new handler to change them.
