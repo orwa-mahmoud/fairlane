@@ -52,11 +52,11 @@ class Picker:
                 continue
             if (wait := room.wait(candidate)) is not None:
                 waits_for_room[candidate.job_id] = wait
-                if not room.collecting:
+                if room.may_collect(candidate, wait):
                     if candidate.job_id not in collects:
                         collects[candidate.job_id] = self._collects(candidate, load)
                     if collects[candidate.job_id]:
-                        room.collect_for(candidate)
+                        room.collect_for(candidate, wait)
                 continue
             starts.append(candidate)
             room.take(candidate)
