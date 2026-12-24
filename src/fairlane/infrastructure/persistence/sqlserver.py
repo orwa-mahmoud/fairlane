@@ -35,7 +35,6 @@ from fairlane.infrastructure.persistence.sql_store import (
     claimable_jobs,
     due_jobs,
     held_jobs,
-    limited_tenants,
 )
 
 DEFAULT_PORT: Final = 1433
@@ -146,7 +145,15 @@ class SqlServerStore(SqlStore):
     claimable_jobs = claimable_jobs(hint=f" WITH (UPDLOCK, READPAST, ROWLOCK, {_BY_ID})")
     held_jobs = held_jobs(hint=f" WITH (UPDLOCK, ROWLOCK, {_BY_ID})")
     due_jobs = due_jobs(hint=" WITH (UPDLOCK, READPAST, ROWLOCK)")
-    limited_tenants = limited_tenants(hint=" WITH (UPDLOCK, ROWLOCK, FORCESEEK)")
+    # Finds the committed rows first. A lock on all rows of a tenant would wait for an application
+    # that has submitted the first job of the tenant in another lane and has not committed yet.
+    limited_tenants = (
+        "SELECT t.tenant, t.lane"
+        " FROM (SELECT tenant, lane FROM fairlane_tenants WHERE tenant IN (?)) known"
+        " INNER LOOP JOIN fairlane_tenants t WITH (UPDLOCK, ROWLOCK, FORCESEEK)"
+        " ON t.tenant = known.tenant AND t.lane = known.lane"
+        " ORDER BY t.tenant, t.lane"
+    )
 
     def __init__(self, pool: SqlServerPool, *, owns_pool: bool, clock: Clock | None = None) -> None:
         super().__init__(clock)

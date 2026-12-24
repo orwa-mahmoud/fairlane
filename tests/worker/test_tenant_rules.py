@@ -190,7 +190,7 @@ async def test_tenants_with_work_for_other_workers_only_hide_nobody(client: Clie
         await eventually(lambda: site.running["zeta"] == 1)
 
 
-@pytest.mark.engine("postgres", "mysql")
+@pytest.mark.engine("postgres", "mysql", "sqlserver")
 async def test_open_submission_in_a_new_lane_holds_up_no_limited_work(
     client: Client, database: Database
 ) -> None:
