@@ -2410,7 +2410,7 @@
     {
      "name": "VIEW_DATA",
      "value": "view_data",
-     "text": "See what a job was given, what it returned and the messages of its errors."
+     "text": "See what a job was given, what it returned and the kept messages of its errors. The text of a ``JobFailedError`` and of the progress is for everybody who may ``view``. "
     },
     {
      "name": "RETRY",
@@ -3816,7 +3816,7 @@
     },
     {
      "name": "--hide-data",
-     "text": "never send the payload, the result or the error messages of a job",
+     "text": "never send the payload, the result or the kept error messages of a job",
      "required": false
     },
     {

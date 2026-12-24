@@ -106,7 +106,7 @@ For one job, tenant and owner come from the database and never from the request,
 | Action | The user may |
 | --- | --- |
 | `view` | See jobs with their errors, progress and history, schedules, workers and counts |
-| `view_data` | See what a job was given, what it returned and the messages of its errors |
+| `view_data` | See what a job was given, what it returned and the [kept messages](/docs/jobs/#retries) of its errors |
 | `retry` | Give a failed job new attempts |
 | `run_now` | Run a job now whose time has not come |
 | `cancel` | Cancel a job, or ask a running one to stop |
@@ -127,8 +127,8 @@ To switch something off for everybody, name it where you mount the page. The gua
 fairlane_ui(client, guard=guard, disabled=["change_schedule", "add_schedule", "run_schedule"])
 ```
 
-What a job was given, what it returned and the messages of its errors can be private. When the guard refuses `view_data`, they never leave
-the server. The text of a `JobFailedError` is meant to be shown and is part of `view`, so keep private details out of it.
+What a job was given, what it returned and the kept messages of its errors can be private. When the guard refuses `view_data`, they never leave
+the server. The text of a `JobFailedError` and of the progress is meant to be shown and is part of `view`, so keep private details out of it.
 
 ## Show it in React, Angular or Vue
 

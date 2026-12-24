@@ -27,7 +27,7 @@ Open `http://127.0.0.1:8000/` and log in as `admin`. Without a password the comm
 | `FAIRLANE_UI_DISABLED` | Actions that nobody may take, with commas between them. See [what to switch off](#can-i-switch-parts-of-it-off) |
 | `--host` | The address to listen on, `127.0.0.1` if you leave it out |
 | `--port` | The port, `8000` if you leave it out |
-| `--hide-data` | Never send what a job was given, what it returned or the messages of its errors |
+| `--hide-data` | Never send what a job was given, what it returned or the [kept messages](/docs/jobs/#retries) of its errors. The text of a `JobFailedError` and of the progress stays visible |
 | `--live` | How an open page learns of changes: `poll`, [`sse` or `off`](/features/live-updates/). It is `poll` if you leave it out |
 
 The page needs the tables, so run `fairlane migrate` first. It does not need a running worker.

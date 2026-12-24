@@ -90,6 +90,7 @@ async def test_hidden_data_is_in_no_answer(client: Client) -> None:
         page = protected_page(client, admin)
         answers = [(await fetch(page, address, LOGIN))[1] for address in addresses]
         assert any(PRIVATE in answer for answer in answers) == sees_data
+        assert job.job_id in answers[0]
 
 
 def test_the_server_does_not_start_without_a_password(

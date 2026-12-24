@@ -19,7 +19,9 @@ for a whole list. It needs `fairlane[ui]`.
 - `--live sse` shows changes within about a second. Without it an open page asks every few seconds.
 - `FAIRLANE_UI_DISABLED=change_schedule,add_schedule,run_schedule` switches actions off for
   everybody. Without it the admin can change when jobs run, add times and run one now.
-- `--hide-data` keeps payloads, results and error messages out of every answer.
+- `--hide-data` keeps payloads, results and [kept error messages](jobs.md#retries) out of every
+  answer. The text of a `JobFailedError` and of the progress is written for operators and stays
+  visible, so put nothing private into it.
 - The password travels with each request, so put a proxy with HTTPS in front of a page that others
   can reach. Let the proxy pass the `Host` header on, with its port. Otherwise the page loads, and its
   buttons can be refused as requests of another website.

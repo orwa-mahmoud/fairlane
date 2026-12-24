@@ -414,7 +414,7 @@ def _add_ui(group: "Group") -> None:
     page.add_argument(
         "--hide-data",
         action="store_true",
-        help="never send the payload, the result or the error messages of a job",
+        help="never send the payload, the result or the kept error messages of a job",
     )
     page.add_argument(
         "--live",
