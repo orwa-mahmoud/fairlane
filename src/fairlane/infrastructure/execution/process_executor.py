@@ -17,6 +17,7 @@ from fairlane.domain.jobs.failures import MAX_MESSAGE_LENGTH, describe
 from fairlane.domain.jobs.operations import Access
 from fairlane.domain.jobs.registration import JobDefinition, JobRegistry
 from fairlane.errors import (
+    ConfigurationError,
     FairlaneError,
     HandlerFailedError,
     HandlerProcessLostError,
@@ -159,6 +160,12 @@ class ProcessExecutor:
         return reply
 
     def _start(self) -> _Child:
+        if multiprocessing.current_process().daemon:
+            raise ConfigurationError(
+                "A calculation job needs a child process. The program that started this process "
+                "made it daemonic, and Python lets such a process start no child. Run a worker "
+                "for these jobs with the fairlane command or in a program of its own."
+            )
         ours, theirs = self._spawn.Pipe()
         process = self._spawn.Process(
             target=serve, args=(theirs, self._paths, self._max_bytes), name=STARTING

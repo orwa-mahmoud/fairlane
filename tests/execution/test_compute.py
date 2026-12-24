@@ -356,6 +356,18 @@ async def test_program_that_starts_itself_in_a_child_is_named_and_does_nothing_t
     assert "if __name__ == '__main__':" in err.decode()
 
 
+async def test_process_that_may_start_no_child_is_named_as_the_reason(
+    client: Client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Some web servers run an application like this, and with it a worker that it starts."""
+    monkeypatch.setattr(multiprocessing.current_process(), "daemon", True)
+    job = (await client.enqueue(leave, Order(0), tenant="acme")).job_id
+    async with running(client, jobs):
+        failed = await finished(client, job)
+    assert failed.outcome.error == "ConfigurationError"
+    assert "daemonic" in caplog.text
+
+
 def test_compute_job_that_a_child_cannot_import_is_refused(client: Client) -> None:
     local = JobRegistry()
 
