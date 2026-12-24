@@ -5,8 +5,10 @@ row versioning. No database setting is changed. SQL Server has no notifications 
 workers in other processes find work by polling.
 """
 
+import asyncio
 import re
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from inspect import iscoroutinefunction
@@ -15,6 +17,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 import mssql_python
 
+from fairlane._finish import finish
 from fairlane.domain.jobs.operations import Operation
 from fairlane.domain.jobs.ports import Clock
 from fairlane.errors import (
@@ -408,25 +411,31 @@ class _QueueSession(_PooledSession):
 
 
 class _CallerSession:
-    """A caller's connection, used on the caller's thread."""
+    """A caller's connection, used from another thread while the caller waits.
+
+    On the caller's own thread a wait for a lock would stop the event loop, and with it a
+    transaction of the same process that holds the lock.
+    """
 
     def __init__(self, connection: Any) -> None:
         self._connection = connection
 
     async def run(self, sql: str, *values: object) -> int:
-        with _store_errors():
-            return _run(self._connection, sql, values)
+        return await self._call(lambda: _run(self._connection, sql, values))
 
     async def rows(self, sql: str, *values: object) -> list[Row]:
         # The caller's isolation could keep every row that is read locked until the commit.
         if " WITH (" not in sql:
             sql = _TABLE.sub(r"\g<0> WITH (READCOMMITTED)", sql)
-        with _store_errors():
-            return _rows(self._connection, sql, values)
+        return await self._call(lambda: _rows(self._connection, sql, values))
 
     async def run_each(self, sql: str, rows: Sequence[Sequence[object]]) -> None:
-        with _store_errors():
-            _run_each(self._connection, sql, rows)
+        await self._call(lambda: _run_each(self._connection, sql, rows))
+
+    async def _call[T](self, work: Callable[[], T]) -> T:
+        # A thread of its own: waiting callers could take every thread that the process shares.
+        with _store_errors(), ThreadPoolExecutor(1, thread_name_prefix="fairlane-caller") as thread:
+            return await finish(asyncio.get_running_loop().run_in_executor(thread, work))
 
 
 def _statement(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:

@@ -227,6 +227,30 @@ async def test_submission_that_does_not_wait_leaves_other_keys_free(
     assert len(await client.jobs(tenant="acme")) == 4
 
 
+async def test_submission_that_waits_lets_the_one_before_it_commit(
+    client: Client, database: Database
+) -> None:
+    """Both belong to one process, so the wait must leave its event loop free."""
+    first, second = await database.begin(), await database.begin()
+
+    async def submit(connection: object) -> Submitted:
+        return await client.enqueue(
+            reply, Message("a"), tenant="acme", ordering_key="chat", connection=connection
+        )
+
+    before = await submit(first.connection)
+    waiting = asyncio.create_task(submit(second.connection))
+    done, _ = await asyncio.wait([waiting], timeout=0.1)
+    assert not done
+    await first.commit()
+    await first.close()
+    after = await waiting
+    await second.commit()
+    await second.close()
+    jobs = [job.id for job in await client.jobs(tenant="acme")]
+    assert sorted(jobs) == sorted([before.job_id, after.job_id])
+
+
 async def test_not_waiting_for_a_key_needs_a_key(client: Client) -> None:
     with pytest.raises(InvalidJobError, match="idempotency_key"):
         await client.enqueue(reply, Message("a"), ordering_key="chat", wait_for_key=False)
