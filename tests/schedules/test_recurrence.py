@@ -45,6 +45,14 @@ def test_leap_day_is_found_across_a_century_without_one() -> None:
     assert run == datetime(2104, 2, 29, tzinfo=UTC)
 
 
+def test_leap_day_on_one_weekday_is_found_forty_years_later() -> None:
+    """Without a next run, the schedule could not be stored."""
+    sundays = Recurrence.parse("0 0 29 2 */7", "UTC")
+    last, following = datetime(2088, 2, 29, tzinfo=UTC), datetime(2128, 2, 29, tzinfo=UTC)
+    assert next(sundays.after(last)) == following
+    assert list(islice(sundays.before(following), 2)) == [following, last]
+
+
 @pytest.fixture
 def no_time_zone_data(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for name in [name for name in sys.modules if name.partition(".")[0] == "tzdata"]:

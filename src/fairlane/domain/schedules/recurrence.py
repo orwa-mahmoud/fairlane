@@ -37,8 +37,8 @@ _MONTHS: Final = (
 )
 _WEEKDAYS: Final = ("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT")
 _SUNDAY: Final = 7
-_SEARCH_DAYS: Final = 366 * 9
-"""Long enough to meet 29 February across a century that is not a leap year."""
+_SEARCH_DAYS: Final = 366 * 41
+"""Long enough to meet 29 February on one weekday across a century that is not a leap year."""
 _LARGEST_SHIFT: Final = timedelta(hours=3)
 """More than clocks go back at once, so no repeated time is overlooked."""
 _DAY: Final = timedelta(days=1)
