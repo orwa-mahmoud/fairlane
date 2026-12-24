@@ -17,6 +17,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 import asyncmy
 from asyncmy import errors as mysql_errors
 from asyncmy.connection import Connection
+from asyncmy.cursors import Cursor
 from asyncmy.pool import Pool
 
 from fairlane.domain.jobs.entities import Job
@@ -473,15 +474,19 @@ class _Session:
     def connected(self) -> bool:
         return bool(self._connection.connected)
 
+    def _cursor(self) -> Cursor:
+        """Name the kind of cursor, because the application may have given its connections one."""
+        return self._connection.cursor(Cursor)
+
     async def run(self, sql: str, *values: object) -> int:
         with _store_errors():
-            async with self._connection.cursor() as cursor:
+            async with self._cursor() as cursor:
                 await cursor.execute(*_formatted(sql, values))
                 return cast("int", cursor.rowcount)
 
     async def rows(self, sql: str, *values: object) -> list[Row]:
         with _store_errors():
-            async with self._connection.cursor() as cursor:
+            async with self._cursor() as cursor:
                 await cursor.execute(*_formatted(sql, values))
                 names = [column[0] for column in cursor.description]
                 return [dict(zip(names, row, strict=True)) for row in await cursor.fetchall()]
@@ -490,7 +495,7 @@ class _Session:
         if not rows:
             return
         with _store_errors():
-            async with self._connection.cursor() as cursor:
+            async with self._cursor() as cursor:
                 await cursor.executemany(_formatted(sql, rows[0])[0], rows)
 
 

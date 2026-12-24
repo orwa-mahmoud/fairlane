@@ -7,6 +7,7 @@ from typing import Any
 import asyncmy
 import pytest
 import pytest_asyncio
+from asyncmy.cursors import DictCursor
 
 from fairlane import Client, JobContext, JobRegistry, JobState, Settings
 from fairlane.domain.jobs.entities import JobSubmission
@@ -124,6 +125,33 @@ async def test_connection_without_a_transaction_is_refused(
     with pytest.raises(ConfigurationError, match="begin"):
         await client.enqueue(reply, Message("a"), tenant="acme", connection=connection)
     await connection.ensure_closed()
+
+
+async def test_connections_that_return_dictionaries_are_shared(database: MysqlDatabase) -> None:
+    """Applications often ask the driver for them, on a pool and on single connections."""
+    options = connection_options(database.url) | {"cursor_cls": DictCursor}
+    pool = await asyncmy.create_pool(minsize=0, maxsize=2, **options)
+    async with Client.connect(database.url, pool=pool) as client:
+        await client.migrate()
+        async with pool.acquire() as connection:
+            await connection.begin()
+            first, again = [
+                await client.enqueue(
+                    reply,
+                    Message("a"),
+                    tenant="acme",
+                    idempotency_key="k",
+                    connection=connection,
+                )
+                for _ in range(2)
+            ]
+            await connection.commit()
+        stored = await client.get(first.job_id, tenant="acme")
+    pool.close()
+    await pool.wait_closed()
+    assert (again.job_id, again.replayed) == (first.job_id, True)
+    assert stored is not None
+    assert stored.submission.tenant == "acme"
 
 
 async def test_blocked_handlers_hold_no_connection(database: MysqlDatabase, pool: Any) -> None:
