@@ -93,7 +93,7 @@ They are below the address of the mount, for example `/admin/jobs/api/jobs`.
 | Address | Method | Fields in the address | Fields in the body |
 | --- | --- | --- | --- |
 | `api/actions` | GET | whose | |
-| `api/jobs` | GET | whose, `state` (may be repeated), `kind`, `error`, `id`, `since`, `until`, `before`, `limit` | |
+| `api/jobs` | GET | whose, `state` (may be repeated), `kind`, `error`, `error_code`, `id`, `since`, `until`, `before`, `limit` | |
 | `api/jobs/page` | GET | the same without `before`, and `page`, `sort`, `order` | |
 | `api/jobs/retry`, `api/jobs/cancel` | POST | | `jobs`, `reason` |
 | `api/reasons` | GET | the same as `api/jobs`, without `before` and `limit` | |
@@ -128,7 +128,7 @@ They are below the address of the mount, for example `/admin/jobs/api/jobs`.
   which a search for a kind or an error has looked.
 - `api/jobs` is for a program that reads a whole list. It holds up to 50 jobs, newest first, or as many as `limit` says, up to 500. For the next page send its `next_before` as `before`.
   When it is `null`, the list is complete.
-- `error` finds the jobs whose latest error begins with this text. A search for a kind or an error can return fewer jobs than a page holds,
+- `error` finds the jobs whose latest error begins with this text, and `error_code` those whose latest error has exactly this code. A search for a kind, an error or its code can return fewer jobs than a page holds,
   or none, before it has seen the whole queue. Go on while `next_before` is not `null`.
 - `api/reasons` groups the newest 500 jobs of a list by their kind and error.
 - `api/activity` counts the jobs that succeeded and failed in each two minutes of the last hour.
@@ -136,7 +136,8 @@ They are below the address of the mount, for example `/admin/jobs/api/jobs`.
   `live=Live.SSE`.
 - `generation` comes from the job you showed. If the job has changed since, the answer is 409 and nothing happens.
 - `jobs` is a list of up to 100 jobs, each with its `id`, `tenant` and `generation`. The answer has a line for each one, with its new state
-  or the reason why it was left as it is. The guard is asked about each job.
+  or the reason why it was left as it is. The guard is asked about each job. When the database fails half way, the answer ends with the last
+  job that was looked at. Send the others again.
 - `reason` is optional and goes into the [history](/features/job-history/).
 - `api/schedule/add` runs the job of the schedule in the address at more times, under the name in the body. `api/schedule/run` answers with
   the `job_id`. A schedule whose times were changed has the app's own in `app_rule` and `app_zone`, and an added one names the first in `copy_of`.

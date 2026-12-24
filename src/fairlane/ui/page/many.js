@@ -88,7 +88,8 @@ export class Many {
         }
         if (this._left.length > 0) {
           const { jobs } = await this._change(this._left.slice(0, AT_ONCE));
-          this._left = this._left.slice(AT_ONCE);
+          // The answer is shorter when the database failed half way.
+          this._left = this._left.slice(jobs.length);
           this._count(jobs);
         }
         this.finished = this._last && this._left.length === 0;

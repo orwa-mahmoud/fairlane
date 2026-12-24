@@ -5,6 +5,7 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from typing import Any
 from urllib.parse import urlencode
 
@@ -173,6 +174,26 @@ async def test_many_jobs_are_retried_together_and_each_one_says_how_it_ended(
     history = await client.history(failed[2].id, tenant="acme")
     assert (history[-1].actor, history[-1].note) == ("orla", "The mail server is back")
     assert await client.get(refused.id, tenant="other") == refused
+
+
+async def test_an_outage_half_way_through_many_jobs_tells_which_ones_are_done(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failed = [await failed_job(client) for _ in range(3)]
+    chosen = [{"id": job.id, "tenant": None, "generation": job.generation} for job in failed]
+    browser, retry, calls = Browser(client, Rules(everything)), client.store.retry, count(1)
+
+    async def retry_until_the_outage(*args: Any, **named: Any) -> Job:
+        if next(calls) in (2, 3):
+            raise StoreBusyError("The database was away.")
+        return await retry(*args, **named)
+
+    monkeypatch.setattr(client.store, "retry", retry_until_the_outage)
+    first = await browser.post("/api/jobs/retry", {"jobs": chosen})
+    assert [each["id"] for each in first.document["jobs"]] == [failed[0].id]
+    assert (await browser.post("/api/jobs/retry", {"jobs": chosen[1:]})).status == 503
+    last = await browser.post("/api/jobs/retry", {"jobs": chosen[1:]})
+    assert [each["state"] for each in last.document["jobs"]] == ["waiting", "waiting"]
 
 
 async def test_many_jobs_are_cancelled_together(client: Client) -> None:
