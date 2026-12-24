@@ -14,7 +14,7 @@ from fairlane.domain.jobs.entities import JobEvent, Lane
 from fairlane.errors import JobFailedError
 from support.databases import Database
 from support.jobs import Message
-from support.workers import finished, own
+from support.workers import finished, own, running
 
 
 @pytest_asyncio.fixture
@@ -69,6 +69,29 @@ async def test_metrics_count_outcomes_without_identifying_anyone(client: Client)
     assert "memory_mib" not in text  # A worker that counts jobs has none to show.
     assert "private" not in text
     assert "request-7" not in text
+
+
+async def test_job_that_fails_on_being_cancelled_counts_as_cancelled(client: Client) -> None:
+    """It would run again, but the database cancels it instead."""
+    jobs, started, metrics = JobRegistry(), asyncio.Event(), Metrics()
+
+    @jobs.job("send", Message, max_attempts=3)
+    async def send(context: JobContext, payload: Message) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise ConnectionError from None
+
+    async with running(client, jobs, observers=[metrics]):
+        submitted = await client.enqueue(send, Message("a"), tenant="acme")
+        async with asyncio.timeout(10):
+            await started.wait()
+        await client.cancel(submitted.job_id, tenant="acme", actor="orla")
+        assert (await finished(client, submitted.job_id)).state is JobState.CANCELLED
+    text = metrics.prometheus()
+    assert 'fairlane_attempts_total{kind="send",lane="standard",outcome="cancelled"} 1.0' in text
+    assert 'outcome="retrying"' not in text
 
 
 async def test_events_carry_the_correlation_for_traces(client: Client) -> None:

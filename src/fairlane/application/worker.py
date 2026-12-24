@@ -118,8 +118,8 @@ class WorkerRunner:
         """Ids of the jobs whose outcome is being stored, which nothing may stop any more."""
         self._leaving: dict[str, Job] = {}
         """Jobs whose work has ended and whose outcome is being stored. Their places are free."""
-        self._finished: dict[str, Settlement] = {}
-        """How the running handlers that ended their jobs themselves did so."""
+        self._finished: set[str] = set()
+        """Ids of the running jobs that their handlers have ended themselves, as succeeded."""
         self._leases = LeaseKeeper(
             store, lease_seconds=options.lease_seconds, on_lost=self._abandon
         )
@@ -175,7 +175,8 @@ class WorkerRunner:
                 await self._signal.wait(await self._round())
             await self._drain()
         finally:
-            for task in (*self._tasks.values(), *background):
+            working = [task for job_id, task in self._tasks.items() if job_id not in self._leaving]
+            for task in (*working, *background):
                 task.cancel()
             await asyncio.gather(*self._tasks.values(), *background, return_exceptions=True)
             await self._give_back_ahead()
@@ -327,16 +328,16 @@ class WorkerRunner:
                 executor, job, definition, context, keep_message=self._options.keep_error_messages
             )
             self._make_room(job)
-            if stored := await self._settle(job, settlement):
-                outcome = EVENT_OF_STATE[stored.state]
+            if state := await self._settle(job, settlement):
+                outcome = EVENT_OF_STATE[state]
         except asyncio.CancelledError:
             reason = self._stop_reasons.get(job.id, StopReason.SHUTDOWN)
             self._make_room(job)
             if reason is not StopReason.LEASE_LOST:
                 # A stop while the outcome is being stored must not turn it into another one.
                 settlement = settlement or _settlement_when_stopped(reason, context)
-                if stored := await self._settle(job, settlement):
-                    outcome = EVENT_OF_STATE[stored.state]
+                if state := await self._settle(job, settlement):
+                    outcome = EVENT_OF_STATE[state]
             raise
         finally:
             self._stop_reasons.pop(job.id, None)
@@ -383,23 +384,24 @@ class WorkerRunner:
             for job in jobs:
                 self._leases.drop(job.id)
 
-    async def _settle(self, job: Job, settlement: Settlement) -> Settlement | None:
-        """Store an outcome and return it, or None when the job was lost before that worked."""
-        if finished := self._finished.pop(job.id, None):
+    async def _settle(self, job: Job, settlement: Settlement) -> JobState | None:
+        """Store an outcome and return the job's state, or None when the job was lost before."""
+        if job.id in self._finished:
+            self._finished.remove(job.id)
             if settlement.state is not JobState.SUCCEEDED:
                 logger.warning("Job %s stays succeeded: its handler had finished it.", job.id)
-            return finished
+            return JobState.SUCCEEDED
         settlement = replace(settlement, progress=self._progress.newest(job.id))
         try:
-            stored = await self._write_outcome(job, settlement)
+            state = await self._write_outcome(job, settlement)
         except StoreError:
             logger.exception("The outcome of job %s could not be recorded.", job.id)
             return None
-        if stored is None:
+        if state is None:
             logger.warning("Job %s changed hands before its outcome was recorded.", job.id)
-        return stored
+        return state
 
-    async def _write_outcome(self, job: Job, settlement: Settlement) -> Settlement | None:
+    async def _write_outcome(self, job: Job, settlement: Settlement) -> JobState | None:
         """Write an outcome with others, and alone when that failed because of one of them."""
         try:
             return await self._outcomes.write(job, settlement)
@@ -407,9 +409,8 @@ class WorkerRunner:
             if self._leases.seconds_left(job.id) <= 0:
                 raise
         alone = [(job, settlement)]
-        return (
-            settlement if await self._while_leased(job, lambda: self._store.settle(alone)) else None
-        )
+        stored = await self._while_leased(job, lambda: self._store.settle(alone))
+        return stored.get(job.id)
 
     async def _while_leased[T](self, job: Job, write: Callable[[], Awaitable[T]]) -> T:
         """Repeat a write through a short outage for as long as this worker owns the job.
@@ -478,7 +479,7 @@ class WorkerRunner:
             self._ended.discard(job.id)
             raise
         self._leases.drop(job.id)
-        self._finished[job.id] = Settlement(state=JobState.SUCCEEDED, progress=progress)
+        self._finished.add(job.id)
         return result
 
     async def step(self, job: Job, name: str) -> Step | None:

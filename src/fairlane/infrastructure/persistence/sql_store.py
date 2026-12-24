@@ -387,11 +387,12 @@ class SqlStore(
             kept |= await self._transact(partial(work, group=group), urgent=True)
         return kept
 
-    async def settle(self, endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
+    async def settle(self, endings: Sequence[tuple[Job, Settlement]]) -> Mapping[str, JobState]:
         for job, settlement in endings:
             require_transition(job.state, settlement.state)
         if all(settlement.state is JobState.SUCCEEDED for _, settlement in endings):
-            return await repeated(self._write_once, partial(self._succeed, endings=endings))
+            ended = await repeated(self._write_once, partial(self._succeed, endings=endings))
+            return dict.fromkeys(ended, JobState.SUCCEEDED)
         return await self._transact(partial(self._settle, endings=endings))
 
     async def finish[ResultT](
@@ -970,8 +971,8 @@ class SqlStore(
 
     async def _settle(
         self, session: Session, endings: Sequence[tuple[Job, Settlement]]
-    ) -> Collection[str]:
-        """End the attempts that a worker still owns, and return the ids of their jobs."""
+    ) -> Mapping[str, JobState]:
+        """End the attempts that a worker still owns, and return the states of their jobs."""
         settlements = {job.id: settlement for job, settlement in endings}
         now, held = await self._hold(session, [job for job, _ in endings])
         ended = [
@@ -979,12 +980,15 @@ class SqlStore(
             for job, row in held
         ]
         await self._end_attempts(session, ended, now)
-        return [job.id for job, _ in held]
+        return {job.id: ending.state for job, ending in ended}
 
     async def _succeed(
         self, session: Session, endings: Sequence[tuple[Job, Settlement]]
     ) -> Collection[str]:
-        """Do the same for attempts that all succeeded, which a database may do in one step."""
+        """Do the same for attempts that all succeeded, and return the ids of their jobs.
+
+        A database may do this in one step.
+        """
         return await self._settle(session, endings)
 
     async def _update_jobs(

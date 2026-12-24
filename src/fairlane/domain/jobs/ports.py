@@ -380,10 +380,11 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         """Extend leases that are still valid. Jobs missing from the answer are lost."""
         ...
 
-    async def settle(self, endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
-        """Record how attempts ended, in one write, and return the ids of their jobs.
+    async def settle(self, endings: Sequence[tuple[Job, Settlement]]) -> Mapping[str, JobState]:
+        """Record how attempts ended, in one write, and return the state of each job by its id.
 
-        A job missing from the answer was lost, and nothing about it was changed.
+        A job that was to run again is cancelled instead when someone asked for that. A job
+        missing from the answer was lost, and nothing about it was changed.
         """
         ...
 

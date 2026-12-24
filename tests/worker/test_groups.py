@@ -1,7 +1,7 @@
 """Jobs are claimed and finished in groups, and no member of a group suffers for another."""
 
 import asyncio
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -41,7 +41,7 @@ async def test_jobs_that_end_together_share_a_write(
         claims.append(len(job_ids))
         return await claim(job_ids, **options)
 
-    async def counted_settle(endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
+    async def counted_settle(endings: Sequence[tuple[Job, Settlement]]) -> Mapping[str, JobState]:
         settlements.append(len(endings))
         return await settle(endings)
 
@@ -96,7 +96,7 @@ async def test_outcome_that_cannot_be_stored_fails_alone(
     settle = client.store.settle
     refusals = 0
 
-    async def refuse_one(endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
+    async def refuse_one(endings: Sequence[tuple[Job, Settlement]]) -> Mapping[str, JobState]:
         nonlocal refusals
         if any(ending.result == '"REFUSED"' for _, ending in endings):
             refusals += 1
@@ -129,7 +129,7 @@ async def test_job_that_ended_is_not_cancelled_while_its_outcome_is_written(
     settle = client.store.settle
     requests = client.store.cancel_requests
 
-    async def slow_settle(endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
+    async def slow_settle(endings: Sequence[tuple[Job, Settlement]]) -> Mapping[str, JobState]:
         writing.set()
         await cancelled.wait()
         await asyncio.sleep(0.05)
@@ -155,6 +155,41 @@ async def test_job_that_ended_is_not_cancelled_while_its_outcome_is_written(
         await client.cancel(submitted.job_id, tenant="acme", actor="orla")
         job = await finished(client, submitted.job_id)
     assert (job.state, job.outcome.result) == (JobState.SUCCEEDED, '"sent"')
+
+
+async def test_worker_that_stops_still_stores_how_a_cancelled_job_ended(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without its outcome the job would count as running until the lease ends."""
+    jobs = JobRegistry()
+    started, writing = asyncio.Event(), asyncio.Event()
+    ended: list[JobEvent] = []
+    settle = client.store.settle
+
+    async def slow_settle(endings: Sequence[tuple[Job, Settlement]]) -> Mapping[str, JobState]:
+        writing.set()
+        await asyncio.sleep(0.2)
+        return await settle(endings)
+
+    def see(event: WorkerEvent) -> None:
+        if isinstance(event, AttemptEnded):
+            ended.append(event.outcome)
+
+    @jobs.job("send", Message)
+    async def send(context: JobContext, payload: Message) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    submitted = await client.enqueue(send, Message("a"), tenant="acme")
+    monkeypatch.setattr(client.store, "settle", slow_settle)
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        async with running(client, jobs, observers=[see], drain_seconds=0.01):
+            await started.wait()
+            await client.cancel(submitted.job_id, tenant="acme", actor="orla")
+            await writing.wait()
+    job = await client.get(submitted.job_id, tenant="acme")
+    assert job is not None
+    assert (job.state, ended) == (JobState.CANCELLED, [JobEvent.CANCELLED])
 
 
 async def test_worker_looks_again_when_others_took_its_choice(
@@ -192,7 +227,7 @@ async def test_next_job_starts_while_the_last_outcome_is_stored(
 
     async def settle_after_the_second(
         endings: Sequence[tuple[Job, Settlement]],
-    ) -> Collection[str]:
+    ) -> Mapping[str, JobState]:
         await second_ran.wait()
         return await settle(endings)
 
@@ -219,7 +254,7 @@ async def test_retried_job_waits_until_its_last_attempt_is_put_away(
     order: list[str] = []
     settle = client.store.settle
 
-    async def answer_late(endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
+    async def answer_late(endings: Sequence[tuple[Job, Settlement]]) -> Mapping[str, JobState]:
         stored = await settle(endings)
         client.wake()
         await asyncio.sleep(0.1)
@@ -259,7 +294,7 @@ async def test_renewal_that_comes_after_the_outcome_changes_nothing(
         await client.migrate()
         settle = client.store.settle
 
-        async def answer_late(endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
+        async def answer_late(endings: Sequence[tuple[Job, Settlement]]) -> Mapping[str, JobState]:
             stored = await settle(endings)
             await asyncio.sleep(0.25)  # Two renewals find that the job no longer runs.
             return stored
