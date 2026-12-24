@@ -62,6 +62,17 @@ class Codec[T]:
         return decoded
 
 
+def type_hints(owner: Any) -> dict[str, Any]:
+    """Read the type hints of a function or class, which must have a meaning when it runs."""
+    try:
+        return get_type_hints(owner)
+    except NameError as exc:
+        raise ConfigurationError(
+            f"{owner.__module__}.{owner.__qualname__} has a type hint with {exc.name!r}, which is "
+            "not defined when the program runs. Import it outside of any 'if TYPE_CHECKING:'."
+        ) from exc
+
+
 def _compile(hint: Any, parents: tuple[type, ...]) -> _Shape:
     """Build the shape of a type hint, or reject a type that JSON cannot carry exactly."""
     if hint in _SCALARS:
@@ -248,7 +259,7 @@ def _enumeration(kind: type[Enum]) -> _Shape:
 def _record(kind: type, parents: tuple[type, ...]) -> _Shape:
     if kind in parents:
         raise ConfigurationError(f"{kind.__name__} contains itself, so its size has no bound.")
-    hints = get_type_hints(kind)
+    hints = type_hints(kind)
     members = [field for field in fields(kind) if field.init]
     shapes = {field.name: _compile(hints[field.name], (*parents, kind)) for field in members}
     required = {

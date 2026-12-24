@@ -157,6 +157,14 @@ def test_literal_that_no_worker_could_read_back_fails_at_registration() -> None:
         Codec(Message)
 
 
+def test_type_hint_that_only_a_type_checker_knows_is_named() -> None:
+    async def handle(context: JobContext, payload: Reply) -> None: ...
+
+    handle.__annotations__["context"] = "OnlyForTheTypeChecker"
+    with pytest.raises(ConfigurationError, match="handle .*'OnlyForTheTypeChecker'"):
+        JobRegistry().job("reply", Reply)(handle)
+
+
 def test_unknown_kind_and_version_say_what_is_handled() -> None:
     jobs = JobRegistry()
 
