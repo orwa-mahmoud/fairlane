@@ -31,7 +31,7 @@ from fairlane.errors import (
     StoreError,
 )
 from fairlane.infrastructure.persistence.candidate_queries import passed_over
-from fairlane.infrastructure.persistence.gate import ConnectionGate
+from fairlane.infrastructure.persistence.gate import CLOSED_POOL, ConnectionGate
 from fairlane.infrastructure.persistence.postgres_guard import keep_guards, settings_to_name
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import (
@@ -196,6 +196,8 @@ class PostgresPool:
                     server_settings={"lock_timeout": f"{int(self._wait_seconds * 1000)}ms"},
                     reset=self._reset,
                 )
+        if self._pool.is_closing():
+            raise StoreError(CLOSED_POOL)
         return self._pool
 
     async def _reset(self, connection: "asyncpg.Connection[Any]") -> None:

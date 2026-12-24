@@ -8,7 +8,7 @@ from fairlane import Client, Settings, TenantRule, WorkerHealth
 from fairlane.domain.jobs.ports import JobStore
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.workers import WorkerReport
-from fairlane.errors import InvalidJobError, JobNotFoundError
+from fairlane.errors import InvalidJobError, JobNotFoundError, StoreError
 from support.clock import ManualClock
 from support.databases import Database
 from support.jobs import Message, registry, reply
@@ -83,3 +83,11 @@ async def test_two_workers_share_one_client(client: Client, database: Database) 
 
         await until(both_are_listed)
     assert await client.workers() == []
+
+
+@pytest.mark.engine("postgres", "mysql")
+async def test_use_of_a_closed_client_is_named_as_the_mistake(client: Client) -> None:
+    await client.enqueue(reply, Message("private"))
+    await client.close()
+    with pytest.raises(StoreError, match="client is closed"):
+        await client.enqueue(reply, Message("private"))

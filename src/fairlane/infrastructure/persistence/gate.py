@@ -9,6 +9,10 @@ from typing import Final
 from fairlane.errors import ConfigurationError
 
 SMALLEST_POOL: Final = 2
+CLOSED_POOL: Final = (
+    "The client is closed, or the pool that it shares. Keep both open for as long as something "
+    "uses the client."
+)
 
 
 class ConnectionGate:

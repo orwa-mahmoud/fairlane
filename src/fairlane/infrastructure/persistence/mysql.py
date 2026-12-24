@@ -31,7 +31,7 @@ from fairlane.errors import (
     StoreConflictError,
     StoreError,
 )
-from fairlane.infrastructure.persistence.gate import ConnectionGate
+from fairlane.infrastructure.persistence.gate import CLOSED_POOL, ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import Row, Session, Then, expand
 from fairlane.infrastructure.persistence.sql_store import (
@@ -97,8 +97,11 @@ class MysqlPool:
         """Lend a connection. The pool discards one that comes back inside a transaction."""
         async with self.gate.enter(urgent=urgent):
             pool = await self._open()
-            async with asyncio.timeout(self.wait_seconds):
-                connection = await pool.acquire()
+            try:
+                async with asyncio.timeout(self.wait_seconds):
+                    connection = await pool.acquire()
+            except RuntimeError as exc:
+                raise StoreError(CLOSED_POOL) from exc
             try:
                 yield connection
             finally:
