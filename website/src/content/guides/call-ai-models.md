@@ -62,7 +62,8 @@ If the worker dies during the call, the call is made again. The service may char
 ## Many tenants, one quota
 
 The quota at the model's provider is shared by everybody. [Limit each tenant](/features/tenant-limits/), so that one tenant's import of ten thousand tickets does
-not use it up. Put questions that someone waits for in the interactive lane and imports in the standard lane.
+not use it up. Put questions that someone waits for in the interactive lane, imports in the standard lane, and
+[keep room for the first](/features/priority-lanes/).
 
 ## No pool full of waiting jobs
 
