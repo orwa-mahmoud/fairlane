@@ -288,7 +288,7 @@ td:is(.is-tenant, .is-owner, .is-when, .is-attempts, .is-submitted) { color: var
 /* States. */
 .state { vertical-align: middle; display: inline-flex; align-items: center; gap: 0.375rem; }
 .sign { flex: none; }
-:is(.failed .sign, .health.lost) { color: var(--_bad); }
+:is(.failed .sign, .lost .sign, .health.lost) { color: var(--_bad); }
 :is(.uncertain .sign, .retrying .sign, .health.stopping) { color: var(--_care); }
 .running .sign { color: var(--_run); }
 :is(.succeeded .sign, .health.running) { color: var(--_good); }
@@ -301,6 +301,8 @@ progress { appearance: none; border: 0; height: 0.3125rem; width: 7rem; max-widt
 progress::-webkit-progress-bar { background: none; }
 progress::-webkit-progress-value { background: var(--_run); border-radius: 1rem; transition: inline-size 0.4s; }
 progress::-moz-progress-bar { background: var(--_run); border-radius: 1rem; }
+.lost progress::-webkit-progress-value { background: var(--_quiet); }
+.lost progress::-moz-progress-bar { background: var(--_quiet); }
 .progress { display: flex; align-items: center; gap: 0.625rem; min-width: 0; }
 .progress progress { flex: 0 1 7rem; min-width: 3rem; }
 .percent { flex: none; font-weight: 550; color: var(--_ink); }

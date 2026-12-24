@@ -36,11 +36,12 @@ summary  No worker is running.
   that one is `uncertain`, [resolve it](/features/uncertain-jobs/#say-what-happened).
 - **`tenant_limit`**: the tenant has as many running jobs as it may have. Wait, or raise its limit.
 
-## The job says running, and nothing happens
+## The worker is lost
 
-If its worker died, the job is taken over when the lease ends, at most `FAIRLANE_LEASE_SECONDS` after the last
-renewal. If no worker is running, nothing takes it over. `fairlane workers` lists them, and `lost` means that a
-worker stopped reporting.
+If a worker died, its job is taken over when the lease ends, at most `FAIRLANE_LEASE_SECONDS` after the last
+renewal. **`worker_lost`** means that this time has passed and nobody has taken the job over. If that lasts, no
+worker is running: start one, or cancel the job. `fairlane workers` lists them, and `lost` means that a worker
+stopped reporting.
 
 ## The same from Python
 

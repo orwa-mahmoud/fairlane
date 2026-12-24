@@ -74,10 +74,16 @@ class ListQueries(SqlBase):
     paged: ClassVar[str] = " LIMIT ?, ?"
     """Leaves out some rows of an ordered statement, and then takes some."""
 
+    async def _as_jobs(self, session: Session, rows: Sequence[Row]) -> list[Job]:
+        """Turn rows into jobs. The clock matters only for a job that a worker holds."""
+        held = any(row["lease_expires_at"] is not None for row in rows)
+        now = await self._now(session) if held else 0
+        return [stored_job(row, now=now) for row in rows]
+
     async def jobs(self, query: JobQuery) -> Sequence[Job]:
         """Read each wanted state through its index, then keep the newest of all of them."""
 
-        async def work(session: Session) -> list[Row]:
+        async def work(session: Session) -> list[Job]:
             after, before = query.after, query.before
             if (query.since and after is None) or (query.until and before is None):
                 first, end = await self._span(session, query.since, query.until)
@@ -86,10 +92,11 @@ class ListQueries(SqlBase):
             every_state, values = self._each_state(
                 query, "*", after=after, before=before, limit=query.limit
             )
-            return await session.rows(every_state, *values)
+            rows = await session.rows(every_state, *values)
+            newest = sorted(rows, key=lambda row: row["sequence"], reverse=True)
+            return await self._as_jobs(session, newest[: query.limit])
 
-        newest = sorted(await self._look(work), key=lambda row: row["sequence"], reverse=True)
-        return [stored_job(row) for row in newest[: query.limit]]
+        return await self._look(work)
 
     async def span(self, since: datetime | None, until: datetime | None) -> tuple[int, int]:
         """Return the places in the queue between which the jobs of a time are."""
@@ -120,7 +127,7 @@ class ListQueries(SqlBase):
         count = min(wanted.jobs.limit, JOBS_ORDERED - skipped)
         ordered, values = self._in_order(wanted, after, before, skipped + count)
 
-        async def work(session: Session) -> list[Row]:
+        async def work(session: Session) -> list[Job]:
             listed = await session.rows(ordered + self.paged, *values, skipped, count)
             if not listed:
                 return []
@@ -130,9 +137,11 @@ class ListQueries(SqlBase):
             )
             # A job that was deleted in between is left out.
             found = {row["sequence"]: row for row in rows}
-            return [found[place] for place in places if place in found]
+            return await self._as_jobs(
+                session, [found[place] for place in places if place in found]
+            )
 
-        return [stored_job(row) for row in await self._look(work)]
+        return await self._look(work)
 
     def _in_order(
         self, wanted: PageQuery, after: int, before: int, needed: int

@@ -41,6 +41,8 @@ _MEANING: Final = {
     WaitReason.UNSERVED_LANE: "No running worker serves its lane.",
     WaitReason.NO_WORKER: "No worker is running.",
     WaitReason.DELAYED: "Its time has not come.",
+    WaitReason.WORKER_LOST: "Its worker stopped responding. "
+    "The job waits until a running worker takes it over.",
     WaitReason.ORDERING: "An earlier job with the same ordering key has not finished.",
 }
 
@@ -69,6 +71,8 @@ def explain(
     """Explain a job from the stored facts and the latest reports of live workers."""
     if job.state in (JobState.SCHEDULED, JobState.RETRYING):
         return _because(job, WaitReason.DELAYED, starts_after=job.due_at)
+    if job.worker_lost_at is not None:
+        return _because(job, WaitReason.WORKER_LOST)
     if job.state is not JobState.WAITING:
         summary = f"The job is {job.state}."
         return Explanation(state=job.state, reason=None, summary=summary)

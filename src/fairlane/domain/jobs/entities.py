@@ -175,6 +175,8 @@ class Lease:
     """The claim's number."""
     expires_at: datetime
     """When another worker may take the job over, unless the lease is renewed."""
+    expired: bool = False
+    """Whether that time had passed when the job was read, by the database's clock."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -251,6 +253,14 @@ class Job:
     """The newest progress its handler reported in the latest attempt."""
     outcome: Outcome = Outcome()
     """The result or the latest error."""
+
+    @property
+    def worker_lost_at(self) -> datetime | None:
+        """When its worker lost the job by falling silent, or None.
+
+        The job stays ``running`` until a worker takes it over.
+        """
+        return self.lease.expires_at if self.lease and self.lease.expired else None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

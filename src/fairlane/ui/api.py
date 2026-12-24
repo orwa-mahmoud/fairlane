@@ -472,7 +472,7 @@ def _audit_schedule(what: str, name: str, tenant: str | None, user: str) -> None
 
 async def _explanation(call: Call, job: Job) -> Document | None:
     """Say why a job waits. An earlier job is named only to somebody who may see that one too."""
-    if job.state in SETTLED or job.state is JobState.RUNNING:
+    if job.state in SETTLED or (job.state is JobState.RUNNING and job.worker_lost_at is None):
         return None
     tenant = job.submission.tenant
     explanation = await call.client.explain(job.id, tenant=tenant)

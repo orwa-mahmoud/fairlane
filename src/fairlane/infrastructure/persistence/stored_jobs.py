@@ -15,7 +15,8 @@ from fairlane.infrastructure.persistence.schema import from_micros
 from fairlane.infrastructure.persistence.sql_base import Row, demand, instant, tenant_name
 
 
-def stored_job(row: Row) -> Job:
+def stored_job(row: Row, *, now: int) -> Job:
+    """Describe a row as it is at ``now``, a time of the database's clock."""
     submission = JobSubmission(
         tenant=tenant_name(row["tenant"]),
         owner=row["owner"],
@@ -37,6 +38,7 @@ def stored_job(row: Row) -> Job:
             owner=row["lease_owner"],
             generation=row["generation"],
             expires_at=from_micros(row["lease_expires_at"]),
+            expired=row["lease_expires_at"] <= now,
         )
     return Job(
         id=row["id"],

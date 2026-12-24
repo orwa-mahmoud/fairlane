@@ -54,6 +54,19 @@ async def test_every_kind_of_change_is_found_once(store: JobStore, other_store: 
     assert await found(finder) == []
 
 
+async def test_job_is_found_once_when_its_worker_is_lost(
+    store: JobStore, other_store: JobStore, clock: ManualClock
+) -> None:
+    job_id = (await store.enqueue(submission())).job_id
+    await claim_one(store, job_id, lease_seconds=60)
+    finder = other_store.change_finder()
+    await finder.find()
+    assert await found(finder) == []
+    clock.advance(60)
+    assert await found(finder) == [(job_id, JobState.RUNNING)]
+    assert await found(finder) == []
+
+
 async def test_delayed_job_is_found_when_it_starts_to_wait(
     store: JobStore, other_store: JobStore, clock: ManualClock
 ) -> None:

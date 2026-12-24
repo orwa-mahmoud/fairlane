@@ -317,7 +317,7 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         ...
 
     async def cancel(self, job_id: str, *, tenant: str | None, action: OperatorAction) -> Job:
-        """Cancel a job that is not running, or ask the worker that runs it to stop."""
+        """Cancel a job that no worker holds, or ask the worker that runs it to stop."""
         ...
 
     async def cancel_requests(self, owner: str) -> Sequence[str]:

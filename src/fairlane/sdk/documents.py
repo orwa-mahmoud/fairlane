@@ -31,6 +31,7 @@ def job_document(job: Job) -> Document:
         "attempt_limit": job.attempt_limit,
         "generation": job.generation,
         "worker": job.lease.owner if job.lease else None,
+        "worker_lost_at": _time(job.worker_lost_at),
         "cancel_requested": job.cancel_requested,
         "ordering_key": submission.ordering_key,
         "idempotency_key": submission.idempotency_key,

@@ -44,6 +44,7 @@ fairlane cancel JOB_ID --tenant acme --actor orla
 - A **waiting** job is cancelled at once.
 - A **running** job is asked to stop. It becomes `cancelled` when its handler has ended.
 - If it finishes first, its result stays.
+- A job whose **worker is lost** ends at once. It becomes `uncertain` if it was in a step that must not repeat.
 
 ## In the handler
 
