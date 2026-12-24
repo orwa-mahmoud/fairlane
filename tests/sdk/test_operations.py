@@ -4,6 +4,7 @@ import asyncio
 import itertools
 import logging
 import os
+from contextlib import aclosing
 from datetime import date
 from typing import Any
 from uuid import UUID
@@ -11,6 +12,7 @@ from uuid import UUID
 import pytest
 
 from fairlane import Client, JobState, Settings, TenantRule, WorkerHealth
+from fairlane.domain.jobs.changes import JobChange
 from fairlane.domain.jobs.ports import JobStore, Settlement
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.workers import WorkerReport
@@ -19,7 +21,7 @@ from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import Database
 from support.jobs import Message, registry, reply
-from support.workers import running, until
+from support.workers import DEADLINE_SECONDS, running, until
 
 
 async def test_silent_worker_is_reported_as_lost_and_later_forgotten(
@@ -169,6 +171,26 @@ async def test_use_of_a_client_after_a_fork_is_named_as_the_mistake(
             with pytest.raises(StoreError, match="forked"):
                 await use()
     assert await client.jobs() == []
+
+
+async def test_closed_client_opens_again_in_the_event_loop_that_enters_it(
+    database: Database,
+) -> None:
+    """The tests of a web app start its lifespan, with one client, in a new loop each time."""
+    client = Client.connect(database.url)
+
+    async def visit(number: int) -> tuple[int, JobChange]:
+        async with client:
+            await client.migrate()
+            async with asyncio.timeout(DEADLINE_SECONDS), aclosing(client.changes()) as changes:
+                told = asyncio.ensure_future(anext(changes))
+                while not told.done():
+                    await client.enqueue(reply, Message(f"visit {number}"), tenant="acme")
+                    await asyncio.wait([told], timeout=0.2)
+            return len(await client.jobs(tenant="acme")), told.result()
+
+    seen = [await asyncio.to_thread(asyncio.run, visit(number)) for number in range(3)]
+    assert 0 < seen[0][0] < seen[1][0] < seen[2][0]
 
 
 @pytest.mark.engine("postgres", "mysql")

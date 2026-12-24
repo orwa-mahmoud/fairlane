@@ -3,7 +3,7 @@
 import asyncio
 import math
 import time
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from datetime import datetime
 from types import TracebackType
 from typing import Self
@@ -63,6 +63,9 @@ class Client:
     A ``tenant`` keeps the jobs, schedules and keys of one company or workspace apart. Leave it
     out for work that belongs to none, such as a job of the system itself. When reading or
     changing something, leaving it out means the work without a tenant, never that of any tenant.
+
+    A client that was closed opens again when it is entered again, also in another event loop, as
+    the tests of a web application do that start it several times.
     """
 
     def __init__(
@@ -75,6 +78,8 @@ class Client:
         self.watch = ChangeWatch(store)
         """Notices changed jobs for the open pages and for ``changes()``."""
         self._audit = AuditLog(store)
+        self._closed = False
+        self._open_again: Callable[[], tuple[JobStore, WakeTransport | None]] | None = None
 
     @classmethod
     def connect(
@@ -99,8 +104,17 @@ class Client:
         ``clock`` replaces the database's time, for tests that move time themselves.
         """
         chosen = settings or Settings.load()
-        transport = open_redis(redis_url, namespace=redis_namespace) if redis_url else None
-        return cls(open_store(url, chosen, pool=pool, clock=clock), chosen, transport)
+
+        def transport() -> WakeTransport | None:
+            return open_redis(redis_url, namespace=redis_namespace) if redis_url else None
+
+        def store() -> JobStore:
+            return open_store(url, chosen, pool=pool, clock=clock)
+
+        client = cls(store(), chosen, transport())
+        # A pool of the application stays in the event loop in which the application opened it.
+        client._open_again = lambda: (store() if pool is None else client.store, transport())
+        return client
 
     async def migrate(self, *, guard: TenantGuard | None = None) -> None:
         """Create or upgrade Fairlane's tables.
@@ -708,8 +722,13 @@ class Client:
         if self.transport is not None:
             await self.transport.close()
         await self.store.close()
+        self._closed = True
 
     async def __aenter__(self) -> Self:
+        if self._closed and self._open_again is not None:
+            self.store, self.transport = self._open_again()
+            self.watch, self._audit = ChangeWatch(self.store), AuditLog(self.store)
+            self._closed = False
         return self
 
     async def __aexit__(
