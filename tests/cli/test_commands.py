@@ -488,6 +488,14 @@ def test_command_in_another_folder_names_the_file_that_it_opened(
     assert str(tmp_path / "jobs.sqlite3") in capsys.readouterr().err
 
 
+@pytest.mark.engine("sqlite")
+def test_database_that_is_a_folder_is_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--database", f"sqlite:///{tmp_path}", "list"]) == 5
+    assert str(tmp_path) in capsys.readouterr().err
+
+
 async def test_module_that_starts_the_program_on_import_is_named(
     database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
