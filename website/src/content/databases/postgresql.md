@@ -17,7 +17,7 @@ export FAIRLANE_DATABASE_URL=postgres://user:password@host/database
 fairlane migrate
 ```
 
-Version 0.1 is verified on PostgreSQL 17. The tables have names that start with `fairlane_`.
+Version 0.2 is verified on PostgreSQL 17. The tables have names that start with `fairlane_`.
 
 ## Enqueue in your transaction
 
