@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import MISSING, dataclass, fields, is_dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from enum import Enum
+from enum import Enum, Flag
 from types import NoneType, UnionType
 from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 from uuid import UUID
@@ -250,6 +250,11 @@ def _enumeration(kind: type[Enum]) -> _Shape:
         return raw
 
     def decode(value: Any, path: str) -> Enum:
+        if issubclass(kind, Flag) and type(value) is int:
+            try:
+                return kind(value)  # Combined flags are no member of their own.
+            except ValueError as exc:
+                raise _wrong(path, f"a {kind.__name__}") from exc
         for member in kind.__members__.values():
             if type(member.value) is type(value) and member.value == value:
                 return member

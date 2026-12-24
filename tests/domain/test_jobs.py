@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field, make_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from enum import Enum, StrEnum
+from enum import Enum, Flag, StrEnum
 from functools import wraps
 from typing import Any, Literal
 from uuid import UUID
@@ -34,6 +34,11 @@ LIMIT = Settings().max_payload_bytes
 class Channel(Enum):
     EMAIL = "email"
     CHAT = "chat"
+
+
+class Days(Flag):
+    SATURDAY = 1
+    SUNDAY = 2
 
 
 @dataclass(frozen=True)
@@ -94,6 +99,17 @@ def test_field_that_allows_one_member_of_an_enum_keeps_it() -> None:
     assert isinstance(decoded.shape, Shape)
     with pytest.raises(InvalidPayloadError, match=r"value\.sent_by"):
         codec.decode('{"shape": "round", "sent_by": "email"}')
+
+
+@pytest.mark.parametrize("chosen", [Days.SATURDAY, Days.SATURDAY | Days.SUNDAY, Days(0)])
+def test_combined_flags_are_kept(chosen: Days) -> None:
+    codec = Codec(Days)
+    assert codec.decode(codec.encode(chosen, max_bytes=LIMIT)) == chosen
+
+
+def test_flag_that_is_not_defined_is_refused() -> None:
+    with pytest.raises(InvalidPayloadError, match="Days"):
+        Codec(Days).decode("4")
 
 
 def test_equal_payloads_encode_identically() -> None:
