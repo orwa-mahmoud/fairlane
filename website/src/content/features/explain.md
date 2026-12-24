@@ -39,6 +39,8 @@ summary  No worker is running.
 - **`memory_in_use`**: more memory is really in use than `FAIRLANE_PAUSE_ABOVE_MEMORY` allows. Wait, and state in
   `memory_mib` what the jobs really use.
 - **`tenant_limit`**: the tenant has as many running jobs as it may have. Wait, or raise its limit.
+- **`over_tenant_limit`**: the job alone needs more than its tenant may use. Raise the limit, or cancel the job.
+- **`tenant_rule_failed`**: your `tenant_rule` function failed. The worker's log says why.
 
 ## The worker is lost
 

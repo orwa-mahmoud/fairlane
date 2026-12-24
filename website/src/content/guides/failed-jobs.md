@@ -28,6 +28,8 @@ as well, set [`FAIRLANE_KEEP_ERROR_MESSAGES=true`](/features/job-history/#what-s
 A text changes, and a code stays:
 
 ```python
+from fairlane.errors import JobFailedError
+
 raise JobFailedError("the card ended in March", code="CARD_EXPIRED", retry=False)
 ```
 

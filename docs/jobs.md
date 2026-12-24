@@ -118,6 +118,8 @@ Another transaction may have saved the same idempotency key without committing y
 waits for it to end. To go on at once instead:
 
 ```python
+from fairlane.errors import IdempotencyKeyBusyError
+
 try:
     await client.enqueue(
         confirm, Order(1), idempotency_key="order-1", connection=connection, wait_for_key=False
@@ -192,6 +194,8 @@ An exception leads to another attempt after a growing, capped delay. Change that
 `retry=RetryPolicy(...)`. To decide in the handler:
 
 ```python
+from fairlane.errors import JobFailedError
+
 raise JobFailedError("no such customer", retry=False)
 raise JobFailedError("rate limited", retry_after_seconds=60)
 ```
