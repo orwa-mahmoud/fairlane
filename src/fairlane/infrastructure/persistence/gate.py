@@ -6,13 +6,31 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Final
 
-from fairlane.errors import ConfigurationError
+from fairlane.errors import ConfigurationError, StoreError
 
 SMALLEST_POOL: Final = 2
 CLOSED_POOL: Final = (
     "The client is closed, or the pool that it shares. Keep both open for as long as something "
     "uses the client."
 )
+
+
+class OneLoop:
+    """Names the mistake of using connections in a second event loop, where drivers only fail."""
+
+    def __init__(self) -> None:
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def check(self) -> None:
+        """Belong to the loop of the first call, and refuse every other."""
+        loop = asyncio.get_running_loop()
+        if self._loop is None:
+            self._loop = loop
+        if self._loop is not loop:
+            raise StoreError(
+                "This client was used in another event loop before, for example by an earlier "
+                "asyncio.run. Open a client in each event loop with Client.connect."
+            )
 
 
 class ConnectionGate:

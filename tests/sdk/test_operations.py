@@ -1,5 +1,6 @@
 """Operator calls that application code can make."""
 
+import asyncio
 import logging
 
 import pytest
@@ -91,3 +92,15 @@ async def test_use_of_a_closed_client_is_named_as_the_mistake(client: Client) ->
     await client.close()
     with pytest.raises(StoreError, match="client is closed"):
         await client.enqueue(reply, Message("private"))
+
+
+@pytest.mark.engine("postgres", "mysql")
+async def test_use_of_a_client_in_a_second_event_loop_is_named_as_the_mistake(
+    client: Client,
+) -> None:
+    def call_from_synchronous_code() -> None:
+        asyncio.run(client.jobs())
+
+    with pytest.raises(StoreError, match="another event loop"):
+        await asyncio.to_thread(call_from_synchronous_code)
+    assert await client.jobs() == []

@@ -31,7 +31,7 @@ from fairlane.errors import (
     StoreConflictError,
     StoreError,
 )
-from fairlane.infrastructure.persistence.gate import CLOSED_POOL, ConnectionGate
+from fairlane.infrastructure.persistence.gate import CLOSED_POOL, ConnectionGate, OneLoop
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import (
     MissingTablesError,
@@ -99,6 +99,7 @@ class MysqlPool:
         self._pool = pool
         self.gate = ConnectionGate(size if pool is None else pool.maxsize)
         self._opening = asyncio.Lock()
+        self._loop = OneLoop()
 
     @asynccontextmanager
     async def lend(self, *, urgent: bool = False) -> AsyncIterator[Connection]:
@@ -134,10 +135,12 @@ class MysqlPool:
 
     async def close(self) -> None:
         if self._given is None and self._pool is not None:
+            self._loop.check()
             self._pool.close()
             await self._pool.wait_closed()
 
     async def _open(self) -> Pool:
+        self._loop.check()
         async with self._opening:
             if self._pool is None:
                 lock_wait = max(1, int(self.wait_seconds))  # MySQL accepts whole seconds only.

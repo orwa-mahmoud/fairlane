@@ -31,7 +31,7 @@ from fairlane.errors import (
     StoreError,
 )
 from fairlane.infrastructure.persistence.candidate_queries import passed_over
-from fairlane.infrastructure.persistence.gate import CLOSED_POOL, ConnectionGate
+from fairlane.infrastructure.persistence.gate import CLOSED_POOL, ConnectionGate, OneLoop
 from fairlane.infrastructure.persistence.postgres_guard import keep_guards, settings_to_name
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import (
@@ -162,6 +162,7 @@ class PostgresPool:
         self._pool = pool
         self.gate = ConnectionGate(size if pool is None else pool.get_max_size())
         self._opening = asyncio.Lock()
+        self._loop = OneLoop()
         self._changed: set[int] = set()
         """Server processes whose session an application's own code has used."""
 
@@ -178,6 +179,7 @@ class PostgresPool:
 
     async def close(self) -> None:
         if self._given is None and self._pool is not None:
+            self._loop.check()
             await self._pool.close()
 
     async def connect(self, on_end: Callable[[], None]) -> "asyncpg.Connection[Any]":
@@ -187,6 +189,7 @@ class PostgresPool:
         return connection
 
     async def _open(self) -> "asyncpg.Pool[Any]":
+        self._loop.check()
         async with self._opening:
             if self._pool is None:
                 self._pool = await asyncpg.create_pool(
