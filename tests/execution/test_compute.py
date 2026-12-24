@@ -158,12 +158,19 @@ async def test_child_errors_keep_their_meaning(
     client: Client, caplog: pytest.LogCaptureFixture, kind: JobKind[Order]
 ) -> None:
     async with running(client, jobs, compute_max=1):
-        submitted = await client.enqueue(kind, Order(1), tenant="acme")
+        submitted = await client.enqueue(kind, Order(3), tenant="acme")
         job = await finished(client, submitted.job_id)
     assert (job.state, job.attempts) == (JobState.FAILED, 1)
     assert job.outcome.error == "JobFailedError: page 3 is damaged"
     assert job.outcome.error_code == "PAGE_DAMAGED"
     assert "compute_jobs.py" in caplog.text
+
+
+async def test_uncertain_operation_of_a_child_waits_for_an_operator(client: Client) -> None:
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(refuse_in_write, Order(0), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.UNCERTAIN, 1)
 
 
 async def test_long_message_of_an_error_in_a_child_is_kept(client: Client) -> None:

@@ -17,7 +17,12 @@ from fairlane.domain.jobs.context import ComputeContext
 from fairlane.domain.jobs.failures import describe
 from fairlane.domain.jobs.operations import Operation, require_registered
 from fairlane.domain.jobs.registration import JobDefinition
-from fairlane.errors import ConfigurationError, JobFailedError, OperationError
+from fairlane.errors import (
+    ConfigurationError,
+    JobFailedError,
+    OperationError,
+    UncertainOutcomeError,
+)
 from fairlane.infrastructure.execution.memory import peak_mib
 from fairlane.infrastructure.execution.messages import (
     Answer,
@@ -92,9 +97,13 @@ def _run(connection: Pipe, definition: JobDefinition[Any, Any], job: Run, max_by
         )
         send(connection, call, max_bytes=max_bytes)
         answer = receive(connection, max_bytes=max_bytes)
-        if isinstance(answer, Answer) and answer.refusal is not None:
+        if not isinstance(answer, Answer):
+            raise OperationError(operation.name)
+        if answer.uncertain is not None:
+            raise UncertainOutcomeError(answer.uncertain)
+        if answer.refusal is not None:
             raise JobFailedError(**answer.refusal)
-        if not isinstance(answer, Answer) or answer.failed:
+        if answer.failed:
             raise OperationError(operation.name)
         return answer.value
 

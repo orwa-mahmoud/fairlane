@@ -53,6 +53,8 @@ class Answer:
     failed: bool = False
     refusal: Mapping[str, Any] | None = None
     """What a ``JobFailedError`` of the operation said, from which the child makes it again."""
+    uncertain: str | None = None
+    """The text of an ``UncertainOutcomeError`` of the operation."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
