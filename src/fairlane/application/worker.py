@@ -191,8 +191,10 @@ class WorkerRunner:
             self.stopping = True  # Also when it is cancelled: a job that ends lets no other start.
             if self._scheduling is not None:
                 background.append(self._scheduling)
-            working = [task for job_id, task in self._tasks.items() if job_id not in self._leaving]
-            for task in (*working, *background):
+            for job_id in self._tasks.keys() - self._leaving.keys():
+                self._stop_reasons.setdefault(job_id, StopReason.SHUTDOWN)
+                _cancel(self._tasks[job_id])
+            for task in background:
                 _cancel(task)
             await asyncio.gather(*self._tasks.values(), *background, return_exceptions=True)
             await self._give_back_ahead()
@@ -374,7 +376,12 @@ class WorkerRunner:
             definition = self._registry.resolve(submission.kind, submission.payload_version)
             executor = self._executors[definition.options.profile]
             settlement = await run_attempt(
-                executor, job, definition, context, keep_message=self._options.keep_error_messages
+                executor,
+                job,
+                definition,
+                context,
+                is_stopped=lambda: job.id in self._stop_reasons,
+                keep_message=self._options.keep_error_messages,
             )
             self._make_room(job)
             if state := await self._settle(job, settlement):

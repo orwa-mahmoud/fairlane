@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any, Final, Protocol
 
@@ -36,11 +36,14 @@ async def run_attempt(
     definition: JobDefinition[Any, Any],
     context: JobContext,
     *,
+    is_stopped: Callable[[], bool],
     keep_message: bool = False,
 ) -> Settlement:
     """Run a handler within its time limit and decide what its ending means.
 
-    With ``keep_message`` the text of an error is part of the settlement.
+    ``is_stopped`` tells whether the worker stops this attempt, which then raises
+    ``CancelledError``. The task cannot tell: a task group that fails cancels it too, and Python
+    3.12 leaves it like that. With ``keep_message`` the text of an error is part of the settlement.
     """
     try:
         attempt = executor.run(job, definition, context)
@@ -49,7 +52,7 @@ async def run_attempt(
         raise  # Python itself ends the worker or the attempt.
     except BaseException as exc:
         # Also what is no Exception, as a library in another language raises when it crashes.
-        if _is_being_stopped() and not isinstance(exc, _VERDICTS):
+        if is_stopped() and not isinstance(exc, _VERDICTS):
             if isinstance(exc, asyncio.CancelledError):
                 raise
             logger.exception("Job %s failed to clean up when it was stopped.", job.id)
@@ -63,12 +66,6 @@ async def run_attempt(
         )
         return replace(settlement, message=failure.message) if keep_message else settlement
     return Settlement(state=JobState.SUCCEEDED, result=result)
-
-
-def _is_being_stopped() -> bool:
-    """Tell a stop of this attempt from a cancelled task that its handler waited for."""
-    task = asyncio.current_task()
-    return task is not None and task.cancelling() > 0
 
 
 def unconfirmed(effect: str | None, note: str) -> Settlement:
@@ -108,7 +105,7 @@ async def _limited(attempt: Awaitable[str], seconds: float | None) -> str:
             return await attempt
     except _VERDICTS:
         raise
-    except Exception as exc:
+    except (Exception, asyncio.CancelledError) as exc:
         # Also an error in cleaning up, which hides why the handler had to.
         if seconds is not None and limit.expired():
             raise AttemptTimeoutError(seconds) from exc

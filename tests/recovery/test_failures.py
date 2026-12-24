@@ -301,6 +301,31 @@ async def test_a_stopped_job_ends_the_same_when_its_handler_fails_to_clean_up(
     assert "the connection was closed already" in caplog.text
 
 
+@pytest.mark.parametrize("goes_on", [False, True])
+async def test_a_task_group_that_fails_is_no_stop(client: Client, goes_on: bool) -> None:
+    """A task group cancels the task that waits for it, and Python 3.12 does not take that back."""
+    jobs = JobRegistry()
+
+    async def fail() -> None:
+        raise ValueError("no such customer")
+
+    async def handler(context: JobContext) -> None:
+        try:
+            async with asyncio.TaskGroup() as group:
+                group.create_task(fail())
+        except* ValueError:
+            if not goes_on:
+                raise
+        await asyncio.Event().wait()
+
+    task = define(jobs, handler, attempts=2, timeout=0.1)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.FAILED, 2)
+    assert job.outcome.error_code == (ErrorCode.TIMED_OUT if goes_on else "ExceptionGroup")
+
+
 @pytest.mark.parametrize("stop", ["shutdown", "time limit"])
 async def test_a_handler_that_is_stopped_can_still_say_what_becomes_of_its_job(
     client: Client, stop: str
