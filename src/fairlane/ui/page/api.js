@@ -128,6 +128,16 @@ const MEANINGS = {
 export function connect(base, { headers, credentials }) {
   let root = base;
   while (root.endsWith("/")) root = root.slice(0, -1);
+  /** The app may have to ask its server for a login, which can fail as any request can. */
+  async function login() {
+    try {
+      return new Headers(await headers());
+    } catch (error) {
+      console.error("fairlane-ui could not read the headers of the app", error);
+      throw new RequestError(0, "Your login could not be read.");
+    }
+  }
+
   /** @param {string} accept @param {string} path @param {Options} options */
   async function send(accept, path, { query = {}, body, method, signal }) {
     const address = new URL(`${root}/api/${path}`, document.baseURI);
@@ -139,7 +149,7 @@ export function connect(base, { headers, credentials }) {
           address.searchParams.append(name, String(each));
       }
     }
-    const sent = new Headers(await headers());
+    const sent = await login();
     sent.set("Accept", accept);
     if (body) sent.set("Content-Type", "application/json");
     try {
@@ -195,7 +205,9 @@ export function connect(base, { headers, credentials }) {
 }
 
 /** @param {Response} response @param {{ error?: unknown } | null} answer */
-function refusal({ status }, answer) {
+function refusal({ status, redirected }, answer) {
+  // A guard may send the user to a login, whose page then comes in place of the answer.
+  if (redirected && answer === null) return new RequestError(401, MEANINGS[401]);
   const said = answer?.error;
   return new RequestError(
     status,
