@@ -30,7 +30,7 @@ async def export(context: JobContext, data: Export) -> None:
     await asyncio.sleep(0.05)
 
 
-async def main(path: str) -> None:
+async def main(path: str = "tenants.sqlite3") -> None:
     async with Client.connect(f"sqlite:///{path}") as client:
         await client.migrate()
         for number in range(100):
@@ -53,4 +53,4 @@ async def main(path: str) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main(sys.argv[1]))
+    asyncio.run(main(*sys.argv[1:]))

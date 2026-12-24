@@ -37,7 +37,7 @@ def kinds(found: Sequence[Job]) -> str:
     return ", ".join(job.submission.kind for job in found)
 
 
-async def main(path: str) -> None:
+async def main(path: str = "jobs.sqlite3") -> None:
     async with Client.connect(f"sqlite:///{path}") as client:
         await client.migrate()
         await client.schedule(
@@ -61,4 +61,4 @@ async def main(path: str) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main(sys.argv[1]))
+    asyncio.run(main(*sys.argv[1:]))

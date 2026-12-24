@@ -134,9 +134,7 @@ def test_readme_quickstart_works_as_written(tmp_path: Path) -> None:
     ],
 )
 def test_example_shows_what_it_promises(example: str, expected: list[str], tmp_path: Path) -> None:
-    output = run(
-        sys.executable, str(ROOT / "examples" / example), "example.sqlite3", folder=tmp_path
-    )
+    output = run(sys.executable, str(ROOT / "examples" / example), folder=tmp_path)
     for text in expected:
         assert text in output
 
