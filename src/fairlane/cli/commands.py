@@ -418,6 +418,11 @@ def load_registry(path: str) -> JobRegistry:
     try:
         loaded = import_module(module)
     except ModuleNotFoundError as exc:
+        if exc.name and not f"{module}.".startswith(f"{exc.name}."):
+            raise ConfigurationError(
+                f"{module} needs {exc.name!r}, which is neither in {here} nor installed in "
+                f"{sys.prefix}. Install Fairlane and your application in the same environment."
+            ) from exc
         hint = " Write the name of the module without .py." if module.endswith(".py") else ""
         raise ConfigurationError(f"Cannot import {exc.name!r} from {here}.{hint}") from exc
     except RuntimeError as exc:  # asyncio.run raises it, because the command has a loop already.

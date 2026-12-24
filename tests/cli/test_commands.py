@@ -535,6 +535,18 @@ async def test_module_that_starts_the_program_on_import_is_named(
     assert (result.code, "If started_on_import starts" in result.err) == (1, True)
 
 
+async def test_package_that_the_module_needs_is_told_from_the_module(
+    database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fairlane may be installed apart from the application, as pipx does it."""
+    (tmp_path / "shop_jobs.py").write_text("import package_of_the_shop\n")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    result = await Operator(database.url).run("worker", "shop_jobs:jobs")
+    assert result.code == 2
+    assert "shop_jobs needs 'package_of_the_shop'" in result.err
+    assert sys.prefix in json.loads(result.err)["error"]["message"]
+
+
 async def test_registry_of_another_name_is_suggested(database: Database) -> None:
     result = await Operator(database.url).run("worker", "support.operated_jobs:app")
     assert (result.code, "support.operated_jobs:jobs" in result.err) == (2, True)
