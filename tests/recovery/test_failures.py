@@ -312,6 +312,7 @@ async def test_failed_send_is_retried_only_when_it_certainly_did_not_happen(
             await client.retry(job, actor="orla")
         resolved = await client.resolve(job, Resolution.SUCCEEDED, actor="orla")
     assert resolved.state is JobState.SUCCEEDED
+    assert (resolved.outcome.error, resolved.outcome.error_code) == (None, None)
 
 
 async def test_send_that_broke_off_is_uncertain_beside_one_that_worked(client: Client) -> None:

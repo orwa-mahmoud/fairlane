@@ -1166,13 +1166,14 @@ class SqlStore(
         await session.run_each(_HISTORY_ROW, entries)
 
     async def _move(self, session: Session, job: Job, state: JobState, now: int) -> None:
-        """Finish a job that is not running."""
-        await session.run(
-            "UPDATE fairlane_jobs SET state = ?, finished_at = ?, active_key = NULL WHERE id = ?",
-            state.value,
-            now,
-            job.id,
+        """Finish a job that is not running. One that counts as succeeded has no error left."""
+        no_error = ", error = NULL, error_code = NULL" if state is JobState.SUCCEEDED else ""
+        statement = (
+            "UPDATE fairlane_jobs SET state = ?, finished_at = ?, active_key = NULL",
+            no_error,
+            " WHERE id = ?",
         )
+        await session.run("".join(statement), state.value, now, job.id)
 
     async def _run_again(self, session: Session, job: Job, now: int) -> None:
         """Queue a settled job with a fresh allowance of attempts."""
