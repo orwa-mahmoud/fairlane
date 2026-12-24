@@ -18,6 +18,7 @@ from fairlane.domain.jobs.entities import ALL, All, Job, JobState, Resolution
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.jobs.retention import Retention, TenantDeletion
 from fairlane.domain.schedules.recurrence import Recurrence, preview
+from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.errors import ConfigurationError, JobNotFoundError, StaleJobError
 from fairlane.sdk.client import Client
 from fairlane.sdk.documents import (
@@ -64,9 +65,17 @@ WORKER_SETTINGS = (
 type Command = Callable[[Client, Namespace], Awaitable[Answer]]
 
 
-async def migrate(client: Client, _: Namespace) -> Answer:
-    await client.migrate()
-    return Answer({"migrated": True}, "The tables are up to date.")
+async def migrate(client: Client, arguments: Namespace) -> Answer:
+    user, setting = arguments.guard_user, arguments.guard_setting
+    if user is None and setting is None and not arguments.unset_means_all:
+        await client.migrate()
+        return Answer({"migrated": True}, "The tables are up to date.")
+    if user is None or setting is None:
+        raise ConfigurationError("Give --guard-user and --guard-setting together.")
+    guard = TenantGuard(user=user, setting=setting, unset_means_all=arguments.unset_means_all)
+    await client.migrate(guard=guard)
+    text = f"The tables are up to date, and {user} sees the tenant that {setting} names."
+    return Answer({"migrated": True, "guard": asdict(guard)}, text)
 
 
 async def check(client: Client, _: Namespace) -> Answer:

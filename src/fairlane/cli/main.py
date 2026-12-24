@@ -134,7 +134,7 @@ def command_parser() -> ArgumentParser:
     doctor = group.add_parser("doctor", help=summary, description=summary)
     doctor.add_argument("--backend", help="check one backend and fail when its driver is missing")
 
-    _add(group, "migrate", commands.migrate, "create or upgrade the tables")
+    _add_migrate(group)
     _add(group, "check", commands.check, "check that this release can work with the tables")
     _add_worker(group)
     _add_jobs(group)
@@ -150,6 +150,27 @@ def _add(group: "Group", name: str, run: commands.Command, summary: str) -> Argu
     command: ArgumentParser = group.add_parser(name, help=summary, description=summary)
     command.set_defaults(run=run)
     return command
+
+
+def _add_migrate(group: "Group") -> None:
+    migrate = _add(group, "migrate", commands.migrate, "create or upgrade the tables")
+    guard = migrate.add_argument_group(
+        "guard the rows of each tenant",
+        "PostgreSQL only. It stays in force, and later runs need no option to keep it",
+    )
+    guard.add_argument(
+        "--guard-user", metavar="USER", help="the database user who sees one tenant at a time"
+    )
+    guard.add_argument(
+        "--guard-setting",
+        metavar="NAME",
+        help="the setting in which a transaction names its tenant, such as app.tenant",
+    )
+    guard.add_argument(
+        "--unset-means-all",
+        action="store_true",
+        help="show every tenant while the setting is not set or empty, instead of nothing",
+    )
 
 
 def _add_worker(group: "Group") -> None:

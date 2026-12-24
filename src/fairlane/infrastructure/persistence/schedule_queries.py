@@ -23,7 +23,9 @@ from fairlane.infrastructure.persistence.sql_base import (
     Row,
     Session,
     SqlBase,
+    acting_for,
     demand,
+    for_tenant,
     only,
     tenant_name,
     tenant_value,
@@ -70,8 +72,10 @@ class ScheduleQueries(SqlBase):
             )
             return await self._load_schedule(session, schedule.name, tenant)
 
-        return await self._transact(work)
+        with acting_for(schedule.submission.tenant):
+            return await self._transact(work)
 
+    @for_tenant
     async def change_schedule(
         self, name: str, *, tenant: str | None, recurrence: Recurrence | None
     ) -> StoredSchedule:
@@ -105,6 +109,7 @@ class ScheduleQueries(SqlBase):
 
         return await self._transact(work)
 
+    @for_tenant
     async def add_schedule(
         self, name: str, *, tenant: str | None, copy_of: str, recurrence: Recurrence
     ) -> StoredSchedule:
@@ -132,6 +137,7 @@ class ScheduleQueries(SqlBase):
     async def _join(self, connection: object) -> Session:
         """Wrap a caller's connection without starting, committing or ending anything."""
 
+    @for_tenant
     async def run_schedule(
         self,
         name: str,
@@ -154,6 +160,7 @@ class ScheduleQueries(SqlBase):
             return await work(await self._join(connection))
         return await self._transact(work)
 
+    @for_tenant
     async def schedules(
         self, *, tenant: str | All | None, owner: str | None
     ) -> Sequence[StoredSchedule]:
@@ -165,6 +172,7 @@ class ScheduleQueries(SqlBase):
             rows = await session.rows(wanted, *chosen)
         return [_schedule(row) for row in rows]
 
+    @for_tenant
     async def pause_schedule(
         self, name: str, *, tenant: str | None, paused: bool
     ) -> StoredSchedule:
@@ -189,6 +197,7 @@ class ScheduleQueries(SqlBase):
 
         return await self._transact(work)
 
+    @for_tenant
     async def delete_schedule(self, name: str, *, tenant: str | None) -> None:
         async def work(session: Session) -> int:
             return await session.run(

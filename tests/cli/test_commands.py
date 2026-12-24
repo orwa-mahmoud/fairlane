@@ -339,3 +339,13 @@ async def test_malformed_setting_is_named(
     result = await Operator(database.url).run("check")
     assert result.code == 2
     assert "FAIRLANE_POOL_SIZE" in result.err
+
+
+async def test_guard_of_the_tenants_needs_its_user_and_setting(
+    operator: Operator, engine_name: str
+) -> None:
+    half = await operator.run("migrate", "--guard-user", "app")
+    assert (half.code, "--guard-setting together" in half.err) == (2, True)
+    asked = await operator.run("migrate", "--guard-user", "nobody", "--guard-setting", "app.tenant")
+    reason = "has no user 'nobody'" if engine_name == "postgres" else "Only PostgreSQL"
+    assert (asked.code, reason in asked.err) == (2, True)

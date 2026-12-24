@@ -1,7 +1,7 @@
 """Worker reports in portable SQL."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from typing import Any, Final
 
@@ -11,7 +11,14 @@ from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.scheduling.tenants import TenantRule
 from fairlane.domain.workers import StoredWorker, WorkerHealth, WorkerReport
 from fairlane.infrastructure.persistence.schema import from_micros
-from fairlane.infrastructure.persistence.sql_base import Row, Session, SqlBase, micros
+from fairlane.infrastructure.persistence.sql_base import (
+    Row,
+    Session,
+    SqlBase,
+    micros,
+    tenant_name,
+    tenant_value,
+)
 
 REPORTS_MISSED: Final = 3
 """A worker counts as lost after this many reports failed to arrive."""
@@ -24,8 +31,13 @@ class WorkerQueries(SqlBase):
 
     async def report_worker(self, report: WorkerReport, *, next_in_seconds: float) -> None:
         text = json.dumps(_document(report))
+        rules = {
+            tenant_value(tenant): None if rule is None else json.dumps(asdict(rule))
+            for tenant, rule in report.tenant_rules.items()
+        }
 
         async def work(session: Session) -> bool:
+            await self._store_rules(session, report.name, rules)
             now = await self._now(session)
             expected_at = now + micros(REPORTS_MISSED * next_in_seconds)
             updated = await session.run(
@@ -50,10 +62,12 @@ class WorkerQueries(SqlBase):
             return True
 
         async def forget_the_lost(session: Session) -> None:
-            await session.run(
-                "DELETE FROM fairlane_workers WHERE expected_at < ?",
+            lost = await session.rows(
+                "SELECT name FROM fairlane_workers WHERE expected_at < ? ORDER BY name",
                 await self._now(session) - micros(LOST_KEPT_SECONDS),
             )
+            for row in lost:
+                await _forget(session, row["name"])
 
         if await self._transact(work):
             # Apart from the insert, or workers that start together could wait for each other.
@@ -61,19 +75,52 @@ class WorkerQueries(SqlBase):
 
     async def remove_worker(self, name: str) -> None:
         async def work(session: Session) -> None:
-            await session.run("DELETE FROM fairlane_workers WHERE name = ?", name)
+            await _forget(session, name)
 
         await self._transact(work)
+
+    async def _store_rules(
+        self, session: Session, worker: str, rules: Mapping[str, str | None]
+    ) -> None:
+        """Write only what changed, because a worker reports the same limits again and again."""
+        rows = await session.rows(
+            "SELECT tenant, tenant_rule FROM fairlane_worker_tenants WHERE worker = ?", worker
+        )
+        stored = {row["tenant"]: row["tenant_rule"] for row in rows}
+        old, new = stored.items() - rules.items(), rules.items() - stored.items()
+        await session.run_each(
+            "DELETE FROM fairlane_worker_tenants WHERE worker = ? AND tenant = ?",
+            [(worker, tenant) for tenant, _ in sorted(old, key=_first)],
+        )
+        await session.run_each(
+            "INSERT INTO fairlane_worker_tenants (worker, tenant, tenant_rule) VALUES (?, ?, ?)",
+            [(worker, tenant, rule) for tenant, rule in sorted(new, key=_first)],
+        )
 
     async def workers(self) -> Sequence[StoredWorker]:
         async with self._read() as session:
             now = await self._now(session)
             rows = await session.rows("SELECT * FROM fairlane_workers ORDER BY name")
-        return [_worker(row, now) for row in rows]
+            found = await session.rows("SELECT * FROM fairlane_worker_tenants")
+        rules: dict[str, dict[str | None, TenantRule | None]] = {}
+        for each in found:
+            text = each["tenant_rule"]
+            rule = None if text is None else TenantRule(**json.loads(text))
+            rules.setdefault(each["worker"], {})[tenant_name(each["tenant"])] = rule
+        return [_worker(row, now, rules.get(row["name"], {})) for row in rows]
 
 
-def _worker(row: Row, now: int) -> StoredWorker:
-    report = _report(row["name"], json.loads(row["report"]))
+async def _forget(session: Session, name: str) -> None:
+    await session.run("DELETE FROM fairlane_worker_tenants WHERE worker = ?", name)
+    await session.run("DELETE FROM fairlane_workers WHERE name = ?", name)
+
+
+def _first(entry: tuple[str, str | None]) -> str:
+    return entry[0]
+
+
+def _worker(row: Row, now: int, rules: Mapping[str | None, TenantRule | None]) -> StoredWorker:
+    report = _report(row["name"], json.loads(row["report"]), rules)
     if row["expected_at"] < now:
         health = WorkerHealth.LOST
     else:
@@ -93,14 +140,15 @@ def _document(report: WorkerReport) -> dict[str, Any]:
         "capacity": asdict(report.capacity),
         "used": {lane: asdict(amount) for lane, amount in report.used.items()},
         "used_by_compute": asdict(report.used_by_compute),
-        "tenant_rule": _rule_document(report.tenant_rule),
-        "tenant_rules": [[t, _rule_document(rule)] for t, rule in report.tenant_rules.items()],
+        "tenant_rule": None if report.tenant_rule is None else asdict(report.tenant_rule),
         "memory": None if report.memory is None else asdict(report.memory),
         "kinds": [[*kind, asdict(demand)] for kind, demand in report.demands.items()],
     }
 
 
-def _report(name: str, document: dict[str, Any]) -> WorkerReport:
+def _report(
+    name: str, document: dict[str, Any], rules: Mapping[str | None, TenantRule | None]
+) -> WorkerReport:
     return WorkerReport(
         name=name,
         running=document["running"],
@@ -109,7 +157,7 @@ def _report(name: str, document: dict[str, Any]) -> WorkerReport:
         used={lane: Resources(**amount) for lane, amount in document["used"].items()},
         used_by_compute=Resources(**document.get("used_by_compute", {})),
         tenant_rule=_tenant_rule(document),
-        tenant_rules={t: _rule(rule) for t, rule in document.get("tenant_rules", ())},
+        tenant_rules=rules,
         demands={
             # Release 0.1 left the kind and the version alone.
             (kind, version): Resources(**(demand[0] if demand else {}))
@@ -119,17 +167,10 @@ def _report(name: str, document: dict[str, Any]) -> WorkerReport:
     )
 
 
-def _rule_document(rule: TenantRule | None) -> dict[str, Any] | None:
-    return None if rule is None else asdict(rule)
-
-
 def _tenant_rule(document: dict[str, Any]) -> TenantRule | None:
     if "tenant_limits" in document:  # Left by a worker of release 0.1, whose limits were by lane.
         return TenantRule(lanes=document["tenant_limits"])
-    return _rule(document["tenant_rule"])
-
-
-def _rule(stored: dict[str, Any] | None) -> TenantRule | None:
+    stored = document["tenant_rule"]
     return None if stored is None else TenantRule(**stored)
 
 

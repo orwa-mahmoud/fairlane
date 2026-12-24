@@ -194,8 +194,31 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
         "ALTER TABLE fairlane_jobs ADD error_code {key} NULL",
         "CREATE INDEX fairlane_jobs_first"
         " ON fairlane_jobs (state, lane, priority DESC, due_at, sequence, tenant)",
+        # Apart from the reports, because every user of the database may read those.
+        """
+        CREATE TABLE fairlane_worker_tenants (
+            worker {key} NOT NULL,
+            tenant {name} NOT NULL,
+            tenant_rule {text} NULL,
+            PRIMARY KEY (worker, tenant)
+        ) {keyed_table}
+        """,
     ),
 }
+
+TABLES_WITH_TENANT: Final = (
+    "fairlane_jobs",
+    "fairlane_history",
+    "fairlane_schedules",
+    "fairlane_tenants",
+    "fairlane_idempotency_keys",
+    "fairlane_worker_tenants",
+)
+"""Tables whose rows name their tenant in the column ``tenant``."""
+TABLES_OF_JOBS: Final = ("fairlane_steps",)
+"""Tables whose rows belong to the tenant of the job in the column ``job_id``."""
+SHARED_TABLES: Final = ("fairlane_schema", "fairlane_workers")
+"""Tables that hold nothing of a tenant. Every table is in one of these three lists."""
 
 WORKS_WITH: Final[dict[int, int]] = {
     3: 3,

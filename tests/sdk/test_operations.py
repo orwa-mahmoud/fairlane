@@ -16,8 +16,10 @@ from support.workers import running, until
 
 
 async def test_silent_worker_is_reported_as_lost_and_later_forgotten(
-    store: JobStore, clock: ManualClock
+    store: JobStore, clock: ManualClock, database: Database
 ) -> None:
+    limits: dict[str | None, TenantRule | None] = {"acme": TenantRule(jobs=2), None: None}
+
     def report(name: str) -> WorkerReport:
         return WorkerReport(
             name=name,
@@ -27,18 +29,26 @@ async def test_silent_worker_is_reported_as_lost_and_later_forgotten(
             used={},
             used_by_compute=Resources(),
             tenant_rule=TenantRule(),
-            tenant_rules={},
+            tenant_rules=limits,
             demands={},
         )
 
     await store.report_worker(report("old"), next_in_seconds=10)
     clock.advance(31)
+    limits = {"acme": TenantRule(jobs=3), "globex": TenantRule(jobs=1)}
     await store.report_worker(report("new"), next_in_seconds=10)
+    clock.advance(1)
+    limits = {"acme": TenantRule(jobs=4)}
+    await store.report_worker(report("new"), next_in_seconds=10)
+    stored = {worker.report.name: worker.report.tenant_rules for worker in await store.workers()}
+    assert stored == {"old": {"acme": TenantRule(jobs=2), None: None}, "new": limits}
     health = {worker.report.name: worker.health for worker in await store.workers()}
     assert health == {"old": WorkerHealth.LOST, "new": WorkerHealth.RUNNING}
     clock.advance(86_401)
     await store.report_worker(report("newest"), next_in_seconds=10)
     assert "old" not in {worker.report.name for worker in await store.workers()}
+    named = await database.rows("SELECT DISTINCT worker FROM fairlane_worker_tenants")
+    assert {worker for (worker,) in named} == {"new", "newest"}
 
 
 async def test_operator_actions_are_audited_with_their_correlation(

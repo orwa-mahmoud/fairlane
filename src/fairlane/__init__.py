@@ -29,6 +29,7 @@ from fairlane.domain.scheduling.explain import Explanation
 from fairlane.domain.scheduling.ports import SchedulingPolicy, WaitingJob, WaitReason
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.scheduling.tenants import TenantRule
+from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.domain.workers import StoredWorker, WorkerHealth
 from fairlane.sdk.client import Client
 from fairlane.sdk.metrics import Metrics
@@ -72,6 +73,7 @@ __all__ = [
     "StoredWorker",
     "Submitted",
     "TenantDeletion",
+    "TenantGuard",
     "TenantRule",
     "WaitReason",
     "WaitingJob",
