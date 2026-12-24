@@ -12,6 +12,7 @@ from dataclasses import MISSING, dataclass, fields, is_dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum, Flag
+from inspect import Parameter, signature
 from types import NoneType, UnionType
 from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 from uuid import UUID
@@ -263,12 +264,33 @@ def _enumeration(kind: type[Enum]) -> _Shape:
     return _Shape(encode, decode)
 
 
+def _shapes_of(kind: type, names: Sequence[str], parents: tuple[type, ...]) -> dict[str, _Shape]:
+    """Compile the fields of a dataclass, which have to be enough to create it again."""
+    hints = type_hints(kind)
+    shapes: dict[str, _Shape] = {}
+    for name in names:
+        try:
+            shapes[name] = _compile(hints[name], parents)
+        except ConfigurationError as exc:
+            raise ConfigurationError(f"{kind.__name__}.{name}: {exc}") from exc
+    for name, parameter in signature(kind).parameters.items():
+        if name not in shapes and parameter.default is Parameter.empty and _is_single(parameter):
+            raise ConfigurationError(
+                f"{kind.__name__} needs {name!r} to be created, which is no field of it. "
+                "Only the fields are stored, so a worker could not create it again."
+            )
+    return shapes
+
+
+def _is_single(parameter: Parameter) -> bool:
+    return parameter.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)
+
+
 def _record(kind: type, parents: tuple[type, ...]) -> _Shape:
     if kind in parents:
         raise ConfigurationError(f"{kind.__name__} contains itself, so its size has no bound.")
-    hints = type_hints(kind)
     members = [field for field in fields(kind) if field.init]
-    shapes = {field.name: _compile(hints[field.name], (*parents, kind)) for field in members}
+    shapes = _shapes_of(kind, [field.name for field in members], (*parents, kind))
     required = {
         field.name
         for field in members

@@ -1,6 +1,6 @@
 """Job submissions, payloads and lifecycle rules."""
 
-from dataclasses import dataclass, field, make_dataclass, replace
+from dataclasses import InitVar, dataclass, field, make_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import Enum, Flag, StrEnum
@@ -112,6 +112,20 @@ def test_flag_that_is_not_defined_is_refused() -> None:
         Codec(Days).decode("4")
 
 
+def test_payload_that_cannot_be_built_from_its_fields_fails_at_registration() -> None:
+    """A worker could never create it, so every such job would fail."""
+
+    @dataclass
+    class Price:
+        net: int
+        rate: InitVar[int]
+
+    async def handle(context: JobContext, payload: Any) -> None: ...
+
+    with pytest.raises(ConfigurationError, match="rate"):
+        JobRegistry().job("price", Price)(handle)
+
+
 def test_equal_payloads_encode_identically() -> None:
     """Replay detection compares encoded payloads."""
 
@@ -177,7 +191,7 @@ def test_unsupported_payload_type_fails_at_registration(hint: Any, named: str) -
 
     async def handle(context: JobContext, payload: Any) -> None: ...
 
-    with pytest.raises(ConfigurationError, match=named):
+    with pytest.raises(ConfigurationError, match=rf"Unsafe\.content.*{named}"):
         JobRegistry().job("unsafe", unsafe)(handle)
 
 
