@@ -1,10 +1,11 @@
 """What a scheduler is given and what it answers."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Protocol
+from inspect import iscoroutinefunction
+from typing import Any, Final, Protocol
 
 from fairlane._numbers import is_positive
 from fairlane.domain.jobs.entities import Profile
@@ -110,15 +111,28 @@ class Candidate:
         )
 
 
+DEFAULT_HOLD_SECONDS: Final = 30.0
+
+type HoldTime = Callable[[WaitingJob], float]
+"""Gets a waiting job and returns after how many seconds of waiting room is collected for it."""
+
+type HoldRule = Callable[[Candidate, datetime], float]
+"""Returns the hold time of a candidate at a moment."""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SchedulingPolicy:
     """How waiting time, tenants and priority are weighed."""
 
     aging_seconds: float = 5.0
     """Waiting this long is worth one priority step."""
-    hold_after_seconds: float = 30.0
+    hold_after_seconds: float | HoldTime = DEFAULT_HOLD_SECONDS
     """With CPU and memory only: a job that does not fit and has waited this long gets the room that
-    running jobs leave, and a lane that started nothing for this long gets a turn."""
+    running jobs leave, and a lane that started nothing for this long gets a turn.
+
+    A function gets a ``WaitingJob`` and returns the seconds for that job. A lane then gets its turn
+    after 30 seconds. The function is called often and holds up the worker while it runs, so it must
+    be quick and must not ask a database."""
     tenant_limits: Mapping[str, int] = field(default_factory=dict)
     """The most jobs one tenant may run at once in a lane, across all workers."""
     tenant_weights: Mapping[str, int] | Mapping[None, int] | Mapping[str | None, int] = field(
@@ -127,12 +141,35 @@ class SchedulingPolicy:
     """Relative shares. A tenant that is not listed weighs 1. None is for jobs without a tenant."""
 
     def __post_init__(self) -> None:
-        if not (is_positive(self.aging_seconds) and is_positive(self.hold_after_seconds)):
+        if iscoroutinefunction(self.hold_after_seconds):
+            raise ConfigurationError(
+                "The function for hold_after_seconds must be a plain function, not an async one."
+            )
+        if not (is_positive(self.aging_seconds) and is_positive(self.lane_turn_seconds)):
             raise ConfigurationError("Aging and hold times must be greater than zero.")
         if any(
             limit < 1 for limit in (*self.tenant_limits.values(), *self.tenant_weights.values())
         ):
             raise ConfigurationError("Tenant limits and weights must be at least 1.")
+
+    @property
+    def lane_turn_seconds(self) -> float:
+        """How long a lane may start nothing before it gets a turn."""
+        hold = self.hold_after_seconds
+        return DEFAULT_HOLD_SECONDS if callable(hold) else hold
+
+    def hold_seconds(self, candidate: Candidate, now: datetime) -> float:
+        """Return how long a job waits before room is collected for it.
+
+        Raises whatever the application's function raises, and an error when it returns no time.
+        """
+        hold = self.hold_after_seconds
+        if not callable(hold):
+            return hold
+        seconds = hold(candidate.facts(now))
+        if not is_positive(seconds):
+            raise ValueError(f"The hold time must be greater than zero and finite, not {seconds}.")
+        return seconds
 
     def weight(self, tenant: str | None) -> int:
         """Return a tenant's weight, which is 1 unless it was set."""

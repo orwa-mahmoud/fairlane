@@ -94,10 +94,35 @@ it has waited, but not its payload. It returns the jobs in the order you want.
   queue the newest job may not be on it yet.
 - A job you leave out comes after the others. A job you return twice counts once.
 - With CPU and memory, room is collected for the first job in your order that does not fit and has
-  waited `hold_after_seconds`. Jobs you put before it may still take the room.
+  waited [`hold_after_seconds`](#room-for-large-jobs). Jobs you put before it may still take the room.
 - When the function raises an error, the worker logs it in full and uses the usual order until the
   function works again.
 - It is called often and the worker waits for it. Keep it quick, and do not ask a database in it.
+
+## Room for large jobs
+
+With CPU and memory, small jobs could take every bit of room before a large job ever fits. So once a
+job has waited 30 seconds and it is its turn, the worker keeps the room that running jobs leave until
+the job fits. `hold_after_seconds` changes this time, for all jobs or for each one:
+
+```python
+def hold_time(job: WaitingJob) -> float:
+    return 600 if job.kind == "monthly_report" else 5
+
+
+policy = SchedulingPolicy(hold_after_seconds=hold_time)
+worker = Worker(client, jobs, policy=policy)
+```
+
+The function gets the same facts about a job as [your own order](#your-own-order) and returns seconds
+greater than zero. A short time starts large jobs sooner and leaves room unused more often.
+
+- It is called often and the worker waits for it. Keep it quick, and do not ask a database in it.
+- When it raises an error or returns something that is not a time, the worker logs the full error, at
+  most once a minute, and uses 30 seconds for that job.
+- It does not change the order. A lane that started nothing for 30 seconds gets a turn before the
+  lanes in front of it. A number changes that time too, a function does not.
+- It has no effect on a worker that only counts jobs, because there every free place fits the next job.
 
 ## Take jobs ahead
 

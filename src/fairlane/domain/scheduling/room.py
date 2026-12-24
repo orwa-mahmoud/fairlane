@@ -54,6 +54,11 @@ class Room:
         if claim is not None and claim.job_id != candidate.job_id:
             yield WaitReason.HELD, self._beside(claim, lane, compute=compute)
 
+    @property
+    def collecting(self) -> bool:
+        """Whether room is being collected for a job."""
+        return self._collecting is not None
+
     def collect_for(self, candidate: Candidate) -> None:
         """Keep what the job needs from every job that is asked about after it.
 

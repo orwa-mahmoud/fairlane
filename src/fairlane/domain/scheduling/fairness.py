@@ -53,7 +53,7 @@ class Turns:
         if self._lane_started is not None:
             since = max(since, self._lane_started)
         waited = (self._now - since).total_seconds()
-        return since.timestamp() if waited >= self._policy.hold_after_seconds else None
+        return since.timestamp() if waited >= self._policy.lane_turn_seconds else None
 
     def start(self, candidate: Candidate) -> None:
         """Count a candidate as running."""

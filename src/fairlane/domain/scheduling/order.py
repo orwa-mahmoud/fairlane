@@ -68,7 +68,7 @@ class FirstIn(Fixed):
 class LanesAndTurns:
     """Lanes in their order, and inside a lane the tenants in turn.
 
-    A lane with a job that waited ``hold_after_seconds``, and that started nothing for as long,
+    A lane with a job that waited ``lane_turn_seconds``, and that started nothing for as long,
     goes before the others once. So a busy first lane cannot keep the last one waiting for ever.
     """
 
