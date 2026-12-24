@@ -111,6 +111,7 @@ class Client:
         idempotency_key: str | None = None,
         correlation_id: str | None = None,
         connection: object | None = None,
+        wait_for_key: bool = True,
     ) -> Submitted:
         """Store one job and return its identity.
 
@@ -122,7 +123,12 @@ class Client:
         job exists once you commit and never if you roll back. It is a connection of your
         database's driver, or a SQLAlchemy ``AsyncSession`` or ``AsyncConnection`` that uses
         ``postgresql+asyncpg`` or ``mysql+asyncmy``.
+
+        While another open transaction is saving the same key, the call waits for it to end. With
+        ``wait_for_key=False`` it raises ``IdempotencyKeyBusyError`` instead and saves nothing.
         """
+        if not wait_for_key and idempotency_key is None:
+            raise InvalidJobError("wait_for_key=False needs an idempotency_key.")
         submission = self._submission(
             job,
             payload,
@@ -134,7 +140,9 @@ class Client:
             idempotency_key=idempotency_key,
             correlation_id=correlation_id,
         )
-        submitted = await self.store.enqueue(submission, connection=connection)
+        submitted = await self.store.enqueue(
+            submission, connection=connection, wait_for_key=wait_for_key
+        )
         if connection is None:
             self.wake()
         return submitted

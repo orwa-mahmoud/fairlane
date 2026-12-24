@@ -92,9 +92,10 @@
      "text": [
       "Store one job and return its identity.",
       "``owner`` names the user the job is started for, so that ``jobs`` can list them. Use an id of yours, not a name or an address.",
-      "Repeating a call with the same tenant, job kind and ``idempotency_key`` returns the original job. Pass ``connection`` to commit the job together with your own writes: the job exists once you commit and never if you roll back."
+      "Repeating a call with the same tenant, job kind and ``idempotency_key`` returns the original job. Pass ``connection`` to commit the job together with your own writes: the job exists once you commit and never if you roll back.",
+      "While another open transaction is saving the same key, the call waits for it to end. With ``wait_for_key=False`` it raises ``IdempotencyKeyBusyError`` instead and saves nothing."
      ],
-     "signature": "await enqueue(\n    job: JobDefinition[PayloadT, Any],\n    payload: PayloadT,\n    *,\n    tenant: str | None = None,\n    owner: str | None = None,\n    due_at: datetime | None = None,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n    idempotency_key: str | None = None,\n    correlation_id: str | None = None,\n    connection: object | None = None,\n) -> Submitted",
+     "signature": "await enqueue(\n    job: JobDefinition[PayloadT, Any],\n    payload: PayloadT,\n    *,\n    tenant: str | None = None,\n    owner: str | None = None,\n    due_at: datetime | None = None,\n    priority: int | None = None,\n    ordering_key: str | None = None,\n    idempotency_key: str | None = None,\n    correlation_id: str | None = None,\n    connection: object | None = None,\n    wait_for_key: bool = True,\n) -> Submitted",
      "arguments": [
       {
        "name": "tenant",
@@ -2373,6 +2374,14 @@
    "base": "StoreError",
    "text": [
     "The database was busy for longer than the configured wait. Trying again is safe."
+   ]
+  },
+  {
+   "name": "IdempotencyKeyBusyError",
+   "base": "StoreBusyError",
+   "text": [
+    "The key is being saved elsewhere, and the submission was asked not to wait for that.",
+    "Try again once the other transaction has ended. If it committed you get its job, and if it rolled back yours is saved. Your own transaction stays usable."
    ]
   },
   {

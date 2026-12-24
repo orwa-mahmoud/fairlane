@@ -24,6 +24,7 @@ from fairlane.domain.jobs.ports import Clock
 from fairlane.errors import (
     ConfigurationError,
     DuplicateRowError,
+    IdempotencyKeyBusyError,
     StoreBusyError,
     StoreConflictError,
     StoreError,
@@ -48,6 +49,8 @@ DUPLICATE_ROW: Final = 1062
 NO_SUCH_INDEX: Final = 1091
 LOCK_WAIT_TIMEOUT: Final = 1205
 DEADLOCK: Final = 1213
+LOCKED_ROW: Final = 3572
+"""A locking read with NOWAIT met a row that another transaction holds."""
 
 KEY_RETRIEVAL_REFUSED: Final = 2061
 """Raised by the driver itself, before it sends a password over an open connection."""
@@ -59,6 +62,16 @@ ORDERING_LOCKS: Final = 512
 """Rows that stand for ordering keys. Keys that share one only wait for each other's commit."""
 _BY_ID: Final = " FORCE INDEX (fairlane_jobs_id)"
 """Finds chosen jobs by their ids. Otherwise the server may read, and lock, every waiting job."""
+_KEY: Final = (
+    "SELECT fingerprint, job_id FROM fairlane_idempotency_keys"
+    " WHERE tenant = ? AND kind = ? AND idempotency_key = ?"
+)
+_WAIT_BRIEFLY: Final = (
+    "SET @fairlane_lock_wait = @@SESSION.innodb_lock_wait_timeout,"
+    " SESSION innodb_lock_wait_timeout = 1"
+)
+"""Shortens how long a statement waits for a lock to the least that MySQL accepts."""
+_WAIT_AS_BEFORE: Final = "SET SESSION innodb_lock_wait_timeout = @fairlane_lock_wait"
 _EXACT: Final = "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin"
 
 
@@ -102,6 +115,13 @@ class MysqlPool:
                 if connection.connected:
                     await connection.rollback()
                 raise
+
+    @property
+    def has_room(self) -> bool:
+        """Whether a connection can be lent without waiting for another one to come back."""
+        pool = self._pool
+        in_pool = pool is None or pool.freesize > 0 or pool.size < pool.maxsize
+        return in_pool and not self.gate.full
 
     async def close(self) -> None:
         if self._given is None and self._pool is not None:
@@ -272,7 +292,7 @@ class MysqlStore(SqlStore):
                 "This connection commits every statement on its own. "
                 "Call connection.begin() before enqueueing."
             )
-        return _Session(connection)
+        return _CallerSession(connection)
 
     @override
     async def _prepare_database(self) -> None:
@@ -346,16 +366,38 @@ class MysqlStore(SqlStore):
         )
 
     @override
+    async def _keep_first_key_at_once(self, session: Session, *values: object) -> bool:
+        """Look at the key's lock first, because an insert waits for it at least one second.
+
+        A look from a caller's transaction could lock the keys around this one until the caller
+        commits, so another connection looks for it. When none is free, only the insert is left.
+        """
+        scope = values[:3]
+        if not isinstance(session, _CallerSession):
+            await _refuse_locked_key(session, scope)
+        elif self._pool.has_room:
+            try:
+                async with self._read() as other:
+                    await _refuse_locked_key(other, scope)
+            except IdempotencyKeyBusyError:
+                if not await session.rows(_KEY, *scope):  # The caller may have saved it itself.
+                    raise
+        await session.run(_WAIT_BRIEFLY)
+        try:
+            kept = await self._keep_first_key(session, *values)
+        except StoreError as exc:
+            await session.run(_WAIT_AS_BEFORE)
+            if _is_locked(exc):
+                raise IdempotencyKeyBusyError from exc
+            raise
+        await session.run(_WAIT_AS_BEFORE)
+        return kept
+
+    @override
     async def _existing_key(self, session: Session, tenant: str, kind: str, key: str) -> list[Row]:
         # A caller's transaction may read from an older snapshot. A locking read sees the row
         # that the failed insert met.
-        return await session.rows(
-            "SELECT fingerprint, job_id FROM fairlane_idempotency_keys"
-            " WHERE tenant = ? AND kind = ? AND idempotency_key = ? FOR SHARE",
-            tenant,
-            kind,
-            key,
-        )
+        return await session.rows(f"{_KEY} FOR SHARE", tenant, kind, key)
 
     @override
     async def _lock_ordering_key(self, session: Session, tenant: str, key: str) -> None:
@@ -377,6 +419,7 @@ _MEANINGS: Final[dict[object, tuple[type[StoreError], str]]] = {
     NO_SUCH_INDEX: (_AlreadyDoneError, "MySQL no longer has this index."),
     DUPLICATE_ROW: (DuplicateRowError, "MySQL refused a duplicate row."),
     LOCK_WAIT_TIMEOUT: (StoreBusyError, "A MySQL row stayed locked by another transaction."),
+    LOCKED_ROW: (StoreBusyError, "A MySQL row is locked by another transaction."),
     DEADLOCK: (StoreConflictError, "MySQL undid a transaction to end a deadlock."),
     KEY_RETRIEVAL_REFUSED: (
         StoreError,
@@ -411,6 +454,10 @@ class _Session:
                 await cursor.executemany(_formatted(sql, rows[0])[0], rows)
 
 
+class _CallerSession(_Session):
+    """A caller's connection, whose transaction may have any isolation level."""
+
+
 def _formatted(sql: str, values: Sequence[object]) -> tuple[str, list[object] | None]:
     """Use the ``%s`` placeholders of the driver, which quotes every value itself."""
     if not values:
@@ -434,6 +481,22 @@ async def _insert_once(session: Session, sql: str, *values: object) -> bool:
     except DuplicateRowError:
         return False
     return True
+
+
+async def _refuse_locked_key(session: Session, scope: tuple[object, ...]) -> None:
+    """Raise when another transaction is saving the key. Only for read committed transactions."""
+    try:
+        await session.rows(f"{_KEY} FOR SHARE NOWAIT", *scope)
+    except StoreBusyError as exc:
+        if _is_locked(exc):
+            raise IdempotencyKeyBusyError from exc
+        raise
+
+
+def _is_locked(error: StoreError) -> bool:
+    """Tell whether a statement failed because another transaction held a row."""
+    cause = error.__cause__
+    return cause is not None and cause.args[:1] in ((LOCK_WAIT_TIMEOUT,), (LOCKED_ROW,))
 
 
 @contextmanager

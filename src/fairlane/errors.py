@@ -216,6 +216,17 @@ class StoreBusyError(StoreError):
     """The database was busy for longer than the configured wait. Trying again is safe."""
 
 
+class IdempotencyKeyBusyError(StoreBusyError):
+    """The key is being saved elsewhere, and the submission was asked not to wait for that.
+
+    Try again once the other transaction has ended. If it committed you get its job, and if it
+    rolled back yours is saved. Your own transaction stays usable.
+    """
+
+    def __init__(self, reason: str = "Another transaction is saving this idempotency key") -> None:
+        super().__init__(f"{reason}. This call saved nothing, so trying again is safe.")
+
+
 class StoreConflictError(StoreBusyError):
     """The database undid a transaction that collided with another one."""
 

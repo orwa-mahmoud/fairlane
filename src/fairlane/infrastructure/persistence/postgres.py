@@ -23,6 +23,7 @@ from fairlane.domain.jobs.ports import Clock, Settlement, WorkFilter
 from fairlane.errors import (
     ConfigurationError,
     DuplicateRowError,
+    IdempotencyKeyBusyError,
     StoreBusyError,
     StoreConflictError,
     StoreError,
@@ -30,6 +31,7 @@ from fairlane.errors import (
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import (
+    KEY_WAIT_SECONDS,
     Row,
     Session,
     Then,
@@ -126,6 +128,8 @@ _SUCCEED: Final = "".join(
 It locks the jobs in the order in which every write to several of them does. The clock is read
 when they are locked, so that time spent waiting counts.
 """
+_SET_LOCK_TIMEOUT: Final = "SELECT set_config('lock_timeout', ?, true)"
+"""Changes how long the current transaction waits for a lock, and no other one."""
 _EXACT: Final = 'TEXT COLLATE "C"'
 """Text that compares by its exact characters."""
 _MIGRATION_LOCK: Final = 0x666169726C616E65
@@ -356,6 +360,25 @@ class PostgresStore(SqlStore):
             *values,
         )
         return inserted == 1
+
+    @override
+    async def _keep_first_key_at_once(self, session: Session, *values: object) -> bool:
+        # An error ends the whole transaction in PostgreSQL, except inside a savepoint. Going back
+        # to it also undoes the change of the setting.
+        found = await session.rows("SELECT current_setting('lock_timeout') AS wait")
+        await session.run("SAVEPOINT fairlane_key")
+        try:
+            await session.rows(_SET_LOCK_TIMEOUT, f"{int(KEY_WAIT_SECONDS * 1000)}ms")
+            kept = await self._keep_first_key(session, *values)
+            await session.rows(_SET_LOCK_TIMEOUT, found[0]["wait"])
+        except StoreError as exc:
+            await session.run("ROLLBACK TO SAVEPOINT fairlane_key")
+            await session.run("RELEASE SAVEPOINT fairlane_key")
+            if isinstance(exc.__cause__, asyncpg.LockNotAvailableError):
+                raise IdempotencyKeyBusyError from exc
+            raise
+        await session.run("RELEASE SAVEPOINT fairlane_key")
+        return kept
 
     @override
     async def _existing_key(self, session: Session, tenant: str, kind: str, key: str) -> list[Row]:

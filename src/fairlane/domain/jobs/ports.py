@@ -219,9 +219,16 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         ...
 
     async def enqueue(
-        self, submission: JobSubmission, *, connection: object | None = None
+        self,
+        submission: JobSubmission,
+        *,
+        connection: object | None = None,
+        wait_for_key: bool = True,
     ) -> Submitted:
         """Store a job, or find the one its idempotency key already created.
+
+        Without ``wait_for_key`` it raises ``IdempotencyKeyBusyError`` while another open
+        transaction is saving the key.
 
         With ``connection`` the writes join the caller's open transaction. The caller commits or
         rolls back, and the store does neither.
