@@ -642,6 +642,9 @@ class Client:
 
         Raises ``TimeoutError`` when that takes longer than ``timeout_seconds``. The job itself
         is not affected.
+
+        Do not wait for a job inside a handler. The waiting job keeps its place, and nothing runs
+        once every place of the workers is taken like this.
         """
         pause = FIRST_PAUSE_SECONDS
         ends_at = math.inf if timeout_seconds is None else time.monotonic() + timeout_seconds
