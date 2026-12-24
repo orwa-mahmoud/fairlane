@@ -891,9 +891,9 @@ class SqlStore(
             for row in tenants
             if row["last_started_at"]
         }
-        candidates, unread = await self._candidates(session, work, tenants, room)
+        candidates, read_out = await self._candidates(session, work, tenants, room)
         cut = max(Counter(row["lane"] for row in tenants).values(), default=0) >= TENANTS_PER_ROUND
-        return _Found(candidates, last_started, cut, unread)
+        return _Found(candidates, last_started, cut, read_out)
 
     async def _within_limits(
         self,
@@ -1339,8 +1339,8 @@ class _Found(NamedTuple):
     """Since when their tenants have gone without a start."""
     cut: bool
     """Whether there may be tenants that were not looked at."""
-    unread: Collection[Scope] = ()
-    """The tenants and lanes that may have more jobs than were read."""
+    read_out: Collection[Scope] = ()
+    """The tenants and lanes that have no more jobs than were read."""
 
 
 def _view(
@@ -1353,7 +1353,7 @@ def _view(
         last_started=found.last_started,
         next_due_at=instant(next_due),
         cut=found.cut,
-        unread=found.unread,
+        read_out=found.read_out,
     )
 
 

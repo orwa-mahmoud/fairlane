@@ -194,7 +194,7 @@ class Intake:
         work, usable, cut = self._work, 0, False
         read_out: set[Scope] = set()
         for _ in range(READS_PER_LOOK):
-            read_out |= {(job.tenant, job.lane) for job in found.values()} - set(view.unread)
+            read_out.update(view.read_out)
             usable, further = self._further(found.values(), view, room, read_out)
             if further is None or further == work:
                 break
@@ -223,10 +223,12 @@ class Intake:
         """Return how many of the jobs found may start, and what else to look for.
 
         That is None when they fill every place or when nothing else waits that could start.
-        ``read_out`` names the tenants and lanes in which every job is among those found.
+        ``read_out`` names the tenants and lanes in which no other job is left to find.
         """
         by_tenant = self._work.by_tenant
-        if not (view.cut or view.unread) or not (self._rules.may_limit or by_tenant):
+        seen = {(job.tenant, job.lane) for job in found}
+        more = view.cut or (by_tenant and not seen <= set(read_out))
+        if not more or not (self._rules.may_limit or by_tenant):
             return 0, None
         running = _in_progress(view.running, self._ended)
         tenants = {tenant for tenant, _ in running} | self._rules.failing
@@ -242,17 +244,19 @@ class Intake:
             for lane in self._work.lanes
             if any(outlook.has_place(lane, size) for size in self._kinds_by_size)
         ]
-        if outlook.usable >= room or not (stuck and lanes):
+        # Tenants without a job for this worker fill the view when nothing in it can start.
+        hidden = stuck or (read_out and not outlook.usable)
+        if outlook.usable >= room or not (hidden and lanes):
             return outlook.usable, None
         limited = [t for t, rule in rules.items() if rule is None or rule.has_limits]
         held: dict[Scope, frozenset[tuple[str, int]]] = {}
-        for tenant in islice(stuck | dict.fromkeys(limited), MOST_HELD):
+        done = dict.fromkeys(tenant for tenant, _ in read_out)
+        for tenant in islice(stuck | dict.fromkeys(limited) | done, MOST_HELD):
             for lane in lanes:
                 waits = [
                     size
                     for size in self._kinds_by_size
-                    if (by_tenant and (tenant, lane) in read_out)
-                    or not outlook.may_start(tenant, lane, size)
+                    if (tenant, lane) in read_out or not outlook.may_start(tenant, lane, size)
                 ]
                 if waits:
                     held[tenant, lane] = frozenset().union(

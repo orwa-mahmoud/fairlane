@@ -247,7 +247,7 @@ class CandidateQueries(SqlBase):
     async def _candidates(
         self, session: Session, work: WorkFilter, tenants: Sequence[Row], room: int
     ) -> tuple[list[Candidate], frozenset[Scope]]:
-        """Find the most urgent jobs of each tenant, and tell which of them may have more."""
+        """Find the most urgent jobs of each tenant, and tell which of them have no more."""
         # Together the tenants fill the room. If some have too few jobs, the next round goes on.
         wanted = max(JOBS_PER_TENANT, ceil(min(room, LARGEST_GROUP) / max(1, len(tenants))))
         parts = [
@@ -268,7 +268,10 @@ class CandidateQueries(SqlBase):
             for row, kinds in parts
         ]
         candidates = await self._find(session, searches)
-        return candidates, frozenset((tenant_name(s.tenant), s.lane) for s in searches if s.cut)
+        more = {(search.tenant, search.lane) for search in searches if search.cut}
+        looked_at = {(row["tenant"], row["lane"]) for row in tenants}
+        read_out = frozenset((tenant_name(tenant), lane) for tenant, lane in looked_at - more)
+        return candidates, read_out
 
     async def _first_in(
         self, session: Session, work: WorkFilter, room: int

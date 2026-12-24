@@ -179,6 +179,15 @@ async def test_large_jobs_without_room_hide_no_small_one(client: Client, tenants
         await stays(lambda: site.running["last"] == 1 and len(site.started) == 6)
 
 
+async def test_tenants_with_work_for_other_workers_only_hide_nobody(client: Client) -> None:
+    site = Site()
+    for number in range(60):
+        await submit(client, "of another application", f"tenant-{number:02}")
+    await submit(client, "plain", "zeta")
+    async with two_workers(client, site, TenantRule(), **BY_SIZE):
+        await eventually(lambda: site.running["zeta"] == 1)
+
+
 async def test_stated_cpu_never_adds_up_to_more_than_the_tenant_may_use(client: Client) -> None:
     site = Site()
     rule = TenantRule(cpu_millicores=2000, memory_mib=3000)
