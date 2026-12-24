@@ -7,7 +7,7 @@ import sqlite3
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Any, cast
 
 import pytest
 import pytest_asyncio
@@ -128,8 +128,13 @@ async def test_failed_operation_rolls_back_and_is_named(
     async def write_in_read(context: JobContext, order: Order) -> None:
         await context.read(sneaky)
 
+    @jobs.job("undecorated", Order, max_attempts=1)
+    async def undecorated(context: JobContext, order: Order) -> None:
+        await context.write(cast("Any", lambda connection: None))
+
     async with running(shared, jobs):
         for job, error in (
+            (undecorated, "ConfigurationError"),
             (pay, "OperationError"),
             (leak, "OperationResultError"),
             (write_in_read, "OperationError"),

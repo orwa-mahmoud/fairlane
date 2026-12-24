@@ -15,7 +15,7 @@ from typing import Any
 
 from fairlane.domain.jobs.context import ComputeContext
 from fairlane.domain.jobs.failures import describe
-from fairlane.domain.jobs.operations import Operation
+from fairlane.domain.jobs.operations import Operation, require_registered
 from fairlane.domain.jobs.registration import JobDefinition
 from fairlane.errors import ConfigurationError, JobFailedError, OperationError
 from fairlane.infrastructure.execution.memory import peak_mib
@@ -82,6 +82,7 @@ def _run(connection: Pipe, definition: JobDefinition[Any, Any], job: Run, max_by
         keywords: Mapping[str, object],
         ends: bool,
     ) -> Any:
+        require_registered(operation)
         call = Call(
             operation=operation.name,
             access=operation.access,

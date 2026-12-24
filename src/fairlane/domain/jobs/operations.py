@@ -13,7 +13,7 @@ from types import NoneType
 from typing import Any, Concatenate, Final
 from uuid import UUID
 
-from fairlane.errors import OperationResultError
+from fairlane.errors import ConfigurationError, OperationResultError
 
 
 class Access(StrEnum):
@@ -50,6 +50,16 @@ _PLAIN: Final = (
     UUID,
     Enum,
 )
+
+
+def require_registered(operation: object) -> None:
+    """Refuse a plain function, whose decorator was forgotten."""
+    if not isinstance(operation, Operation):
+        name = getattr(operation, "__name__", repr(operation))
+        raise ConfigurationError(
+            f"{name} is not a registered operation. Put @jobs.reads(...) or @jobs.writes(...) "
+            "above the function."
+        )
 
 
 def require_plain(name: str, value: object) -> None:
