@@ -7,6 +7,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from fairlane._numbers import is_positive
+from fairlane.domain.jobs.entities import Profile
 from fairlane.domain.scheduling.resources import Dimension, Resources
 from fairlane.errors import ConfigurationError
 
@@ -45,6 +46,36 @@ class WaitReason(StrEnum):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class WaitingJob:
+    """What your own function learns about a waiting job. The payload is not part of it."""
+
+    id: str
+    """The id of the job."""
+    sequence: int
+    """Grows with every saved job, so the highest one is the newest."""
+    tenant: str | None
+    """The tenant the job belongs to, or None."""
+    kind: str
+    """The name the job is registered under."""
+    lane: str
+    """The lane the job runs in."""
+    priority: int
+    """The priority it was saved with, without what waiting adds."""
+    ordering_key: str | None
+    """Jobs of a tenant with the same key run one after the other. You see only the first."""
+    profile: Profile
+    """Whether it is a calculation job, which runs in a process of its own."""
+    cpu_millicores: int
+    """The CPU its handler states. Zero when it states none."""
+    memory_mib: int
+    """The memory its handler states. Zero when it states none."""
+    due_at: datetime
+    """Since when it may start, in UTC."""
+    waited_seconds: float
+    """How long it has been waiting since then."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Candidate:
     """A ready job as the scheduler sees it. The payload is not part of the decision."""
 
@@ -60,6 +91,23 @@ class Candidate:
     ordering_key: str | None = None
     last_attempt: bool = False
     """Whether losing its worker once more would make the job fail."""
+
+    def facts(self, now: datetime) -> WaitingJob:
+        """Return what the application's own functions learn about the job."""
+        return WaitingJob(
+            id=self.job_id,
+            sequence=self.sequence,
+            tenant=self.tenant,
+            kind=self.kind,
+            lane=self.lane,
+            priority=self.priority,
+            ordering_key=self.ordering_key,
+            profile=Profile.COMPUTE if self.demand.processes else Profile.IO,
+            cpu_millicores=self.demand.cpu_millicores,
+            memory_mib=self.demand.memory_mib,
+            due_at=self.ready_at,
+            waited_seconds=max(0.0, (now - self.ready_at).total_seconds()),
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

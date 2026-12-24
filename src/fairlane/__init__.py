@@ -25,7 +25,7 @@ from fairlane.domain.schedules.recurrence import Recurrence, preview
 from fairlane.domain.scheduling.capacity import Capacity, Mode
 from fairlane.domain.scheduling.deployment import Deployment
 from fairlane.domain.scheduling.explain import Explanation
-from fairlane.domain.scheduling.ports import SchedulingPolicy, WaitReason
+from fairlane.domain.scheduling.ports import SchedulingPolicy, WaitingJob, WaitReason
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.workers import StoredWorker, WorkerHealth
 from fairlane.sdk.client import Client
@@ -68,6 +68,7 @@ __all__ = [
     "StoredWorker",
     "Submitted",
     "WaitReason",
+    "WaitingJob",
     "Worker",
     "WorkerHealth",
     "preview",
