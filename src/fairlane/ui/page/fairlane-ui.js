@@ -83,6 +83,15 @@ const Element = globalThis.HTMLElement ?? /** @type {typeof HTMLElement} */ (cla
 /** @type {CSSStyleSheet | undefined} */
 let sheet;
 
+/** What the filters offer. It grows with the jobs that were seen. */
+const nothingKnown = () => ({
+  kind: new Set(),
+  error: new Set(),
+  error_code: new Set(),
+  tenant: new Set(),
+  owner: new Set(),
+});
+
 export class FairlaneUi extends Element {
   static observedAttributes = ["api", "tenant", "owner"];
 
@@ -118,13 +127,7 @@ export class FairlaneUi extends Element {
   _activityAt = 0;
   /** On a narrow screen the filters are folded until they are wanted. */
   _showsFilters = false;
-  _known = {
-    kind: new Set(),
-    error: new Set(),
-    error_code: new Set(),
-    tenant: new Set(),
-    owner: new Set(),
-  };
+  _known = nothingKnown();
   /** The jobs that were chosen, to change them together. @type {Set<string>} */
   _chosen = new Set();
   /** Every job of the list is chosen, those that are not shown too. */
@@ -243,7 +246,11 @@ export class FairlaneUi extends Element {
     this._live.detach();
   }
 
+  /** The page is about something else now, so nothing of what it showed before may stay. */
   attributeChangedCallback() {
+    this._known = nothingKnown();
+    this._shows = { tenant: false, owner: false };
+    this._error = this._message = undefined;
     this._place = { ...this._place, page: 1 };
     this._found = undefined;
     this._jobs = this._counts = this._schedules = this._workers = this._askedAbout = undefined;
