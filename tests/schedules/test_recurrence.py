@@ -73,9 +73,13 @@ def test_fixed_time_that_comes_twice_runs_once() -> None:
     assert runs("30 1 * * *", "2026-10-24T12:00", 2) == ["10-25 01:30+0100", "10-26 01:30+0000"]
 
 
-def test_hourly_rule_follows_elapsed_time() -> None:
-    assert runs("30 * * * *", "2026-03-29T00:00", 2) == ["03-29 00:30+0000", "03-29 02:30+0100"]
-    assert runs("30 * * * *", "2026-10-25T00:45", 3) == [
+@pytest.mark.parametrize("every_hour", ["*", "*/1"])
+def test_hourly_rule_follows_elapsed_time(every_hour: str) -> None:
+    assert runs(f"30 {every_hour} * * *", "2026-03-29T00:00", 2) == [
+        "03-29 00:30+0000",
+        "03-29 02:30+0100",
+    ]
+    assert runs(f"30 {every_hour} * * *", "2026-10-25T00:45", 3) == [
         "10-25 01:30+0100",
         "10-25 01:30+0000",
         "10-25 02:30+0000",

@@ -7,7 +7,7 @@ matches if either does.
 
 When clocks change, a rule with a fixed hour still runs once for each of its times: a time that
 is skipped runs at the moment the clocks jump, and a time that comes twice runs the first time. A
-rule whose hour is ``*`` follows elapsed time instead: skipped times do not run and repeated ones
+rule whose hour is ``*`` or ``*/1`` follows elapsed time instead: skipped times do not run and repeated ones
 run twice.
 """
 
@@ -85,7 +85,7 @@ class Recurrence:
             _months=_MONTH.members(month),
             _weekdays=frozenset(number % _SUNDAY for number in _DAY_OF_WEEK.members(weekday)),
             _either_day=not day.startswith("*") and not weekday.startswith("*"),
-            _every_hour=hour == "*",
+            _every_hour=hour in ("*", "*/1"),
         )
         if not recurrence._can_match():
             raise ConfigurationError(f"{rule!r} names a day that no month has.")
