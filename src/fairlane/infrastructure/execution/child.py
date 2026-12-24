@@ -39,8 +39,8 @@ def locate(path: HandlerPath) -> JobDefinition[Any, Any]:
     found = getattr(import_module(module), name, None)
     if not isinstance(found, JobDefinition):
         raise ConfigurationError(
-            f"Compute job {module}.{name} must be defined at the top level of its module, "
-            "because a child process imports it by name."
+            f"Compute job {module}.{name} must be a function at the top level of its module that "
+            "is decorated with job(...) there, because a child process imports it by name."
         )
     return found
 
