@@ -134,7 +134,7 @@ def command_parser() -> ArgumentParser:
     doctor.add_argument("--backend", help="check one backend and fail when its driver is missing")
 
     _add(group, "migrate", commands.migrate, "create or upgrade the tables")
-    _add(group, "check", commands.check, "check that the tables match this release")
+    _add(group, "check", commands.check, "check that this release can work with the tables")
     _add_worker(group)
     _add_jobs(group)
     _add_schedules(group)

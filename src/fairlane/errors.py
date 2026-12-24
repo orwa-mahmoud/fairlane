@@ -237,13 +237,14 @@ class LeaseLostError(FairlaneError):
 class SchemaError(StoreError):
     """The stored tables do not match what this release understands."""
 
-    def __init__(self, found: int, supported: int) -> None:
+    def __init__(self, found: int, supported: int, *, oldest: int | None = None) -> None:
         super().__init__(
             f"The database has Fairlane schema version {found} and this release uses {supported}. "
             + (
+                "Run 'fairlane migrate' first."
+                if found < supported
+                else f"These tables need a release that knows version {oldest or found} or later. "
                 "Upgrade Fairlane before using this database."
-                if found > supported
-                else "Run 'fairlane migrate' first."
             )
         )
         self.found = found

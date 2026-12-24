@@ -189,13 +189,26 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
         "ALTER TABLE fairlane_jobs ADD progress {text} NULL",
     ),
     3: (
+        "ALTER TABLE fairlane_schema ADD works_with {number} NULL",
         "CREATE INDEX fairlane_jobs_first"
         " ON fairlane_jobs (state, lane, priority DESC, due_at, sequence)",
     ),
 }
 
+WORKS_WITH: Final[dict[int, int]] = {
+    3: 3,
+}
+"""For each version, the oldest one whose releases can still work with the tables it leaves.
+
+Every version from 3 on has an entry, and ``migrate`` stores it beside the version. Releases that
+know only earlier versions accept no tables but their own.
+
+Name an earlier version when the change only adds what its releases can leave out: a table, an
+index that is not unique, or a column that may be empty or has a default. Any other change, such as
+a new meaning of a stored value, names itself.
+"""
 SCHEMA_VERSION: Final = max(MIGRATIONS)
-"""The newest schema this release reads and writes."""
+"""The newest schema this release knows. It also works with later ones that allow it."""
 
 
 def statements(version: int, types: TypeNames) -> list[str]:

@@ -319,7 +319,7 @@ class Client:
         return await self.store.workers()
 
     async def check_schema(self) -> None:
-        """Raise ``SchemaError`` unless the tables match this release."""
+        """Raise ``SchemaError`` unless this release can work with the tables."""
         await self.store.check_schema()
 
     async def history(self, job_id: str, *, tenant: str | None = None) -> Sequence[HistoryEntry]:

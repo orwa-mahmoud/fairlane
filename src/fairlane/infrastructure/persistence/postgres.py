@@ -492,6 +492,9 @@ def _store_errors() -> Iterator[None]:
         raise DuplicateRowError("PostgreSQL refused a duplicate row.") from exc
     except (asyncpg.DeadlockDetectedError, asyncpg.SerializationError) as exc:
         raise StoreConflictError("PostgreSQL undid a transaction that met another one.") from exc
+    except asyncpg.InvalidCachedStatementError as exc:
+        # The tables gained a column. The driver has forgotten its statements, so a repeat works.
+        raise StoreConflictError("PostgreSQL undid a transaction as the tables changed.") from exc
     except (asyncpg.LockNotAvailableError, asyncpg.TooManyConnectionsError) as exc:
         raise StoreBusyError("PostgreSQL could not serve the request in time.") from exc
     except TimeoutError as exc:

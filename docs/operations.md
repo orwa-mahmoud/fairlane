@@ -110,7 +110,10 @@ creates a new job, so keep keys longer than any caller may retry.
 2. Run `fairlane migrate` with a database user that may change tables. It is safe to run twice.
 3. Start the new workers.
 
-`fairlane check` tells whether tables and release match. Workers only need to read and write rows.
+When the new tables still work with the release you run, the old workers may go on during the upgrade
+and beside the new ones. [Compatibility and releases](releasing.md#tables) says when that is so.
+
+`fairlane check` tells whether the release can work with the tables. Workers only need to read and write rows.
 
 ## Exit codes
 

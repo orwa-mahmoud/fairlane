@@ -202,7 +202,7 @@
     {
      "name": "check_schema",
      "text": [
-      "Raise ``SchemaError`` unless the tables match this release."
+      "Raise ``SchemaError`` unless this release can work with the tables."
      ],
      "signature": "await check_schema() -> None"
     },
@@ -2453,7 +2453,7 @@
   {
    "name": "fairlane check",
    "text": [
-    "check that the tables match this release"
+    "check that this release can work with the tables"
    ],
    "options": []
   },
