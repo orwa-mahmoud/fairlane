@@ -1,6 +1,6 @@
 """Job submissions, payloads and lifecycle rules."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
@@ -127,8 +127,14 @@ def test_oversized_payload_is_refused_by_encoded_bytes() -> None:
 
 def test_id_as_text_is_refused() -> None:
     text: Any = str(UUID(int=7))
-    with pytest.raises(InvalidPayloadError, match=r"value\.id must be a UUID\."):
+    with pytest.raises(InvalidPayloadError, match=r"value\.id must be a UUID, not str"):
         Codec(Attachment).encode(Attachment(text, 1.5), max_bytes=LIMIT)
+
+
+def test_time_without_a_zone_is_refused_by_the_name_of_its_field() -> None:
+    reply = replace(REPLY, sent_at=REPLY.sent_at.replace(tzinfo=None))
+    with pytest.raises(InvalidPayloadError, match=r"value\.sent_at .* time zone"):
+        Codec(Reply).encode(reply, max_bytes=LIMIT)
 
 
 def test_unsupported_payload_type_fails_at_registration() -> None:

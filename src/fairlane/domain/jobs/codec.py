@@ -99,10 +99,15 @@ def _wrong(path: str, expected: str) -> InvalidPayloadError:
     return InvalidPayloadError(f"{path} must be {expected}.")
 
 
+def _wrong_type(path: str, expected: str, value: object) -> InvalidPayloadError:
+    """Name the type too, because a subclass of the right one is refused as well."""
+    return InvalidPayloadError(f"{path} must be {expected}, not {type(value).__name__}.")
+
+
 def _exact(kind: type, expected: str) -> _Shape:
     def check(value: Any, path: str) -> Any:
         if type(value) is not kind:
-            raise _wrong(path, expected)
+            raise _wrong_type(path, expected, value)
         return value
 
     return _Shape(check, check)
@@ -121,7 +126,7 @@ def _is_uuid(value: object) -> bool:
 
 def _parsed(
     kind: type,
-    write: Callable[[Any], str],
+    write: Callable[[Any, str], str],
     read: Callable[[str], Any],
     name: str,
     *,
@@ -129,8 +134,8 @@ def _parsed(
 ) -> _Shape:
     def encode(value: Any, path: str) -> str:
         if not (accepts(value) if accepts else type(value) is kind):
-            raise _wrong(path, name)
-        return write(value)
+            raise _wrong_type(path, name, value)
+        return write(value, path)
 
     def decode(value: Any, path: str) -> Any:
         if type(value) is not str:
@@ -143,9 +148,13 @@ def _parsed(
     return _Shape(encode, decode)
 
 
-def _write_instant(value: datetime) -> str:
+def _plain(value: object, _path: str) -> str:
+    return str(value)
+
+
+def _write_instant(value: datetime, path: str) -> str:
     if value.utcoffset() is None:
-        raise InvalidPayloadError("Times in a payload must carry a time zone.")
+        raise _wrong(path, "a time with a time zone")
     return value.isoformat()
 
 
@@ -157,9 +166,9 @@ _SCALARS: dict[Any, _Shape] = {
     bool: _exact(bool, "true or false"),
     float: _Shape(_finite, _finite),
     datetime: _parsed(datetime, _write_instant, datetime.fromisoformat, "a time"),
-    date: _parsed(date, date.isoformat, date.fromisoformat, "a date"),
-    UUID: _parsed(UUID, UUID.__str__, UUID, "a UUID", accepts=_is_uuid),
-    Decimal: _parsed(Decimal, str, Decimal, "a decimal number"),
+    date: _parsed(date, _plain, date.fromisoformat, "a date"),
+    UUID: _parsed(UUID, lambda value, _: UUID.__str__(value), UUID, "a UUID", accepts=_is_uuid),
+    Decimal: _parsed(Decimal, _plain, Decimal, "a decimal number"),
 }
 
 
@@ -188,7 +197,7 @@ def _literal(choices: tuple[Any, ...]) -> _Shape:
 def _sequence(kind: type[list[Any]] | type[tuple[Any, ...]], item: _Shape) -> _Shape:
     def encode(value: Any, path: str) -> JsonValue:
         if type(value) is not kind:
-            raise _wrong(path, f"a {kind.__name__}")
+            raise _wrong_type(path, f"a {kind.__name__}", value)
         return [item.encode(entry, f"{path}[{index}]") for index, entry in enumerate(value)]
 
     def decode(value: Any, path: str) -> Any:
@@ -217,7 +226,7 @@ def _enumeration(kind: type[Enum]) -> _Shape:
 
     def encode(value: Any, path: str) -> JsonValue:
         if type(value) is not kind:
-            raise _wrong(path, f"a {kind.__name__}")
+            raise _wrong_type(path, f"a {kind.__name__}", value)
         raw: JsonValue = value.value
         return raw
 
@@ -244,7 +253,7 @@ def _record(kind: type, parents: tuple[type, ...]) -> _Shape:
 
     def encode(value: Any, path: str) -> JsonValue:
         if type(value) is not kind:
-            raise _wrong(path, f"a {kind.__name__}")
+            raise _wrong_type(path, f"a {kind.__name__}", value)
         return {
             name: shape.encode(getattr(value, name), f"{path}.{name}")
             for name, shape in shapes.items()
