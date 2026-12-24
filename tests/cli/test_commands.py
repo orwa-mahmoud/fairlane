@@ -240,6 +240,7 @@ async def test_refusals_have_distinct_codes_and_no_private_data(
         ("show", job_id, "--tenant", "globex"): 3,
         ("cancel", job_id, "--tenant", "globex", *ORLA): 3,
         ("retry", job_id, *TENANT, "--generation", "0", *ORLA): 4,
+        ("cancel", job_id, *TENANT, "--generation", "7", *ORLA): 4,
         ("wait", job_id, *TENANT, "--timeout", "0.05"): 6,
         ("enqueue", JOBS, "post", '{"flag": 5, "note": "hidden"}', *TENANT): 2,
         ("enqueue", JOBS, "unknown", "{}", *TENANT): 2,

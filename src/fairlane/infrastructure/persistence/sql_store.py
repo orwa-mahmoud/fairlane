@@ -401,10 +401,13 @@ class SqlStore(
         job_id: str,
         *,
         tenant: str | None,
+        generation: int | None = None,
         action: OperatorAction,
         connection: object | None = None,
     ) -> Job:
         def check(job: Job) -> None:
+            if generation is not None:
+                _require_generation(job, generation)
             if job.state is not JobState.RUNNING:
                 require_transition(job.state, JobState.CANCELLED)
             elif connection is not None:
@@ -1165,12 +1168,16 @@ class _Ended:
     progress: Progress | None = None
 
 
+def _require_generation(job: Job, generation: int) -> None:
+    if job.generation != generation:
+        raise StaleJobError(job.id)
+
+
 def _unchanged(generation: int, state: JobState, target: JobState) -> _Check:
     """Refuse a job that changed since it was read, or that is not in ``state``."""
 
     def check(job: Job) -> None:
-        if job.generation != generation:
-            raise StaleJobError(job.id)
+        _require_generation(job, generation)
         if job.state is not state:
             raise InvalidTransitionError(job.state, target)
 

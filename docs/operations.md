@@ -85,6 +85,9 @@ asked to stop and becomes `cancelled` when its handler has ended. If it finishes
 stays. A job whose worker is lost ends at once: as `cancelled`, or as `uncertain` if it was in a step
 that must not repeat.
 
+To cancel a job only if no worker has started it since you looked, add the `--generation` that `show`
+printed. If one has, the command is refused and the job goes on.
+
 ## Clean up
 
 Nothing is deleted until you ask for it. Without `--delete` the command only counts.
