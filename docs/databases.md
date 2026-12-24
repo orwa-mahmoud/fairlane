@@ -34,6 +34,11 @@ client = Client.connect(url, pool=my_pool)
 
 A pool you pass in stays yours and stays open. It needs at least two connections.
 
+Workers renew the leases of their running jobs through that pool. If your handlers take all its
+connections and keep them for longer than `FAIRLANE_LEASE_SECONDS`, the renewals come too late and
+the jobs start again, although their worker still lives. Give a worker a pool that its handlers do
+not use, or let Fairlane open its own.
+
 ## Your own transactions
 
 - **SQLite**: with Python's default mode a transaction starts by itself. With `isolation_level=None`
