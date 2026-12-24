@@ -100,6 +100,12 @@ def open_socket(host: str, port: int) -> socket.socket:
         raise ConfigurationError(f"{host} port {port} cannot be used: {exc}") from exc
 
 
+def address_of(host: str, listening: socket.socket) -> str:
+    """Return the address to open in a browser. Port 0 let the system choose the port."""
+    port = listening.getsockname()[1]
+    return f"http://[{host}]:{port}/" if ":" in host else f"http://{host}:{port}/"
+
+
 def web_server(application: Application) -> Any:
     """Prepare uvicorn's server. The caller stops it by setting ``should_exit``."""
     uvicorn = WEB_SERVER.load()

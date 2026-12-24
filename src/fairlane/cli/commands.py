@@ -30,7 +30,7 @@ from fairlane.sdk.documents import (
     worker_document,
 )
 from fairlane.sdk.worker import Worker
-from fairlane.ui.alone import Admin, open_socket, protected_page, web_server
+from fairlane.ui.alone import Admin, address_of, open_socket, protected_page, web_server
 from fairlane.ui.live import Live
 
 ADMIN_VARIABLES: Final = ("FAIRLANE_UI_USER", "FAIRLANE_UI_PASSWORD")
@@ -130,7 +130,7 @@ async def serve_ui(client: Client, arguments: Namespace) -> Answer:
         client.watch.end()  # The open pages would otherwise hold their connections.
 
     _on_stop_signal(stop)
-    address = f"http://{arguments.host}:{arguments.port}/"
+    address = address_of(arguments.host, listening)
     print(f"The admin page is at {address}", file=sys.stderr, flush=True)
     await server.serve(sockets=[listening])
     return Answer({"address": address, "stopped": True}, "The admin page stopped.")

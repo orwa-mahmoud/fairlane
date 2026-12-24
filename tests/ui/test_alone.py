@@ -4,12 +4,13 @@ import base64
 import re
 import secrets
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
 from fairlane import Client
 from fairlane.cli.main import main
-from fairlane.ui.alone import Admin, protected_page
+from fairlane.ui.alone import Admin, address_of, open_socket, protected_page
 from support.jobs import Message, reply
 
 PASSWORD = secrets.token_hex()
@@ -94,3 +95,10 @@ def test_the_server_does_not_start_without_a_password(
     monkeypatch.delenv("FAIRLANE_UI_PASSWORD", raising=False)
     assert main(["--database", f"sqlite:///{tmp_path}/jobs.sqlite3", "ui"]) == 2
     assert "FAIRLANE_UI_PASSWORD" in capsys.readouterr().err
+
+
+def test_the_printed_address_opens_the_page() -> None:
+    with open_socket("127.0.0.1", 0) as listening:
+        port = listening.getsockname()[1]
+        assert address_of("127.0.0.1", listening) == f"http://127.0.0.1:{port}/"
+        assert urlsplit(address_of("::1", listening)).hostname == "::1"
