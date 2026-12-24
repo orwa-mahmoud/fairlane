@@ -387,7 +387,12 @@ class MysqlStore(SqlStore):
 
     @override
     async def _has_schema(self, session: Session) -> bool:
-        return bool(await session.rows("SHOW TABLES LIKE 'fairlane\\_schema'"))
+        return bool(
+            await session.rows(
+                "SELECT 1 AS found FROM information_schema.tables"
+                " WHERE table_schema = DATABASE() AND table_name = 'fairlane_schema'"
+            )
+        )
 
     @override
     def delete_from(self, table: str) -> str:

@@ -153,6 +153,32 @@ async def test_blocked_handlers_hold_no_connection(database: MysqlDatabase, pool
                 assert (await finished(client, job.job_id)).state is JobState.SUCCEEDED
 
 
+async def test_worker_runs_on_a_server_with_another_sql_mode(database: MysqlDatabase) -> None:
+    """A server may take a backslash as an ordinary character and double quotes for names."""
+    pool = await asyncmy.create_pool(
+        minsize=0,
+        maxsize=2,
+        init_command="SET sql_mode = 'ANSI,TRADITIONAL,NO_BACKSLASH_ESCAPES'",
+        **connection_options(database.url),
+    )
+    text = "it's \\ \"quoted\" \\' \\"
+    received = []
+    jobs = JobRegistry()
+
+    @jobs.job("note", Message)
+    async def note(context: JobContext, payload: Message) -> None:
+        received.append(payload)
+
+    async with Client.connect(database.url, pool=pool) as client:
+        await client.migrate()
+        async with running(client, jobs):
+            job = await client.enqueue(note, Message(text), tenant="acme")
+            assert (await finished(client, job.job_id)).state is JobState.SUCCEEDED
+    assert received == [Message(text)]
+    pool.close()
+    await pool.wait_closed()
+
+
 async def test_conflict_inside_a_callers_transaction_is_not_retried(
     store: JobStore, monkeypatch: pytest.MonkeyPatch, database: MysqlDatabase
 ) -> None:
