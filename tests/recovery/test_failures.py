@@ -342,6 +342,40 @@ async def test_send_that_broke_off_is_uncertain_beside_one_that_worked(client: C
     assert "'mail'" in job.outcome.error
 
 
+@pytest.mark.parametrize("stopped_by", ["shutdown", "cancellation", "timeout"])
+async def test_attempt_stopped_during_a_send_waits_for_an_operator(
+    client: Client, stopped_by: str
+) -> None:
+    jobs = JobRegistry()
+    sending = asyncio.Event()
+    sent: list[int] = []
+
+    async def handler(context: JobContext) -> None:
+        async def send() -> None:
+            sent.append(context.attempt)
+            sending.set()
+            await asyncio.Event().wait()
+
+        await context.step("send", send, repeatable=False)
+
+    task = define(jobs, handler, timeout=0.05 if stopped_by == "timeout" else None)
+    submitted = await client.enqueue(task, Message("a"), tenant="acme")
+    async with running(client, jobs, drain_seconds=0.05):
+        await sending.wait()
+        if stopped_by == "cancellation":
+            await client.cancel(submitted.job_id, tenant="acme", actor="orla")
+        if stopped_by != "shutdown":
+            await finished(client, submitted.job_id)
+    job = await client.get(submitted.job_id, tenant="acme")
+    assert job is not None
+    assert (job.state, job.outcome.error_code) == (JobState.UNCERTAIN, ErrorCode.UNKNOWN_OUTCOME)
+    assert "'send'" in (job.outcome.error or "")
+    async with running(client, jobs):
+        await client.resolve(job, Resolution.CONTINUE, actor="orla")
+        assert (await finished(client, job.id)).state is JobState.SUCCEEDED
+    assert sent == [1]
+
+
 async def test_finished_step_is_not_repeated_by_a_later_attempt(client: Client) -> None:
     jobs = JobRegistry()
     downloads = 0
