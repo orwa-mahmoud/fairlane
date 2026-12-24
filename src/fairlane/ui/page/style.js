@@ -505,6 +505,22 @@ dialog .coming.wrong { color: var(--_bad); }
   .recurrence > .wide:first-child { grid-column: 1 / -1; }
   :is(.kind, .copy) { min-height: 0 !important; }
 }
+/* A high-contrast theme takes away the backgrounds that say what is chosen and how much is done. */
+@media (forced-colors: active) {
+  :is(.count, .ready button)[aria-pressed="true"], .pager [aria-current], .days :checked + span,
+  .tabs [aria-current]::after { forced-color-adjust: none; background: Highlight !important; }
+  :is(.count, .ready button)[aria-pressed="true"], .count[aria-pressed="true"] *, .pager [aria-current],
+  .days :checked + span { color: HighlightText !important; }
+  .count[aria-pressed="true"] * { background: none !important; }
+  .count[aria-pressed="true"] { box-shadow: none; }
+  .chosen { border: 1px solid CanvasText; }
+  tbody td:first-child { border-inline-start: 4px solid Canvas; }
+  tr:has([aria-expanded="true"]) td:first-child { border-inline-start-color: Highlight; }
+  progress { forced-color-adjust: none; outline: 1px solid CanvasText; background: Canvas; }
+  progress::-webkit-progress-value { background: Highlight !important; }
+  progress::-moz-progress-bar { background: Highlight !important; }
+  .key::before, .age.live::before { forced-color-adjust: none; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after, progress::-webkit-progress-value { transition: none !important; }
 }
