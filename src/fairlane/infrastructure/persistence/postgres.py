@@ -32,6 +32,13 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.candidate_queries import passed_over
 from fairlane.infrastructure.persistence.gate import ConnectionGate
+from fairlane.infrastructure.persistence.locking import (
+    claimable_jobs,
+    due_jobs,
+    held_jobs,
+    limited_tenants,
+    lost_job,
+)
 from fairlane.infrastructure.persistence.postgres_guard import keep_guards, settings_to_name
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.silent_server import end_when_silent
@@ -54,13 +61,8 @@ from fairlane.infrastructure.persistence.sql_store import (
     TENANTS_PER_ROUND,
     SqlStore,
     as_text,
-    claimable_jobs,
-    due_jobs,
     fence,
     group,
-    held_jobs,
-    limited_tenants,
-    lost_job,
 )
 from fairlane.infrastructure.persistence.sqlalchemy_connection import SharedDriver
 

@@ -33,6 +33,14 @@ from fairlane.errors import (
     StoreError,
 )
 from fairlane.infrastructure.persistence.gate import ConnectionGate
+from fairlane.infrastructure.persistence.locking import (
+    claimable_jobs,
+    due_jobs,
+    held_jobs,
+    limited_tenants,
+    lost_job,
+    waiting_tenants,
+)
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.silent_server import end_when_silent
 from fairlane.infrastructure.persistence.sql_base import (
@@ -44,12 +52,6 @@ from fairlane.infrastructure.persistence.sql_base import (
 )
 from fairlane.infrastructure.persistence.sql_store import (
     SqlStore,
-    claimable_jobs,
-    due_jobs,
-    held_jobs,
-    limited_tenants,
-    lost_job,
-    waiting_tenants,
 )
 from fairlane.infrastructure.persistence.sqlalchemy_connection import SharedDriver
 

@@ -28,15 +28,17 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.blocking_pool import BlockingPool, Lent
 from fairlane.infrastructure.persistence.gate import ConnectionGate
-from fairlane.infrastructure.persistence.schema import TypeNames
-from fairlane.infrastructure.persistence.sql_base import Row, Session, Then, expand
-from fairlane.infrastructure.persistence.sql_store import (
-    SqlStore,
+from fairlane.infrastructure.persistence.locking import (
     claimable_jobs,
     due_jobs,
     held_jobs,
     limited_tenants,
     lost_job,
+)
+from fairlane.infrastructure.persistence.schema import TypeNames
+from fairlane.infrastructure.persistence.sql_base import Row, Session, Then, expand
+from fairlane.infrastructure.persistence.sql_store import (
+    SqlStore,
 )
 
 DEFAULT_PORT: Final = 1433
