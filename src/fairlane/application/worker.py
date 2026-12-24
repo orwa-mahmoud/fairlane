@@ -477,6 +477,8 @@ class WorkerRunner:
             )
         except BaseException:
             self._ended.discard(job.id)
+            if self._leases.seconds_left(job.id) <= 0:
+                self._abandon(job.id)  # The end of the lease stopped nothing during the write.
             raise
         self._leases.drop(job.id)
         self._finished[job.id] = Settlement(state=JobState.SUCCEEDED, progress=progress)
