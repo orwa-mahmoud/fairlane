@@ -4,11 +4,12 @@ import asyncio
 import logging
 from collections import Counter
 from collections.abc import Callable
+from contextlib import suppress
 
 import pytest
 
 from fairlane import Client, JobContext, JobRegistry, Resources, Worker
-from fairlane.errors import ConfigurationError
+from fairlane.errors import ConfigurationError, InvalidTransitionError
 from support import compute_jobs
 from support.jobs import Message
 from support.workers import eventually, finished, own, running
@@ -109,7 +110,8 @@ async def test_plain_job_passes_calculation_jobs_that_wait_for_their_maximum(
         assert waiting.attempts == 0
         for job in await client.jobs(tenant="acme"):
             if job.finished_at is None:
-                await client.cancel(job.id, tenant="acme", actor="test")
+                with suppress(InvalidTransitionError):  # It may end before it is cancelled.
+                    await client.cancel(job.id, tenant="acme", actor="test")
 
 
 async def test_job_saved_without_its_handler_runs_as_described(

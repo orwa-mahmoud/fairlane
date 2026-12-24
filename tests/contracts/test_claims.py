@@ -343,6 +343,21 @@ async def test_jobs_this_worker_cannot_run_do_not_fill_the_view(
     assert await ready_ids(store, work) == [runnable]
 
 
+@pytest.mark.parametrize("by_tenant", [True, False])
+async def test_worker_finds_only_the_kinds_and_versions_it_handles(
+    store: JobStore, by_tenant: bool
+) -> None:
+    handled = [(f"kind-{number}", 1 + number % 2) for number in range(88)]
+    other_version = await add(store, kind="kind-0", payload_version=2)
+    other_kind = await add(store, kind="kind-88")
+    first, second = [await add(store, kind=k, payload_version=v) for k, v in handled[:2]]
+    last = await add(store, kind="kind-87", payload_version=2)
+    work = WorkFilter(lanes=[Lane.STANDARD], kinds=[handled], by_tenant=by_tenant)
+    assert await ready_ids(store, work) == [first, second, last]
+    others = replace(work, kinds=[[("kind-0", 2), ("kind-88", 1)]])
+    assert await ready_ids(store, others) == [other_version, other_kind]
+
+
 async def test_running_job_cannot_settle_into_an_impossible_state(store: JobStore) -> None:
     job = await claim(store, await add(store))
     with pytest.raises(InvalidTransitionError):
