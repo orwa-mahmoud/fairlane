@@ -858,7 +858,7 @@ export class FairlaneUi extends Element {
       this._schedule && scheduleKey(this._schedule) === schedule ? "" : schedule;
     if (!job || this._wantedJob) this._job = this._content = undefined;
     if (!schedule || this._wantedSchedule) this._schedule = undefined;
-    this._reasons = this._message = undefined;
+    this._reasons = this._message = this._error = undefined;
     this._filtering = true;
     this._chooseNone();
   }
@@ -970,7 +970,7 @@ export class FairlaneUi extends Element {
 
   _close() {
     const opener = this._root.querySelector("button.kind[aria-expanded=true]");
-    this._job = this._schedule = this._content = this._message = undefined;
+    this._job = this._schedule = this._content = this._message = this._error = undefined;
     this._keepAddress(false);
     this._draw();
     if (opener instanceof HTMLElement) opener.focus();
