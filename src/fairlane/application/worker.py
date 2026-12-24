@@ -13,6 +13,7 @@ from fairlane import _jitter
 from fairlane.application.claim import Intake
 from fairlane.application.execute import Executor, run_attempt, unconfirmed
 from fairlane.application.observe import EventStream
+from fairlane.application.own_hold import OwnHold
 from fairlane.application.own_order import OwnOrder, Pick
 from fairlane.application.progress import ProgressKeeper
 from fairlane.application.recover import RECLAIMED_PER_ROUND, LeaseKeeper
@@ -127,7 +128,7 @@ class WorkerRunner:
             order = OwnOrder(pick, otherwise=order, worker=name)
         self._intake = Intake(
             store=store,
-            scheduler=Picker(capacity, policy, order=order),
+            scheduler=Picker(capacity, policy, order=order, hold=OwnHold(policy, worker=name)),
             ledger=self._ledger,
             policy=policy,
             work=WorkFilter(

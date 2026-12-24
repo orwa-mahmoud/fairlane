@@ -8,6 +8,7 @@ from fairlane.domain.scheduling.order import OrderFactory, order_for
 from fairlane.domain.scheduling.ports import (
     Candidate,
     Decision,
+    HoldRule,
     SchedulingPolicy,
     Wait,
     WorkerLoad,
@@ -19,11 +20,17 @@ class Picker:
     """Chooses the next jobs for one worker."""
 
     def __init__(
-        self, capacity: Capacity, policy: SchedulingPolicy, *, order: OrderFactory | None = None
+        self,
+        capacity: Capacity,
+        policy: SchedulingPolicy,
+        *,
+        order: OrderFactory | None = None,
+        hold: HoldRule | None = None,
     ) -> None:
         self._capacity = capacity
         self._policy = policy
         self._order = order or order_for(capacity, policy)
+        self._hold = hold or policy.hold_seconds
 
     def pick(self, candidates: Sequence[Candidate], load: WorkerLoad) -> Decision:
         limits = Limits(self._capacity, self._policy, load)
@@ -31,6 +38,7 @@ class Picker:
         may_start, waits = limits.sort_out(candidates)
         order = self._order(may_start, load)
         starts: list[Candidate] = []
+        collects: dict[str, bool] = {}  # Each job is asked about once, however often it is tried.
         waits_for_room: dict[str, Wait] = {}
         proposals = iter(order)
         while (candidate := next(proposals, None)) is not None:
@@ -42,8 +50,11 @@ class Picker:
                 continue
             if (wait := room.wait(candidate)) is not None:
                 waits_for_room[candidate.job_id] = wait
-                if self._collects(candidate, load):
-                    room.collect_for(candidate)
+                if not room.collecting:
+                    if candidate.job_id not in collects:
+                        collects[candidate.job_id] = self._collects(candidate, load)
+                    if collects[candidate.job_id]:
+                        room.collect_for(candidate)
                 continue
             starts.append(candidate)
             room.take(candidate)
@@ -63,4 +74,4 @@ class Picker:
         if self._capacity.mode is Mode.FIFO:
             return False
         waited = (load.now - candidate.ready_at).total_seconds()
-        return waited >= self._policy.hold_after_seconds
+        return waited >= self._hold(candidate, load.now)

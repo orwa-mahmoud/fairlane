@@ -5,6 +5,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from itertools import count
+from typing import Any
 
 import pytest
 
@@ -15,11 +16,14 @@ from fairlane.domain.scheduling.picker import Picker
 from fairlane.domain.scheduling.ports import (
     Candidate,
     Decision,
+    HoldTime,
     SchedulingPolicy,
+    WaitingJob,
     WaitReason,
     WorkerLoad,
 )
 from fairlane.domain.scheduling.resources import Resources
+from fairlane.errors import ConfigurationError
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
 TINY = Resources(cpu_millicores=100, memory_mib=100)
@@ -71,6 +75,7 @@ class Simulation:
         lane: str,
         *,
         tenant: str | None = "acme",
+        kind: str = "work",
         demand: Resources = TINY,
         priority: int = 0,
         key: str | None = None,
@@ -80,7 +85,7 @@ class Simulation:
             job_id=f"job-{sequence}",
             sequence=sequence,
             tenant=tenant,
-            kind="work",
+            kind=kind,
             lane=lane,
             demand=demand,
             ready_at=self.now,
@@ -161,6 +166,60 @@ def test_large_export_starts_under_endless_small_work(flood_lane: Lane) -> None:
     # It needs more than its lane's guarantee, so running work has to drain first.
     export = worker.add(Lane.HEAVY, tenant="globex", demand=EXPORT)
     assert worker.run_until_started(export, flood, limit=60) <= 10 + 3
+
+
+def by_lane(job: WaitingJob) -> float:
+    return 5 if job.lane == Lane.HEAVY else 600
+
+
+def by_kind(job: WaitingJob) -> float:
+    return 5 if job.kind == "invoice" else 600
+
+
+def by_tenant(job: WaitingJob) -> float:
+    return 5 if job.tenant == "globex" else 600
+
+
+@pytest.mark.parametrize(
+    ("hold", "soon", "late"),
+    [
+        (by_lane, (Lane.HEAVY, "acme", "work"), (Lane.STANDARD, "acme", "work")),
+        (by_kind, (Lane.HEAVY, "acme", "invoice"), (Lane.HEAVY, "acme", "report")),
+        (by_tenant, (Lane.HEAVY, "globex", "work"), (Lane.HEAVY, "initech", "work")),
+    ],
+)
+def test_function_sets_the_hold_time_of_each_job(
+    hold: HoldTime, soon: tuple[Lane, str, str], late: tuple[Lane, str, str]
+) -> None:
+    def waits(large: tuple[Lane, str, str], *, limit: int) -> int:
+        lane, tenant, kind = large
+        worker = Simulation(SHARED, SchedulingPolicy(hold_after_seconds=hold))
+        # Two start and two end every second, so there is never room for the large one by chance.
+        flood = repeat(2, lambda: worker.add(lane, tenant="small", priority=100))
+        for _ in range(3):
+            flood()
+            worker.fill(seconds=3)
+            worker.tick()
+        export = worker.add(lane, tenant=tenant, kind=kind, demand=EXPORT)
+        return worker.run_until_started(export, flood, limit=limit)
+
+    assert 5 <= waits(soon, limit=60) <= 5 + 3
+    assert 600 <= waits(late, limit=700) <= 600 + 3
+
+
+@pytest.mark.parametrize("seconds", [0, -1, float("nan"), float("inf")])
+def test_hold_time_must_be_a_time(seconds: float) -> None:
+    with pytest.raises(ConfigurationError, match="greater than zero"):
+        SchedulingPolicy(hold_after_seconds=seconds)
+
+
+def test_async_hold_function_is_refused() -> None:
+    async def later(job: WaitingJob) -> float:
+        return 5
+
+    hold: Any = later
+    with pytest.raises(ConfigurationError, match="plain function"):
+        SchedulingPolicy(hold_after_seconds=hold)
 
 
 def test_same_tenant_urgent_work_cannot_pass_a_large_job_forever() -> None:
