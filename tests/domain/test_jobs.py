@@ -125,6 +125,12 @@ def test_oversized_payload_is_refused_by_encoded_bytes() -> None:
         Codec(Note).encode(Note("ي" * 10), max_bytes=size - 1)
 
 
+def test_id_as_text_is_refused() -> None:
+    text: Any = str(UUID(int=7))
+    with pytest.raises(InvalidPayloadError, match=r"value\.id must be a UUID\."):
+        Codec(Attachment).encode(Attachment(text, 1.5), max_bytes=LIMIT)
+
+
 def test_unsupported_payload_type_fails_at_registration() -> None:
     @dataclass
     class Unsafe:

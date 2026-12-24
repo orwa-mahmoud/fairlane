@@ -114,11 +114,21 @@ def _finite(value: Any, path: str) -> float:
     return float(value)
 
 
+def _is_uuid(value: object) -> bool:
+    """Database drivers return ids as their own subclass of UUID, as asyncpg does."""
+    return isinstance(value, UUID)
+
+
 def _parsed(
-    kind: type, write: Callable[[Any], str], read: Callable[[str], Any], name: str
+    kind: type,
+    write: Callable[[Any], str],
+    read: Callable[[str], Any],
+    name: str,
+    *,
+    accepts: Callable[[object], bool] | None = None,
 ) -> _Shape:
     def encode(value: Any, path: str) -> str:
-        if type(value) is not kind:
+        if not (accepts(value) if accepts else type(value) is kind):
             raise _wrong(path, name)
         return write(value)
 
@@ -148,7 +158,7 @@ _SCALARS: dict[Any, _Shape] = {
     float: _Shape(_finite, _finite),
     datetime: _parsed(datetime, _write_instant, datetime.fromisoformat, "a time"),
     date: _parsed(date, date.isoformat, date.fromisoformat, "a date"),
-    UUID: _parsed(UUID, str, UUID, "a UUID"),
+    UUID: _parsed(UUID, UUID.__str__, UUID, "a UUID", accepts=_is_uuid),
     Decimal: _parsed(Decimal, str, Decimal, "a decimal number"),
 }
 
