@@ -103,6 +103,24 @@ worker with the guarded user stops at its start and says so.
 
 To end the guard, drop the policies whose names start with `fairlane_guard_` on every table.
 
+## PgBouncer in front of PostgreSQL
+
+PgBouncer refuses Fairlane's connections until its configuration has this line:
+
+```ini
+ignore_startup_parameters = lock_timeout
+```
+
+It then drops the limit that Fairlane sets for waiting on a lock, `FAIRLANE_DATABASE_WAIT_SECONDS`.
+Give it to the database user instead, 10 seconds by default: `ALTER ROLE app SET lock_timeout = '10s'`.
+
+With `pool_mode = transaction`, two more things apply:
+
+- PgBouncer has to be version 1.21 or later, with `max_prepared_statements` above 0.
+- PostgreSQL's notifications [do not pass](https://www.pgbouncer.org/features.html), so workers find
+  jobs of other processes when they poll. Connect the workers to PostgreSQL directly or add
+  [Redis](#redis) to start them at once.
+
 ## SQLite
 
 One file, on a local disk, for processes on one host. It uses write-ahead logging, so there are two
