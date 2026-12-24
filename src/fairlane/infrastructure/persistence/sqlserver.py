@@ -211,7 +211,7 @@ class SqlServerStore(SqlStore):
                 yield _PooledSession(lent)
 
     @override
-    def _join(self, connection: object) -> Session:
+    def _join_driver(self, connection: object) -> Session:
         if not isinstance(connection, mssql_python.Connection):
             raise ConfigurationError("The SQL Server backend joins an mssql_python connection.")
         if connection.autocommit:

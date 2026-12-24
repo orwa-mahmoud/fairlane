@@ -4,6 +4,7 @@ from typing import Any, override
 from urllib.parse import urlsplit, urlunsplit
 
 import asyncmy
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from fairlane.infrastructure.persistence.mysql import connection_options
 from support.databases import Database, Transaction
@@ -32,6 +33,12 @@ class MysqlDatabase(Database):
     @override
     async def rows(self, sql: str) -> list[tuple[Any, ...]]:
         return await _query(self.url, sql)
+
+    def sqlalchemy_engine(self) -> AsyncEngine:
+        options = connection_options(self.url)
+        return create_async_engine(
+            "mysql+asyncmy://", async_creator=lambda: asyncmy.connect(**options)
+        )
 
 
 class _MysqlTransaction(Transaction):

@@ -135,7 +135,7 @@ class SqliteStore(SqlStore):
                 yield _PooledSession(lent)
 
     @override
-    def _join(self, connection: object) -> Session:
+    def _join_driver(self, connection: object) -> Session:
         if not isinstance(connection, sqlite3.Connection):
             raise ConfigurationError("The SQLite backend joins a sqlite3.Connection.")
         if connection.isolation_level is None and not connection.in_transaction:

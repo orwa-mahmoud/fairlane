@@ -38,6 +38,7 @@ from fairlane.infrastructure.persistence.sql_store import (
     limited_tenants,
     waiting_tenants,
 )
+from fairlane.infrastructure.persistence.sqlalchemy_connection import SharedDriver
 
 # Server error numbers, from the MySQL error reference.
 TABLE_EXISTS: Final = 1050
@@ -163,6 +164,11 @@ def _tls(authority: str | None) -> ssl.SSLContext:
         ) from exc
 
 
+def _in_transaction(connection: Connection) -> bool:
+    """Tell whether writes wait for a commit. Without autocommit the next one opens it itself."""
+    return not connection.get_autocommit() or bool(connection.get_transaction_status())
+
+
 class MysqlStore(SqlStore):
     """Keeps jobs in a MySQL database."""
 
@@ -196,6 +202,7 @@ class MysqlStore(SqlStore):
     # Otherwise MySQL collects the tenants of every waiting job first, or reads all of them again
     # for each tenant.
     waiting_tenants = waiting_tenants(hint="/*+ NO_SEMIJOIN() */", index=oldest_job_hint)
+    sqlalchemy_driver = SharedDriver("mysql+asyncmy", in_transaction=_in_transaction)
 
     def __init__(self, pool: MysqlPool, *, clock: Clock | None = None) -> None:
         super().__init__(clock)
@@ -254,10 +261,13 @@ class MysqlStore(SqlStore):
                 yield _Session(connection)
 
     @override
-    def _join(self, connection: object) -> Session:
+    def _join_driver(self, connection: object) -> Session:
         if not isinstance(connection, Connection):
-            raise ConfigurationError("The MySQL backend joins an asyncmy connection.")
-        if connection.get_autocommit() and not connection.get_transaction_status():
+            raise ConfigurationError(
+                "The MySQL backend joins an asyncmy connection, or a SQLAlchemy "
+                "AsyncSession or AsyncConnection that uses mysql+asyncmy."
+            )
+        if not _in_transaction(connection):
             raise ConfigurationError(
                 "This connection commits every statement on its own. "
                 "Call connection.begin() before enqueueing."

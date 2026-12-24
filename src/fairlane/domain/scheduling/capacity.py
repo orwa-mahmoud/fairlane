@@ -35,6 +35,7 @@ class Capacity:
     """
 
     mode: Mode
+    """Whether jobs are counted, or their CPU and memory."""
     total: Resources
     """What all running jobs may hold together."""
     lanes: Mapping[str, LaneRoom]

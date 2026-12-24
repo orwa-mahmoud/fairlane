@@ -10,6 +10,7 @@ Redis.
 | --- | --- | --- | --- | --- |
 | Driver | standard library | asyncpg | asyncmy | mssql-python |
 | Join your transaction with | `sqlite3.Connection` | asyncpg connection | asyncmy connection | `mssql_python.Connection` |
+| Or with a SQLAlchemy session of | no shared driver | `postgresql+asyncpg` | `mysql+asyncmy` | no shared driver |
 | Lend your pool as | `fairlane.sqlite.SqlitePool` | asyncpg pool | asyncmy pool | `fairlane.sqlserver.SqlServerPool` |
 | Registered operations are | plain functions | async functions | async functions | plain functions |
 | Writers at the same time | one | many | many | many |
@@ -37,6 +38,8 @@ A pool you pass in stays yours and stays open. It needs at least two connections
 - **PostgreSQL**: be inside `async with connection.transaction()`.
 - **MySQL**: call `await connection.begin()`.
 - **SQL Server**: keep `autocommit` off.
+- **SQLAlchemy**: nothing. The job joins the transaction of the `AsyncSession` or `AsyncConnection`,
+  also when that has sent no statement yet. An engine with the isolation level `AUTOCOMMIT` is refused.
 
 Keep them short. A submission with an ordering key holds a lock until you commit, and other
 submissions with that key wait for it. The same goes for the first job a new tenant ever submits. If the database ends your transaction because of a deadlock,

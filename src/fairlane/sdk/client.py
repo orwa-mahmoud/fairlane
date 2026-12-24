@@ -119,7 +119,9 @@ class Client:
 
         Repeating a call with the same tenant, job kind and ``idempotency_key`` returns the
         original job. Pass ``connection`` to commit the job together with your own writes: the
-        job exists once you commit and never if you roll back.
+        job exists once you commit and never if you roll back. It is a connection of your
+        database's driver, or a SQLAlchemy ``AsyncSession`` or ``AsyncConnection`` that uses
+        ``postgresql+asyncpg`` or ``mysql+asyncmy``.
         """
         submission = self._submission(
             job,

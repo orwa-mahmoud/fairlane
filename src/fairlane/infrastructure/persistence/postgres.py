@@ -49,6 +49,7 @@ from fairlane.infrastructure.persistence.sql_store import (
     held_jobs,
     limited_tenants,
 )
+from fairlane.infrastructure.persistence.sqlalchemy_connection import SharedDriver
 
 type Connection = asyncpg.Connection[Any] | PoolConnectionProxy[Any]
 
@@ -217,6 +218,9 @@ class PostgresStore(SqlStore):
     # Adding zero keeps PostgreSQL from walking the whole table in order of its primary key, which
     # it prefers when it expects to meet a matching row soon.
     lowest_sequence = "MIN(sequence + 0)"
+    sqlalchemy_driver = SharedDriver(
+        "postgresql+asyncpg", in_transaction=lambda connection: connection.is_in_transaction()
+    )
 
     def __init__(self, pool: PostgresPool, *, clock: Clock | None = None) -> None:
         super().__init__(clock)
@@ -302,9 +306,12 @@ class PostgresStore(SqlStore):
         return self._read()  # PostgreSQL commits a statement outside a transaction by itself.
 
     @override
-    def _join(self, connection: object) -> Session:
+    def _join_driver(self, connection: object) -> Session:
         if not isinstance(connection, asyncpg.Connection | PoolConnectionProxy):
-            raise ConfigurationError("The PostgreSQL backend joins an asyncpg connection.")
+            raise ConfigurationError(
+                "The PostgreSQL backend joins an asyncpg connection, or a SQLAlchemy "
+                "AsyncSession or AsyncConnection that uses postgresql+asyncpg."
+            )
         if not connection.is_in_transaction():
             raise ConfigurationError(
                 "This connection has no open transaction. "
