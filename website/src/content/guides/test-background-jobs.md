@@ -13,6 +13,8 @@ answer: "Connect a client to a SQLite file in tmp_path, start a worker as an asy
 import asyncio
 from dataclasses import dataclass
 
+import pytest
+
 from fairlane import Client, JobContext, JobRegistry, JobState, Worker
 
 jobs = JobRegistry()
@@ -28,6 +30,7 @@ async def welcome(context: JobContext, payload: Welcome) -> str:
     return f"Hello, {payload.name}!"
 
 
+@pytest.mark.asyncio
 async def test_welcome(tmp_path):
     async with Client.connect(f"sqlite:///{tmp_path}/jobs.sqlite3") as client:
         await client.migrate()
@@ -41,8 +44,7 @@ async def test_welcome(tmp_path):
     assert welcome.results.decode(done.outcome.result) == "Hello, Ada!"
 ```
 
-It needs an async plugin such as [`pytest-asyncio`](https://pytest-asyncio.readthedocs.io/en/stable/) or `anyio`. `client.wait` returns when the job has settled, so there is
-nothing to sleep for.
+It needs [`pytest-asyncio`](https://pytest-asyncio.readthedocs.io/en/stable/). With `anyio` the mark is `@pytest.mark.anyio`. `client.wait` returns when the job has settled, so there is nothing to sleep for.
 
 ## Test the failure too
 
