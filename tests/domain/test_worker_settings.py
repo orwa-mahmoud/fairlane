@@ -107,3 +107,10 @@ def test_error_messages_are_kept_when_the_environment_says_so(text: str, kept: b
 def test_unclear_switch_is_refused() -> None:
     with pytest.raises(ConfigurationError, match="FAIRLANE_KEEP_ERROR_MESSAGES must be true or"):
         Settings.load({"FAIRLANE_KEEP_ERROR_MESSAGES": "maybe"})
+
+
+@pytest.mark.parametrize("name", ["FAIRLANE_JOBS_AT_ONCE", "FAIRLANE_KEEP_ERROR_MESSAGES"])
+def test_refused_variable_is_shown_with_the_quotes_it_came_with(name: str) -> None:
+    """Docker passes on the quotes of an environment file as a part of the value."""
+    with pytest.raises(ConfigurationError, match=f'{name}.*"10"'):
+        Settings.load({name: '"10"'})

@@ -192,7 +192,7 @@ def _read(setting: Field[Any], text: str) -> str | float | bool:
     word = text.strip().lower()
     if setting.metadata == _SWITCH:
         if word not in _SWITCH_WORDS:
-            raise ConfigurationError(f"{_variable(setting)} must be true or false.")
+            raise ConfigurationError(f"{_variable(setting)} must be true or false, got {text!r}.")
         return _SWITCH_WORDS[word]
     if _is_auto(setting, word):
         return AUTO
@@ -224,5 +224,5 @@ def _number(setting: Field[Any], text: str) -> float:
         return int(text) if _is_whole(setting) else float(text)
     except ValueError as exc:
         raise ConfigurationError(
-            f"{_variable(setting)} must be {_kind(setting)}{_or_auto(setting)}."
+            f"{_variable(setting)} must be {_kind(setting)}{_or_auto(setting)}, got {text!r}."
         ) from exc
