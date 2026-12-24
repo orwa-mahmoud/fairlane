@@ -7,7 +7,13 @@ from typing import Any
 import pytest
 
 from fairlane import ALL, Client, JobState
-from fairlane.errors import IdempotencyConflictError, InvalidJobError, JobNotFoundError
+from fairlane.domain.jobs.ports import Submitted
+from fairlane.errors import (
+    IdempotencyConflictError,
+    IdempotencyKeyBusyError,
+    InvalidJobError,
+    JobNotFoundError,
+)
 from support.databases import Database
 from support.jobs import Message, export, reply
 
@@ -157,6 +163,73 @@ async def test_racing_duplicates_create_one_job(client: Client, database: Databa
     assert len({result.job_id for result in results}) == 1
     assert sum(not result.replayed for result in results) == 1
     assert await database.rows("SELECT COUNT(*) FROM fairlane_jobs") == [(1,)]
+
+
+@pytest.mark.parametrize("commit", [True, False])
+@pytest.mark.parametrize("joined", [True, False])
+async def test_key_that_is_being_saved_is_refused_without_waiting(
+    client: Client, database: Database, joined: bool, commit: bool
+) -> None:
+    setup = await database.begin()
+    await setup.run("CREATE TABLE orders (number INTEGER)")
+    await setup.commit()
+    await setup.close()
+
+    async def submit(connection: object | None) -> Submitted:
+        return await client.enqueue(
+            reply,
+            Message("order 1"),
+            tenant="acme",
+            idempotency_key="order-1",
+            connection=connection,
+            wait_for_key=False,
+        )
+
+    holder = await database.begin()
+    first = await submit(holder.connection)
+    assert (await submit(holder.connection)).job_id == first.job_id
+
+    mine = await database.begin()
+    connection = mine.connection if joined else None
+    with pytest.raises(IdempotencyKeyBusyError, match="saved nothing"):
+        await submit(connection)
+    await (holder.commit() if commit else holder.rollback())
+    await holder.close()
+
+    again = await submit(connection)
+    await mine.run("INSERT INTO orders (number) VALUES (1)")
+    await mine.commit()
+    await mine.close()
+    assert (again.replayed, again.job_id == first.job_id) == (commit, commit)
+    assert [job.id for job in await client.jobs(tenant="acme")] == [again.job_id]
+    assert len(await database.rows("SELECT number FROM orders")) == 1
+
+
+@pytest.mark.engine("postgres", "mysql", "sqlserver")
+async def test_submission_that_does_not_wait_leaves_other_keys_free(
+    client: Client, database: Database
+) -> None:
+    await client.enqueue(reply, Message("a"), tenant="acme")
+    transactions = [await database.begin() for _ in range(3)]
+    for number, transaction in enumerate(transactions):
+        submitted = await client.enqueue(
+            reply,
+            Message("a"),
+            tenant="acme",
+            idempotency_key=f"key-{number}",
+            connection=transaction.connection,
+            wait_for_key=False,
+        )
+        assert not submitted.replayed
+    for transaction in transactions:
+        await transaction.commit()
+        await transaction.close()
+    assert len(await client.jobs(tenant="acme")) == 4
+
+
+async def test_not_waiting_for_a_key_needs_a_key(client: Client) -> None:
+    with pytest.raises(InvalidJobError, match="idempotency_key"):
+        await client.enqueue(reply, Message("a"), ordering_key="chat", wait_for_key=False)
 
 
 async def test_reused_key_with_new_payload_is_refused(client: Client) -> None:

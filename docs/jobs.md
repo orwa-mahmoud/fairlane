@@ -48,6 +48,8 @@ await client.enqueue(
   `client.find("send-invoice", idempotency_key="invoice-7", tenant="acme")` returns the job of a key,
   or `None` when the key was never used or was cleaned up. The handler has the key as
   `context.idempotency_key`, also in a compute job.
+- **`wait_for_key=False`** does not wait while another open transaction is saving the same key. See
+  [a key that is being saved](#a-key-that-is-being-saved).
 - **`ordering_key`** runs the tenant's jobs with that key one at a time, in order. A retry keeps its
   place. A failed or cancelled job lets the next one go, and an uncertain one blocks until it is
   resolved. A job for later joins the order when it becomes due.
@@ -79,6 +81,33 @@ Its engine has to use `postgresql+asyncpg` or `mysql+asyncmy`.
 `client.wake()` after the commit starts the job at once. Without it, the next poll finds the job.
 PostgreSQL needs no call. A complete program:
 [transaction.py](../examples/transaction.py).
+
+### A key that is being saved
+
+Another transaction may have saved the same idempotency key without committing yet. Your call then
+waits for it to end. To go on at once instead:
+
+```python
+try:
+    await client.enqueue(
+        confirm, Order(1), idempotency_key="order-1", connection=connection, wait_for_key=False
+    )
+except IdempotencyKeyBusyError:
+    ...  # Nothing was saved. Try again later.
+```
+
+Your transaction stays usable. When you try again, you get the first job if the other transaction
+committed, and a new one if it rolled back.
+
+- The option is about the idempotency key only. Jobs with the same `ordering_key` still wait for
+  each other's commit.
+- **MySQL** uses another connection of the client's pool for a moment to look at the key. When none is
+  free, or when both submissions arrive in the same instant, the error comes after about a second,
+  the shortest wait that MySQL has. With `innodb_rollback_on_timeout` on, that wait also ends your
+  transaction.
+- **SQLite** has one writer at a time and does not say what it writes. The error therefore comes
+  whenever another connection keeps writing, whatever its key. If your transaction has read data that
+  has changed since, SQLite no longer lets it write: you get `StoreBusyError` and start it again.
 
 ## Use the database in a handler
 

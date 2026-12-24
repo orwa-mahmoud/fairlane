@@ -20,6 +20,7 @@ from fairlane.domain.jobs.ports import Clock
 from fairlane.errors import (
     ConfigurationError,
     DuplicateRowError,
+    IdempotencyKeyBusyError,
     StoreBusyError,
     StoreConflictError,
     StoreError,
@@ -63,6 +64,7 @@ MOST_ROWS: Final = 64
 """Rows whose statements are sent together, a power of two. A request holds 2,100 values."""
 _TABLE: Final = re.compile(r"\b(?:FROM|JOIN) fairlane_\w+(?: [a-z]\b)?")
 """A table that a query reads, with its alias."""
+_LOCK_WAIT_OVER: Final = -1
 _LOCK_DEADLOCK: Final = -3
 """Returned by sp_getapplock, which leaves the transaction as it was."""
 
@@ -285,6 +287,12 @@ class SqlServerStore(SqlStore):
         return inserted == 1
 
     @override
+    async def _keep_first_key_at_once(self, session: Session, *values: object) -> bool:
+        if not await self._try_lock(session, "key", *values[:3], wait_milliseconds=0):
+            raise IdempotencyKeyBusyError
+        return await self._keep_first_key(session, *values)
+
+    @override
     async def _existing_key(self, session: Session, tenant: str, kind: str, key: str) -> list[Row]:
         return await session.rows(
             "SELECT fingerprint, job_id FROM fairlane_idempotency_keys WITH (READCOMMITTEDLOCK)"
@@ -313,6 +321,12 @@ class SqlServerStore(SqlStore):
 
     async def _lock(self, session: Session, *name: object) -> None:
         """Take an application lock that the server releases when the transaction ends."""
+        wait = self._pool.wait_milliseconds
+        if not await self._try_lock(session, *name, wait_milliseconds=wait):
+            raise StoreBusyError("Another SQL Server transaction kept a lock for too long.")
+
+    async def _try_lock(self, session: Session, *name: object, wait_milliseconds: int) -> bool:
+        """Take the lock, or return False when another transaction holds it for that long."""
         digest = sha256(repr(name).encode()).hexdigest()
         rows = await session.rows(
             "SET NOCOUNT ON; DECLARE @granted INT;"
@@ -320,13 +334,14 @@ class SqlServerStore(SqlStore):
             " @LockOwner = 'Transaction', @LockTimeout = ?;"
             " SELECT @granted AS granted;",
             f"fairlane:{digest}",
-            self._pool.wait_milliseconds,
+            wait_milliseconds,
         )
-        granted = rows[0]["granted"]
+        granted: int = rows[0]["granted"]
         if granted == _LOCK_DEADLOCK:
             raise StoreConflictError("SQL Server refused a lock to end a deadlock.")
-        if granted < 0:
-            raise StoreBusyError("Another SQL Server transaction kept a lock for too long.")
+        if granted < 0 and granted != _LOCK_WAIT_OVER:
+            raise StoreError(f"SQL Server could not give a lock (sp_getapplock {granted}).")
+        return granted >= 0
 
 
 class _PooledSession:

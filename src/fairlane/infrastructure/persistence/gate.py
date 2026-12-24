@@ -30,6 +30,11 @@ class ConnectionGate:
         self.lent = 0
         self.lent_seconds = 0.0
 
+    @property
+    def full(self) -> bool:
+        """Whether ordinary work would have to wait for a connection."""
+        return self._ordinary.locked()
+
     @asynccontextmanager
     async def enter(self, *, urgent: bool) -> AsyncIterator[None]:
         self.waiting += 1

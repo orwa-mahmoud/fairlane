@@ -7,7 +7,7 @@ that databases write differently.
 import json
 from abc import abstractmethod
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -88,6 +88,8 @@ from fairlane.infrastructure.persistence.stored_jobs import stored_job
 from fairlane.infrastructure.persistence.worker_queries import WorkerQueries
 
 type _PerTenant[T] = Mapping[tuple[str | None, str], T]
+type _KeepKey = Callable[..., Awaitable[bool]]
+"""Stores an idempotency key, given a session and the row, and tells whether it was new."""
 
 _ITS_TURN: Final = (
     " AND (j.ordering_key IS NULL OR j.active_key IS NOT NULL OR ("
@@ -202,14 +204,21 @@ class SqlStore(
     """The driver whose connection a SQLAlchemy session can share, when there is one."""
 
     async def enqueue(
-        self, submission: JobSubmission, *, connection: object | None = None
+        self,
+        submission: JobSubmission,
+        *,
+        connection: object | None = None,
+        wait_for_key: bool = True,
     ) -> Submitted:
+        keep_key = self._keep_first_key if wait_for_key else self._keep_first_key_at_once
         if connection is not None:
-            return await self._enqueue(await self._join(connection), submission)
+            return await self._enqueue(await self._join(connection), submission, keep_key)
         lend: Callable[[], AbstractAsyncContextManager[Session]] = self._write
         if submission.idempotency_key is None and submission.ordering_key is None:
             lend = self._write_once
-        return await repeated(lend, lambda session: self._enqueue(session, submission))
+        elif not wait_for_key:
+            lend = self._write_at_once
+        return await repeated(lend, lambda session: self._enqueue(session, submission, keep_key))
 
     async def get(self, job_id: str, *, tenant: str | None) -> Job | None:
         async with self._read() as session:
@@ -687,6 +696,13 @@ class SqlStore(
         """
 
     @abstractmethod
+    async def _keep_first_key_at_once(self, session: Session, *values: object) -> bool:
+        """Do the same, but raise ``IdempotencyKeyBusyError`` instead of waiting.
+
+        Nothing is saved then, and a caller's transaction stays usable.
+        """
+
+    @abstractmethod
     async def _existing_key(self, session: Session, tenant: str, kind: str, key: str) -> list[Row]:
         """Read the committed record that ``_keep_first_key`` found."""
 
@@ -980,14 +996,17 @@ class SqlStore(
         rows = await session.rows("SELECT * FROM fairlane_jobs WHERE id = ?", job_id)
         return (await self._as_jobs(session, rows))[0]
 
-    async def _enqueue(self, session: Session, job: JobSubmission) -> Submitted:
+    async def _enqueue(
+        self, session: Session, job: JobSubmission, keep_key: _KeepKey | None = None
+    ) -> Submitted:
+        keep_key = keep_key or self._keep_first_key
         job_id = str(uuid4())
         tenant = tenant_value(job.tenant)
         if job.idempotency_key is not None:
             now = await self._now(session)
             digest = fingerprint(job)
             scope = (tenant, job.kind, job.idempotency_key)
-            if not await self._keep_first_key(session, *scope, digest, job_id, now):
+            if not await keep_key(session, *scope, digest, job_id, now):
                 existing = await self._existing_key(session, *scope)
                 if not existing:
                     raise StoreConflictError("The idempotency key expired at the same moment.")

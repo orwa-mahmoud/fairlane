@@ -2,8 +2,8 @@
 
 import asyncio
 import sqlite3
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 from fairlane.infrastructure.persistence.blocking_pool import BlockingPool, Lent
@@ -29,10 +29,39 @@ class SqlitePool(BlockingPool[sqlite3.Connection]):
         self._writer = asyncio.Lock()
 
     @asynccontextmanager
-    async def write(self, *, urgent: bool = False) -> AsyncIterator[Lent[sqlite3.Connection]]:
-        """Lend a connection inside a write transaction that commits on success."""
-        async with self._writer, self.transaction(_begin_write, urgent=urgent) as lent:
-            yield lent
+    async def write(
+        self, *, urgent: bool = False, wait_seconds: float | None = None
+    ) -> AsyncIterator[Lent[sqlite3.Connection]]:
+        """Lend a connection inside a write transaction that commits on success.
+
+        ``wait_seconds`` is how long to wait for other writers, instead of the busy timeout.
+        """
+
+        def begin(connection: sqlite3.Connection) -> None:
+            if wait_seconds is None:
+                _begin_write(connection)
+                return
+            with waiting(connection, wait_seconds):
+                _begin_write(connection)
+
+        async with asyncio.timeout(wait_seconds):
+            await self._writer.acquire()
+        try:
+            async with self.transaction(begin, urgent=urgent) as lent:
+                yield lent
+        finally:
+            self._writer.release()
+
+
+@contextmanager
+def waiting(connection: sqlite3.Connection, seconds: float) -> Iterator[None]:
+    """Change how long a connection waits for other writers, and change it back at the end."""
+    before = connection.execute("PRAGMA busy_timeout").fetchone()[0]
+    connection.execute(f"PRAGMA busy_timeout = {int(seconds * 1000)}")
+    try:
+        yield
+    finally:
+        connection.execute(f"PRAGMA busy_timeout = {before}")
 
 
 def _begin_write(connection: sqlite3.Connection) -> None:

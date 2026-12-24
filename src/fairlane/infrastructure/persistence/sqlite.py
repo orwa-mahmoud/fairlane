@@ -7,7 +7,7 @@ readers are never blocked because the file uses write-ahead logging.
 import sqlite3
 import time
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from inspect import iscoroutinefunction
 from typing import Final, cast, override
 
@@ -16,15 +16,22 @@ from fairlane.domain.jobs.ports import Clock
 from fairlane.errors import (
     ConfigurationError,
     DuplicateRowError,
+    IdempotencyKeyBusyError,
     StoreBusyError,
     StoreError,
 )
 from fairlane.infrastructure.persistence.blocking_pool import Lent
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames, to_micros
-from fairlane.infrastructure.persistence.sql_base import Row, Session, Then, expand
+from fairlane.infrastructure.persistence.sql_base import (
+    KEY_WAIT_SECONDS,
+    Row,
+    Session,
+    Then,
+    expand,
+)
 from fairlane.infrastructure.persistence.sql_store import SqlStore
-from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
+from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool, waiting
 
 
 def _begin_read(connection: sqlite3.Connection) -> None:
@@ -32,6 +39,10 @@ def _begin_read(connection: sqlite3.Connection) -> None:
 
 
 _DUPLICATE_ROW: Final = (sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
+_WRITER_ELSEWHERE: Final = (
+    "Another connection is writing to the SQLite file and may be saving this idempotency key"
+)
+"""SQLite locks the whole file and does not tell what the other connection writes."""
 
 
 class SqliteStore(SqlStore):
@@ -135,6 +146,18 @@ class SqliteStore(SqlStore):
                 yield _PooledSession(lent)
 
     @override
+    @asynccontextmanager
+    async def _write_at_once(self) -> AsyncIterator[Session]:
+        try:
+            with _store_errors():
+                async with self._pool.write(wait_seconds=KEY_WAIT_SECONDS) as lent:
+                    yield _PooledSession(lent)
+        except TimeoutError as exc:
+            raise IdempotencyKeyBusyError(_WRITER_ELSEWHERE) from exc
+        except StoreBusyError as exc:
+            raise _key_error(exc) from exc.__cause__
+
+    @override
     def _join_driver(self, connection: object) -> Session:
         if not isinstance(connection, sqlite3.Connection):
             raise ConfigurationError("The SQLite backend joins a sqlite3.Connection.")
@@ -182,6 +205,16 @@ class SqliteStore(SqlStore):
         return inserted == 1
 
     @override
+    async def _keep_first_key_at_once(self, session: Session, *values: object) -> bool:
+        if not isinstance(session, _CallerSession):  # It is the one writer already.
+            return await self._keep_first_key(session, *values)
+        try:
+            with session.waiting(KEY_WAIT_SECONDS):
+                return await self._keep_first_key(session, *values)
+        except StoreBusyError as exc:
+            raise _key_error(exc) from exc.__cause__
+
+    @override
     async def _existing_key(self, session: Session, tenant: str, kind: str, key: str) -> list[Row]:
         return await session.rows(
             "SELECT fingerprint, job_id FROM fairlane_idempotency_keys"
@@ -218,6 +251,9 @@ class _CallerSession:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
 
+    def waiting(self, seconds: float) -> AbstractContextManager[None]:
+        return waiting(self._connection, seconds)
+
     async def run(self, sql: str, *values: object) -> int:
         with _store_errors():
             return _run(self._connection, sql, values)
@@ -247,6 +283,18 @@ def _code(exc: sqlite3.Error) -> int:
     """Return SQLite's code. An error that Python's own module raises has none."""
     code: int = getattr(exc, "sqlite_errorcode", sqlite3.SQLITE_ERROR)
     return code
+
+
+def _key_error(error: StoreBusyError) -> StoreBusyError:
+    """Say that the key may be being saved, when a writer that is still at work is the reason.
+
+    A transaction that has read before another one committed cannot write any more, so trying
+    again in it would not help. That error stays as it is.
+    """
+    cause = error.__cause__
+    if isinstance(cause, sqlite3.Error) and _code(cause) == sqlite3.SQLITE_BUSY:
+        return IdempotencyKeyBusyError(_WRITER_ELSEWHERE)
+    return error
 
 
 @contextmanager

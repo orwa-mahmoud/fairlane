@@ -24,6 +24,12 @@ NO_TENANT: Final = ""
 TRANSACTION_TRIES: Final = 4
 """How often a transaction that the database undid is run."""
 
+KEY_WAIT_SECONDS: Final = 0.05
+"""How long a submission that must not wait for its key still waits for a lock.
+
+It is for databases that cannot tell a key that is being saved from a lock held for a moment.
+"""
+
 
 class Session(Protocol):
     """One connection, used for the length of one transaction."""
@@ -71,6 +77,10 @@ class SqlBase(ABC):
 
         Urgent transactions use a connection that ordinary work cannot take.
         """
+
+    def _write_at_once(self) -> AbstractAsyncContextManager[Session]:
+        """Lend a connection for a submission that must not wait for its idempotency key."""
+        return self._write()
 
     def _write_once(self) -> AbstractAsyncContextManager[Session]:
         """Lend a connection for a single statement, which commits by itself or with this block."""
