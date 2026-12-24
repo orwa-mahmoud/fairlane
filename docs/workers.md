@@ -3,34 +3,56 @@
 Run `fairlane worker app:jobs`, or start one in your own process:
 
 ```python
-worker = Worker(client, jobs, role=WorkerRole.shared(budget))
+worker = Worker(client, jobs)
 await worker.run()
 ```
 
 A worker checks the tables first and stops with an error when they do not match its release.
 
-## Lanes
+With only the database set, a worker runs 50 jobs at once, first in, first out. No lane has room of its
+own, no tenant has a limit, and nothing else needs a setting.
 
-A job belongs to a lane: `INTERACTIVE` for work someone is waiting for, `STANDARD`, or `HEAVY`.
-Priority orders one tenant's jobs inside a lane. It never moves a job to another lane or ahead of
-another tenant.
+## How many jobs run at once
 
-## Budgets
+A worker uses one of two modes. What you set is what the jobs get: Fairlane takes nothing off.
 
-Tell a worker what its container may use:
+| | Count jobs | CPU and memory |
+| --- | --- | --- |
+| Set | `FAIRLANE_JOBS_AT_ONCE` | `FAIRLANE_CPU_MILLICORES` and `FAIRLANE_MEMORY_MIB` |
+| A job starts when | fewer than that many run | its CPU and its memory are both free |
+| Next is | the first job in | the lane whose turn it is, then the tenant |
+| Good for | jobs that are much alike, or mostly wait | small and large jobs together |
 
-```python
-budget = WorkerBudget(limit=Resources(cpu_millicores=4000, memory_mib=4096, tasks=60, processes=2))
+### Count jobs
+
+```ini
+FAIRLANE_JOBS_AT_ONCE=60
 ```
 
-Fairlane subtracts 100 millicores and 128 MiB for the worker itself and keeps 10% free. A job
-starts only when its CPU, memory, task slot and process slot are all free. On the command line use
-`--cpu-millicores`, `--memory-mib`, `--tasks` and `--processes`.
+60 jobs run at once, whatever they are. The worker does not look at CPU or memory.
 
-Measured on SQLite, a worker process used about 40 MiB before any job's own memory, and an export
-that filled 150 MiB used 182 MiB in its child process.
+### CPU and memory
 
-## Fit a worker to its server
+```ini
+FAIRLANE_CPU_MILLICORES=4000
+FAIRLANE_MEMORY_MIB=8192
+```
+
+Every job then says what it needs:
+
+```python
+@jobs.job("export", Export, cpu_millicores=1000, memory_mib=2048)
+async def export(context: JobContext, payload: Export) -> None: ...
+```
+
+Four exports run at once, because the fifth finds no free CPU. There is no
+maximum number of jobs. 1,000 millicores are one core. The amounts are used for planning: Fairlane does not measure a job and cannot
+stop one that uses more, so give the container a limit as well. Leave some memory for the worker itself.
+Measured on SQLite, its process used about 40 MiB before any job's own.
+
+A worker that counts jobs ignores these amounts, so workers of both modes can share a queue.
+
+### Take the size of the server
 
 With `auto` a worker takes the whole server, so a bigger server runs more jobs and nobody changes a
 number:
@@ -69,48 +91,96 @@ new starts until it can.
 To check jobs against a server before you start, name its size:
 `settings.for_server(Resources(cpu_millicores=2000, memory_mib=4096)).capacity`.
 
-## Roles
+## Lanes
 
-- **A shared worker** serves every lane. Each lane is guaranteed a quarter of the CPU, the memory
-  and the slots, and the rest goes to whoever needs it. A guarantee that is not in use stays free,
-  because running jobs are never interrupted.
-- **A dedicated worker** gives everything to one lane: `WorkerRole.dedicated(Lane.HEAVY, budget)` or
-  `--role heavy`.
+A lane is a name for a kind of work. `interactive`, `standard` and `heavy` are always there, and a job
+that names none goes to `standard`. Add your own in `FAIRLANE_LANES` and name one on the job:
 
-Which one is better depends on the database. In the [measurements](performance.md#mixed-load) a
-worker of its own made replies faster on PostgreSQL, and on SQL Server with Redis. It made them slower
-on SQLite, where processes take turns on the single write lock, and on MySQL and SQL Server without
-Redis, where it waits for the next poll.
+```python
+@jobs.job("reply", Reply, lane="replies")
+async def reply(context: JobContext, payload: Reply) -> None: ...
+```
+
+A lane can have two numbers: what is **always kept free** for it, and the **most** it may use. A lane
+without numbers shares what is free. With `FAIRLANE_JOBS_AT_ONCE=60`:
+
+| `FAIRLANE_LANES` | What happens |
+| --- | --- |
+| `replies:10-60,emails,reports:0-20` | 10 places always wait for replies. At most 20 reports run. Emails share what is free |
+| `interactive:10-60,heavy:0-10` | The same for the lanes that are always there |
+| `platform:2-10` | Jobs of your own, without a tenant, always have 2 places in their lane |
+| `heavy:0-0` | This worker never runs heavy jobs |
+| `replies:60-60` | This worker runs replies only |
+| `replies,emails,interactive:0-0,standard:0-0,heavy:0-0` | This worker runs replies and emails, and they share it |
+
+With CPU and memory the numbers are percents of both: `replies:20%-100%,emails,reports:0%-40%`.
+
+Kept room stays free while its lane has no work, because a running job is never stopped to give it back.
+Nothing is kept unless you ask for it, so long jobs can fill a worker. All workers of a queue should
+name the same lanes: a worker does not start when one of its jobs names a lane that it does not know.
+
+### Several workers
+
+A lane that must never wait can have a worker of its own. One process can run several, each with its own
+settings:
+
+```python
+replies = Worker(client, jobs, settings=Settings.load(jobs_at_once=20, lanes="replies:20-20"))
+others = Worker(client, jobs, settings=Settings.load(jobs_at_once=40, lanes="replies:0-0"))
+```
+
+Which layout is better depends on the database. See the [measurements](performance.md#mixed-load).
 
 `Deployment(host=..., workers=[(settings.capacity, 2)])` checks that the CPU and memory of planned
 workers fit their host. `require_room_for(jobs.demands)` checks that a worker could run every job, and
 says why when none could.
 
-## Fairness
+## Calculation jobs
 
-Inside a lane the tenant with the fewest running jobs goes first, and level tenants take turns. A
-noisy neighbor with a long backlog therefore does not hold up the other tenants.
-Jobs without a tenant take their turn together, like one tenant.
-A [tenant rule](#what-each-tenant-gets) sets weights and limits. Waiting raises a job's priority step by
-step. After 30 seconds the job whose turn it is may collect capacity as other jobs end, so small
-jobs cannot pass a large one for ever.
+A job with [`profile=Profile.COMPUTE`](jobs.md#cpu-work) runs in a process of its own. Use it for work
+that keeps a processor busy, such as drawing a PDF or reading a large file. Work that waits for a
+database or another service does not need it.
 
-This holds as long as running jobs end. Give jobs a `timeout_seconds`.
+These jobs count like all others. To run fewer of them at once, set a most:
 
-A worker starts as many jobs at once as it has free places. When one tenant fills them all, a job of
-another tenant waits until one of them ends. To let it start at once, keep a place free: allow each
-tenant fewer running jobs than your workers have places together. Here one worker has 16.
-
-```python
-policy = SchedulingPolicy(tenant_rule=TenantRule(jobs=15))
-worker = Worker(client, jobs, policy=policy)
+```ini
+FAIRLANE_JOBS_AT_ONCE=60
+FAIRLANE_COMPUTE_MAX=2
 ```
 
-The limit counts jobs at work. A place is free the moment a job's work ends, and the end is saved
-right after. For that moment a list of running jobs can show more than the limit.
+60 jobs run at once, and at most 2 of them are calculations. With CPU and memory it is a percent of both,
+such as `50%`. When a worker counts jobs and has calculation jobs without a most, it logs how many
+processes it may start.
 
-Behind 1,500 waiting jobs of 100 ms, the job of a second tenant then started after 12 ms instead of
-85 ms on PostgreSQL. The free place stays unused while only one tenant has work.
+## Who goes next
+
+| | Count jobs | CPU and memory |
+| --- | --- | --- |
+| 1 | The highest priority | The first lane in the order below |
+| 2 | The first job in | The tenant that runs the least in that lane, for its weight |
+| 3 | | The highest priority of that tenant, then its first job in |
+
+In both, a waiting job rises one step of priority every 5 seconds (`aging_seconds`), so none waits for
+ever. A job that may not start now, because of its lane, its tenant's limit, its
+[ordering key](jobs.md#submit-a-job) or the room, is passed over, and the next one is tried. The order never
+touches a running job.
+
+**When jobs are counted**, lanes and tenants play no part in the order. One tenant with 1,000 jobs goes
+before a tenant that comes later, unless you [limit what each tenant may run](#what-each-tenant-gets).
+
+**With CPU and memory**, tenants take turns without any setting. A tenant that runs nothing in a lane goes
+before every tenant that does, so a long backlog does not hold up the others. Jobs without a tenant take
+their turn together, like one tenant. The order of lanes is `interactive`, then your own as you wrote
+them, then `standard`, then `heavy`. Naming one of these in the list moves it:
+
+| `FAIRLANE_LANES` | Order |
+| --- | --- |
+| `replies,emails` | interactive, replies, emails, standard, heavy |
+| `replies,standard,emails` | interactive, replies, standard, emails, heavy |
+
+A lane that has started nothing for 30 seconds gets a turn before the lanes in front of it.
+
+This holds as long as running jobs end. Give jobs a `timeout_seconds`.
 
 ## What each tenant gets
 
@@ -151,6 +221,23 @@ a weight changes nothing there.
 - A job that alone needs more than its tenant may use never starts. `client.explain()` says so.
 - When a large job has waited 30 seconds for CPU or memory of its tenant, smaller jobs of that tenant
   let it go first.
+
+### Keep a place free for the next tenant
+
+A worker starts as many jobs at once as it has places. When one tenant fills them all, a job of another
+tenant waits until one of them ends, in both modes. To let it start at once, allow each tenant fewer
+running jobs than your workers have places together. Here one worker has 16:
+
+```python
+policy = SchedulingPolicy(tenant_rule=TenantRule(jobs=15))
+worker = Worker(client, jobs, policy=policy)
+```
+
+The limit counts jobs at work. A place is free the moment a job's work ends, and the end is saved
+right after. For that moment a list of running jobs can show more than the limit.
+
+Behind 1,500 waiting jobs of 100 ms, the job of a second tenant then [started](performance.md) after 12 ms
+instead of 85 ms on PostgreSQL. The free place stays unused while only one tenant has work.
 
 ## Your own order
 
@@ -204,6 +291,20 @@ greater than zero. A short time starts large jobs sooner and leaves room unused 
   lanes in front of it. A number changes that time too, a function does not.
 - It has no effect on a worker that only counts jobs, because there every free place fits the next job.
 
+## Refused at start
+
+A worker with settings that do not fit together does not start, and says what to change:
+
+| Settings | Message |
+| --- | --- |
+| `jobs_at_once=60, cpu_millicores=4000` | Set jobs_at_once, or cpu_millicores and memory_mib, but not both. |
+| `cpu_millicores=4000` alone | Set memory_mib too. A worker needs both its CPU and its memory. |
+| `lanes="replies:10"` | Write what is always kept free and the most it may use, as two numbers of jobs, such as replies:10-60, or the name alone. |
+| `lanes="replies:20-10"` | lanes has 'replies:20-10', which keeps more than its most. |
+| `jobs_at_once=50, lanes="replies:40-50,emails:20-50"` | lanes keeps more free than the worker has. Lower the first number of some lanes. |
+| A job with `lane="reports"`, and no such lane | These jobs name a lane that is not in the settings: export (reports). |
+| CPU and memory, and a job that states none | These jobs do not say what they need: export. |
+
 ## Take jobs ahead
 
 A worker whose places are all taken looks at the queue again when a job ends. With
@@ -255,6 +356,12 @@ Each can be passed to `Settings(...)` or set as a variable. A value in code wins
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `FAIRLANE_JOBS_AT_ONCE` | 50 | How many jobs run at once, [first in, first out](#count-jobs) |
+| `FAIRLANE_CPU_MILLICORES` | not set | The CPU for the jobs, or [`auto`](#take-the-size-of-the-server) |
+| `FAIRLANE_MEMORY_MIB` | not set | The memory for the jobs, or `auto` |
+| `FAIRLANE_PAUSE_ABOVE_MEMORY` | not set | The percent of memory in use above which nothing new starts |
+| `FAIRLANE_LANES` | not set | Your own [lanes](#lanes), and what each lane gets |
+| `FAIRLANE_COMPUTE_MAX` | not set | The most [calculation jobs](#calculation-jobs) at once |
 | `FAIRLANE_LEASE_SECONDS` | 30 | How long a job stays with a silent worker |
 | `FAIRLANE_POLL_SECONDS` | 1 | How often an idle worker looks at the queue |
 | `FAIRLANE_DRAIN_SECONDS` | 30 | How long a stopping worker waits for its jobs |

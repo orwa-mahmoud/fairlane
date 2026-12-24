@@ -37,7 +37,7 @@ PostgreSQL wakes workers by itself, so Redis adds nothing there. On the others i
 for the next poll.
 
 The 1,500 jobs of the first tenant take 100 ms each. A
-[limit for each tenant](workers.md#fairness) of 15 of the 16 places keeps one free.
+[limit for each tenant](workers.md#keep-a-place-free-for-the-next-tenant) of 15 of the 16 places keeps one free.
 
 ## Jobs a second
 
