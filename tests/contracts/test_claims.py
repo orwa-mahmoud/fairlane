@@ -408,6 +408,22 @@ async def test_long_and_blocked_conversations_hide_nothing(
     assert elsewhere in await ready_ids(store)
 
 
+@pytest.mark.parametrize("work", [EVERYTHING, IN_TURNS])
+async def test_very_many_conversations_in_progress_hide_nothing(
+    store: JobStore, work: WorkFilter
+) -> None:
+    keys = [f"chat-{number}" for number in range(1200)]
+    busy = [await add(store, ordering_key=key) for key in keys]
+    for start in range(0, len(busy), 100):
+        await store.claim(busy[start : start + 100], owner="w", lease_seconds=LEASE)
+    for key in keys:
+        await add(store, ordering_key=key)
+    first = await add(store, ordering_key="new", priority=-10)
+    await add(store, ordering_key="new")
+    plain = await add(store)
+    assert await ready_ids(store, work) == [first, plain]
+
+
 async def test_one_job_that_cannot_start_does_not_keep_its_group_waiting(
     store: JobStore, other_store: JobStore
 ) -> None:

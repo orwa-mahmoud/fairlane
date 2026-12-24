@@ -31,8 +31,8 @@ JOBS_PER_TENANT: Final = 8
 well."""
 LATER_PAGE: Final = 64
 """The fewest waiting jobs read at once when the first few were held up by their keys."""
-MOST_KEYS: Final = 1000
-"""Ordering keys left out of later pages. A tenant with more has had enough candidates."""
+MOST_KEYS: Final = 100
+"""Ordering keys that later pages leave out by name. With more, the database compares each job."""
 MAX_PARAMETERS: Final = 2000
 """Values bound per statement. SQL Server accepts 2,100."""
 
@@ -46,6 +46,13 @@ _IN_LANE: Final = " WHERE j.state = 'waiting' AND j.lane = ?"
 _OF_TENANT: Final = " AND j.tenant = ?"
 _WITHOUT_TENANTS: Final = " AND j.tenant NOT IN (?)"
 _WITHOUT_KEYS: Final = " AND (j.ordering_key IS NULL OR j.tenant <> ? OR j.ordering_key NOT IN (?))"
+_FIRST_OF_FREE_KEY: Final = (
+    " AND (j.ordering_key IS NULL OR j.active_key IS NOT NULL OR NOT EXISTS"
+    " (SELECT 1 FROM fairlane_jobs h WHERE h.tenant = j.tenant AND h.active_key = j.ordering_key)"
+    " AND NOT EXISTS (SELECT 1 FROM fairlane_jobs e WHERE e.tenant = j.tenant"
+    " AND e.ordering_key = j.ordering_key AND e.state = 'waiting' AND e.sequence < j.sequence))"
+)
+"""The condition for a job that its key lets start, whichever keys were looked up."""
 _MOST_URGENT: Final = " ORDER BY j.priority DESC, j.sequence LIMIT ?) bounded"
 _OLDEST: Final = " ORDER BY j.sequence LIMIT ?) bounded"
 _FIRST: Final = (
@@ -148,11 +155,10 @@ class _Search:
     def page(self) -> int:
         return max(LATER_PAGE, self.wanted) if self.keys else self.wanted
 
-    @property
-    def many_keys(self) -> bool:
-        return sum(map(len, self.keys.values())) >= MOST_KEYS
-
     def _without_keys(self) -> _Part:
+        """The condition for a job that the keys looked up so far do not hold back."""
+        if sum(map(len, self.keys.values())) >= MOST_KEYS:
+            return _FIRST_OF_FREE_KEY, ()
         text = _WITHOUT_KEYS * len(self.keys)
         pairs = ((tenant, tuple(sorted(keys))) for tenant, keys in self.keys.items())
         return text, tuple(value for pair in pairs for value in pair)
@@ -180,7 +186,7 @@ class _OfTenant(_Search):
     def turn(self, rows: Sequence[Row]) -> None:
         # The oldest job is on the first page twice when it is urgent too.
         self.cut = len({row["sequence"] for row in self.mine(rows)}) >= self.asked
-        self.finished = not self.cut or len(self.found) >= self.wanted or self.many_keys
+        self.finished = not self.cut or len(self.found) >= self.wanted
 
     @override
     def candidates(self) -> list[Row]:
@@ -212,9 +218,7 @@ class _FirstIn(_Search):
     @override
     def turn(self, rows: Sequence[Row]) -> None:
         page = self.mine(rows)
-        full = len(page) >= self.asked
-        if not full or self.many_keys:
-            self.cut |= full
+        if len(page) < self.asked:
             self.finished = True
             return
         last = min(page, key=lambda row: row["priority"])
