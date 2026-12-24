@@ -5,6 +5,7 @@ import json
 import multiprocessing
 import os
 import signal
+import sys
 import time
 from collections.abc import AsyncIterator
 from uuid import UUID
@@ -40,6 +41,7 @@ from support.compute_jobs import (
     jobs,
     keyed,
     misread,
+    outlast_stop,
     panic,
     record_and_finish,
     refuse,
@@ -201,12 +203,21 @@ async def test_text_of_the_largest_size_reaches_a_child_and_comes_back(
 async def test_idle_child_that_died_costs_no_attempt(client: Client) -> None:
     async with running(client, jobs, compute_max=1):
         first = await client.enqueue(identify_process, Order(1), tenant="acme")
-        pid = int((await finished(client, first.job_id)).outcome.result or "")
-        os.kill(pid, signal.SIGTERM)
+        await finished(client, first.job_id)
+        multiprocessing.active_children()[0].kill()
         await eventually(lambda: not multiprocessing.active_children())
         second = await client.enqueue(identify_process, Order(2), tenant="acme")
         job = await finished(client, second.job_id)
     assert job.state is JobState.SUCCEEDED
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows sends no SIGTERM")
+async def test_stop_signal_to_every_process_leaves_the_job_running(client: Client) -> None:
+    """A service manager signals the whole group. What the job itself started can still be ended."""
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(outlast_stop, Order(60), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert json.loads(job.outcome.result or "") == [-signal.SIGTERM, -signal.SIGTERM]
 
 
 async def test_hung_child_is_killed_and_its_slot_freed(client: Client) -> None:

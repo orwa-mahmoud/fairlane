@@ -48,10 +48,7 @@ def locate(path: HandlerPath) -> JobDefinition[Any, Any]:
 
 def serve(connection: Pipe, paths: Mapping[tuple[str, int], HandlerPath], max_bytes: int) -> None:
     """Run jobs one after another until the worker closes the connection."""
-    # A terminal sends these to every process. The worker decides when a child stops.
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    if sys.platform == "win32":
-        signal.signal(signal.SIGBREAK, signal.SIG_IGN)
+    _leave_stopping_to_the_worker()
     threading.Thread(target=_exit_with_parent, daemon=True).start()
     definitions = {key: locate(path) for key, path in paths.items()}
     started_at_mib = peak_mib()
@@ -73,6 +70,31 @@ def serve(connection: Pipe, paths: Mapping[tuple[str, int], HandlerPath], max_by
                 grown_mib=grown,
             ),
             max_bytes=max_bytes,
+        )
+
+
+def _leave_stopping_to_the_worker() -> None:
+    """Outlast the signals that a terminal or a service manager sends to every process."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    if sys.platform == "win32":
+        signal.signal(signal.SIGBREAK, signal.SIG_IGN)
+    else:
+        # A program that a handler starts would inherit an ignored signal, and nobody could
+        # terminate it. It does not inherit a function.
+        signal.signal(signal.SIGTERM, lambda *_: None)
+
+        def hold_back(how: int) -> None:
+            signal.pthread_sigmask(how, [signal.SIGTERM])
+
+        def end_on_sigterm() -> None:
+            """Let a handler terminate a process that it forked, however soon it does."""
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            hold_back(signal.SIG_UNBLOCK)
+
+        os.register_at_fork(
+            before=lambda: hold_back(signal.SIG_BLOCK),
+            after_in_parent=lambda: hold_back(signal.SIG_UNBLOCK),
+            after_in_child=end_on_sigterm,
         )
 
 

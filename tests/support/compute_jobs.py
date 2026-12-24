@@ -1,9 +1,12 @@
 """Compute jobs, at the top level of a module so that a child process can import them."""
 
 import asyncio
+import multiprocessing
 import os
+import signal
 import sqlite3
 import stat
+import subprocess
 import threading
 import time
 from dataclasses import dataclass
@@ -160,6 +163,19 @@ def translate(context: ComputeContext, text: Text) -> Text:
 @jobs.job("identify_process", Order, profile=Profile.COMPUTE, max_attempts=1)
 def identify_process(context: ComputeContext, order: Order) -> int:
     return os.getpid()
+
+
+@jobs.job("outlast_stop", Order, profile=Profile.COMPUTE, max_attempts=1)
+def outlast_stop(context: ComputeContext, order: Order) -> list[int | None]:
+    """Get the signal that a service manager sends to every process, then stop two of its own."""
+    os.kill(os.getpid(), signal.SIGTERM)
+    copy = multiprocessing.get_context("fork").Process(target=time.sleep, args=(order.number,))
+    copy.start()
+    copy.terminate()
+    copy.join()
+    program = subprocess.Popen(["/bin/sleep", str(order.number)])
+    program.terminate()
+    return [copy.exitcode, program.wait()]
 
 
 @jobs.job("misread", Order, profile=Profile.COMPUTE, max_attempts=1)
