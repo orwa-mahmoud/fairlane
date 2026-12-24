@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3 (2026-12-24)
+
+- A job whose worker died is shown as "Worker lost" until another worker takes it over, on the admin
+  page and in `fairlane list` and `fairlane explain`. Your own screens find it in
+  `job.worker_lost_at`, and `client.changes()` tells of it.
+- Cancelling such a job ends it at once.
+
 ## 0.1.2 (2026-12-24)
 
 - The admin page no longer says that a job is waiting after the job has ended.
