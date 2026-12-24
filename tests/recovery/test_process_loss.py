@@ -8,7 +8,7 @@ import pytest
 import pytest_asyncio
 
 from fairlane import Client, ErrorCode, JobEvent, JobState, Metrics, Resolution
-from fairlane.domain.events import JobLost, WorkerEvent
+from fairlane.domain.events import JobLost, Observer, WorkerEvent
 from fairlane.domain.jobs.registration import JobDefinition
 from support.databases import Database
 from support.processes import worker_process
@@ -86,7 +86,7 @@ async def test_job_that_ends_with_its_worker_is_reported_once(
         await eventually(lambda: len(effects(effects_file)) == 1)
         process.kill()
         await process.wait()
-    observers = [note, metrics]
+    observers: list[Observer] = [note, metrics]
     async with (
         running(client, jobs, observers=observers),
         running(client, jobs, observers=observers),
