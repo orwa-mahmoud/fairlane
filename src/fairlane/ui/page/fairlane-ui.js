@@ -957,6 +957,8 @@ export class FairlaneUi extends Element {
   async _askAboutSchedules(action) {
     await this._try(async () => {
       const { schedules } = await this._request("schedules", { query: this._scope() });
+      // By now the page may be gone, or ask about something else.
+      if (!this.isConnected || this._question) return;
       this._schedules = schedules;
       this._question = { action, choices: schedules, periods: PERIODS };
       this._chooseSchedule(schedules[0]);
