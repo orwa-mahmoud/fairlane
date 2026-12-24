@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from math import ceil
 from typing import ClassVar, Final, override
 
-from fairlane.domain.jobs.entities import MAX_PRIORITY
+from fairlane.domain.jobs.entities import MAX_PRIORITY, JobState
 from fairlane.domain.jobs.ports import LARGEST_GROUP, WorkFilter
 from fairlane.domain.scheduling.ports import Candidate
 from fairlane.infrastructure.persistence.schema import from_micros
@@ -61,7 +61,8 @@ _FIRST_OF_KEYS: Final = (
     " WHERE tenant = ? AND ordering_key IN (?) AND state = 'waiting' GROUP BY tenant, ordering_key"
 )
 _STARTED_KEYS: Final = (
-    "SELECT tenant, active_key FROM fairlane_jobs WHERE tenant = ? AND active_key IN (?)"
+    "SELECT tenant, active_key, state, sequence FROM fairlane_jobs"
+    " WHERE tenant = ? AND active_key IN (?)"
 )
 
 type _Part = tuple[str, tuple[object, ...]]
@@ -317,8 +318,8 @@ class CandidateQueries(SqlBase):
         """Take the jobs on a page that may start, and the first job of every new key."""
         new = [(search, search.take(rows)) for search in searches]
         pairs = [(t, tuple(keys)) for _, found in new for t, keys in found.items()]
-        heads = await self._first_of_free_keys(session, pairs)
-        # A key's first job may be in another lane or need another worker, so it is checked again.
+        heads = await self._next_of_keys(session, pairs)
+        # A key's next job may be in another lane or need another worker, so it is checked again.
         wanted = []
         for search, found in new:
             if first := [head for tenant in found for head in heads.get(tenant, ())]:
@@ -327,18 +328,25 @@ class CandidateQueries(SqlBase):
         for search in searches:
             search.keep(startable)
 
-    async def _first_of_free_keys(
+    async def _next_of_keys(
         self, session: Session, keys: Sequence[tuple[str, tuple[str, ...]]]
     ) -> dict[str, list[int]]:
-        """Return, for each tenant, the first waiting job of every key that no started job holds."""
+        """Return, for each tenant, the only job of every key that may start, if there is one.
+
+        A started job holds its key until it ends. While it waits to run again it goes first, and
+        otherwise the first waiting job does.
+        """
         lookup = "SELECT tenant, ordering_key, " + self.lowest_sequence + _FIRST_OF_KEYS
         first = await _combined(session, [(lookup, pair) for pair in keys])
         started = await _combined(session, [(_STARTED_KEYS, pair) for pair in keys])
-        held = {(row["tenant"], row["active_key"]) for row in started}
+        held = {(row["tenant"], row["active_key"]): row for row in started}
         heads: dict[str, list[int]] = {}
         for row in first:
-            if (row["tenant"], row["ordering_key"]) not in held:
+            holder = held.get((row["tenant"], row["ordering_key"]))
+            if holder is None:
                 heads.setdefault(row["tenant"], []).append(row["first_waiting"])
+            elif holder["state"] == JobState.WAITING:
+                heads.setdefault(row["tenant"], []).append(holder["sequence"])
         return heads
 
 

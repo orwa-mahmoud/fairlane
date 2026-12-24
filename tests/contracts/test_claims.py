@@ -108,6 +108,21 @@ async def test_retry_keeps_its_place_in_the_conversation(
     assert await ready_ids(store) == [second]
 
 
+@pytest.mark.parametrize("by_tenant", [True, False])
+async def test_retry_is_found_behind_a_long_conversation(
+    store: JobStore, clock: ManualClock, by_tenant: bool
+) -> None:
+    """However many messages wait before it in the line, only the retried one may start."""
+    unrelated = await add(store, priority=-10)
+    first = await add(store, ordering_key="chat")
+    for _ in range(70):
+        await add(store, ordering_key="chat", priority=5)
+    failure = Settlement(state=JobState.RETRYING, error="busy", retry_after_seconds=60)
+    assert await settle_one(store, await claim(store, first), failure)
+    clock.advance(60)
+    assert await ready_ids(store, replace(EVERYTHING, by_tenant=by_tenant)) == [unrelated, first]
+
+
 async def test_unresolved_outcome_blocks_its_conversation(store: JobStore) -> None:
     first = await add(store, ordering_key="chat")
     await add(store, ordering_key="chat")

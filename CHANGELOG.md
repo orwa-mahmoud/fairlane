@@ -44,6 +44,8 @@ Operate a queue:
 
 Fixed:
 
+- A retried or repeated job with an ordering key starts even when many later jobs of the same key have
+  a higher priority. It could wait for ever.
 - Payloads and results accept a `UUID` that came from a database driver, such as asyncpg's own type.
 - A calculation job that waits for the limit of calculation jobs leaves CPU and memory to other work.
 
