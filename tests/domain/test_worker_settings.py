@@ -24,6 +24,19 @@ def test_cpu_and_memory_alone_choose_weighted_mode() -> None:
     assert capacity.obtainable("standard") == Resources(cpu_millicores=3200, memory_mib=6400)
 
 
+def test_auto_becomes_the_size_of_the_server() -> None:
+    environment = {"FAIRLANE_CPU_MILLICORES": "auto", "FAIRLANE_MEMORY_MIB": "AUTO"}
+    settings = Settings.load({**environment, "FAIRLANE_LANES": "replies:20%-50%"})
+    with pytest.raises(ConfigurationError, match="for_server"):
+        _ = settings.capacity
+    size = Resources(cpu_millicores=2000, memory_mib=4096)
+    capacity = settings.for_server(size).capacity
+    assert capacity.total == size
+    assert capacity.lanes["replies"].kept == Resources(cpu_millicores=400, memory_mib=819)
+    part = Settings(cpu_millicores=500, memory_mib="auto").for_server(size)
+    assert part.capacity.total == Resources(cpu_millicores=500, memory_mib=4096)
+
+
 def test_code_wins_over_the_environment() -> None:
     assert Settings.load({"FAIRLANE_JOBS_AT_ONCE": "7"}, jobs_at_once=9).capacity.total.tasks == 9
 
@@ -60,6 +73,12 @@ def test_lanes_keep_their_order_and_those_without_room_are_not_served(
         ({"lanes": "my lane"}, "letters, digits"),
         ({"lanes": "interactive:0-0,standard:0-0,heavy:0-0"}, "no room for any lane"),
         ({"compute_max": "50%"}, "a number of jobs"),
+        ({"cpu_millicores": "auto"}, "Set memory_mib too"),
+        ({"jobs_at_once": 5, "cpu_millicores": "auto", "memory_mib": "auto"}, "not both"),
+        ({"cpu_millicores": "all", "memory_mib": "auto"}, "greater than zero, or auto"),
+        ({"pause_above_memory": "85%"}, "does not look at memory"),
+        ({"pause_above_memory": 85, "cpu_millicores": 1, "memory_mib": 1}, "from 1% to 99%"),
+        ({"pause_above_memory": "100%", "cpu_millicores": 1, "memory_mib": 1}, "from 1% to 99%"),
         ({"compute_max": 2, "cpu_millicores": 1, "memory_mib": 1}, "a percent"),
         ({"lanes": "a:1-2", "cpu_millicores": 1, "memory_mib": 1}, "percents of the worker"),
         ({"lanes": "a:0%-101%", "cpu_millicores": 1, "memory_mib": 1}, "percents of the worker"),

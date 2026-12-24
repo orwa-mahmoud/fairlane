@@ -72,6 +72,11 @@
  */
 
 /**
+ * The memory really in use on the server of a worker. Above a percent it starts nothing new.
+ * @typedef {{ used_mib: number | null, total_mib: number, pause_above: number, paused: boolean }} MemoryInUse
+ */
+
+/**
  * @typedef {object} Worker
  * @property {string} name
  * @property {"fifo" | "weighted"} mode
@@ -81,6 +86,7 @@
  * @property {Amounts} usable
  * @property {LaneLoad[]} lanes
  * @property {{ used: Amounts, most: Amounts | null }} compute
+ * @property {MemoryInUse | null} memory_in_use Null when the worker does not look at it.
  * @property {string} seen_at
  */
 

@@ -7,6 +7,7 @@ from enum import StrEnum
 from typing import Protocol
 
 from fairlane.domain.scheduling.capacity import Capacity
+from fairlane.domain.scheduling.memory import MemoryInUse
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.scheduling.tenants import NO_LIMITS, TenantRule
 
@@ -45,6 +46,8 @@ class WorkerReport:
     whose rule could not be read."""
     demands: Mapping[tuple[str, int], Resources]
     """What one job takes, for each kind and payload version it has a handler for."""
+    memory: MemoryInUse | None = None
+    """The memory really in use. None when ``pause_above_memory`` is not set."""
 
     def rule_of(self, tenant: str | None) -> TenantRule | None:
         """Return what the worker last gave a tenant, or None when its rule could not be read."""

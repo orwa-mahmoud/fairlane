@@ -51,7 +51,14 @@ class Answer:
     succeeded: bool = True
 
 
-WORKER_SETTINGS = ("jobs_at_once", "cpu_millicores", "memory_mib", "lanes", "compute_max")
+WORKER_SETTINGS = (
+    "jobs_at_once",
+    "cpu_millicores",
+    "memory_mib",
+    "pause_above_memory",
+    "lanes",
+    "compute_max",
+)
 """The settings that the worker command takes as options, which win over the environment."""
 
 type Command = Callable[[Client, Namespace], Awaitable[Answer]]
@@ -81,7 +88,7 @@ async def work(client: Client, arguments: Namespace) -> Answer:
         worker.stop()
 
     _on_stop_signal(stop)
-    room, lanes = output.room_text(settings.capacity), output.lanes_text(settings.capacity)
+    room, lanes = output.room_text(worker.capacity), output.lanes_text(worker.capacity)
     print(f"Worker {worker.name} is running: {room}, lanes {lanes}.", file=sys.stderr, flush=True)
     await asyncio.wait([running])
     if not running.cancelled():
@@ -293,7 +300,7 @@ async def list_workers(client: Client, _: Namespace) -> Answer:
     rows = [
         {
             **document,
-            "load": output.load_text(worker.report.total_used, worker.report.capacity),
+            "load": output.load_text(worker.report),
             "lanes": output.lanes_text(worker.report.capacity),
         }
         for document, worker in zip(documents, workers, strict=True)

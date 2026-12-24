@@ -6,6 +6,7 @@ from typing import Final
 
 from fairlane.domain.scheduling.capacity import Capacity, LaneRoom, Mode
 from fairlane.domain.scheduling.resources import Dimension, Resources
+from fairlane.domain.workers import WorkerReport
 from fairlane.sdk.documents import Document
 
 _UNITS: Final = {
@@ -38,11 +39,17 @@ def table(documents: Sequence[Document], columns: Sequence[str]) -> str:
     )
 
 
-def load_text(used: Resources, capacity: Capacity) -> str:
-    """Say how full a worker is, in what its mode counts."""
-    return ", ".join(
+def load_text(report: WorkerReport) -> str:
+    """Say how full a worker is, in what its mode counts, and whether its memory stops new jobs."""
+    used, capacity = report.total_used, report.capacity
+    parts = [
         f"{used.amount(d)} of {capacity.total.amount(d)} {_UNITS[d]}" for d in capacity.counted
-    )
+    ]
+    if (memory := report.memory) is not None and memory.paused:
+        parts.append(f"paused: more than {memory.pause_above}% of the memory is in use")
+        if memory.used_mib is None:
+            parts[-1] = "paused: the memory in use cannot be read"
+    return ", ".join(parts)
 
 
 def room_text(capacity: Capacity) -> str:

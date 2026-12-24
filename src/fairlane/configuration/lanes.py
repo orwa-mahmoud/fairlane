@@ -55,6 +55,21 @@ def read_capacity(
     return capacity
 
 
+def read_memory_limit(value: int | str, mode: Mode) -> int:
+    """Read the percent of the memory in use above which a worker starts nothing new."""
+    if mode is Mode.FIFO:
+        raise ConfigurationError(
+            "pause_above_memory needs cpu_millicores and memory_mib, which can be auto. "
+            "A worker that counts jobs does not look at memory."
+        )
+    percent = _amount(str(value), mode)
+    if percent is None or not 0 < percent < _PERCENT:
+        raise ConfigurationError(
+            f"pause_above_memory is {value!r}. Write a percent from 1% to 99%, such as 85%."
+        )
+    return percent
+
+
 def _total(
     jobs_at_once: int | None, cpu_millicores: int | None, memory_mib: int | None
 ) -> tuple[Mode, Resources]:

@@ -39,6 +39,7 @@ fairlane explain JOB_ID --tenant acme
 | `busy`, `protected` | Wait, or add workers. `short_of` names the scarce resource |
 | `lane_limit` | Wait, or raise the second number of the lane in `FAIRLANE_LANES` |
 | `compute_limit` | Wait, or raise `FAIRLANE_COMPUTE_MAX` |
+| `memory_in_use` | Wait, or raise the `memory_mib` that jobs state to what they really use |
 | `tenant_limit` | Wait, or raise the tenant's limit |
 | `over_tenant_limit` | Raise the tenant's limit, or cancel the job: it alone needs more |
 | `tenant_rule_failed` | Look in the worker's log and repair your `tenant_rule` function |

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from fairlane.domain.scheduling.capacity import Capacity
 from fairlane.domain.scheduling.ports import Candidate, Wait, WaitReason, WorkerLoad
-from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.scheduling.resources import Dimension, Resources
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +30,7 @@ class Room:
         self._free = load.free
         self._used = {lane: load.used.get(lane, Resources()) for lane in capacity.lanes}
         self._compute = load.used_by_compute
+        self._memory_paused = load.memory_paused
         self._collecting: _Claim | None = None
         self._divide()
 
@@ -39,6 +40,8 @@ class Room:
         for reason, available in self._available(candidate):
             if short := cost.shortage(available):
                 return Wait(reason=reason, short_of=short)
+        if self._memory_paused:
+            return Wait(reason=WaitReason.MEMORY_IN_USE, short_of=(Dimension.MEMORY,))
         return None
 
     def _available(self, candidate: Candidate) -> Iterator[tuple[WaitReason, Resources]]:
@@ -66,9 +69,9 @@ class Room:
         """Keep what the job needs from every job that is asked about after it.
 
         The first one asked for keeps its claim. One at a time, or two large jobs would each hold
-        half of what the other needs.
+        half of what the other needs. Nothing is kept while the memory in use stops every job.
         """
-        if self._collecting is None:
+        if self._collecting is None and not self._memory_paused:
             cost = self._capacity.cost(candidate.demand)
             self._collecting = _Claim(
                 candidate.job_id, candidate.lane, cost, candidate.demand.processes > 0

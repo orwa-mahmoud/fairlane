@@ -9,6 +9,7 @@ from itertools import islice
 from typing import Final
 
 from fairlane import _jitter
+from fairlane.application.memory import MemoryWatch
 from fairlane.application.tenants import RuleBook
 from fairlane.domain.jobs.entities import Job
 from fairlane.domain.jobs.ports import LARGEST_GROUP, JobStore, ReadyWork, WorkFilter
@@ -56,6 +57,7 @@ class Intake:
         unfinished: Container[str],
         leaving: Mapping[str, Job],
         jobs_ahead: int = 0,
+        memory: MemoryWatch | None = None,
     ) -> None:
         self._store = store
         self._scheduler = scheduler
@@ -76,6 +78,7 @@ class Intake:
         self._leaving = leaving
         """Those of them whose work has ended. Their outcome is being stored."""
         self._most_ahead = jobs_ahead
+        self._memory = memory
         self._ahead: dict[str, _Taken] = {}
         self._last_started: dict[Scope, datetime] = {}
         self._lane_started: dict[str, datetime] = {}
@@ -297,6 +300,7 @@ class Intake:
             running=running,
             last_started=last_started,
             lane_started=self._lane_started,
+            memory_paused=self._memory is not None and self._memory.look().paused,
             active_keys=frozenset(taken_keys),
         )
 

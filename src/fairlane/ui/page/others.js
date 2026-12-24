@@ -201,7 +201,7 @@ const MODES = { fifo: "First in, first out", weighted: "By CPU and memory" };
 /** @typedef {import("./api.js").Amounts} Amounts */
 
 /** What the mode counts, and the calculation jobs when they have a maximum. @param {Worker} worker */
-function inUse({ mode, running, used, usable, compute }) {
+function inUse({ mode, running, used, usable, compute, memory_in_use: memory }) {
   const most = compute.most && share(compute.most, usable);
   if (mode === "fifo") {
     return html`
@@ -224,7 +224,20 @@ function inUse({ mode, running, used, usable, compute }) {
         most !== null && html`, calculation jobs use ${share(compute.used, usable)}% of ${most}%`
       }
     </span>
+    ${
+      memory &&
+      html`<span class="aside ${memory.paused ? "full" : ""}">${reallyInUse(memory)}</span>`
+    }
   `;
+}
+
+/** The memory of the server itself. @param {NonNullable<Worker["memory_in_use"]>} memory */
+function reallyInUse({ used_mib: used, total_mib: total, pause_above: limit, paused }) {
+  if (used === null) return "Starts nothing new: the memory in use cannot be read";
+  const amount = `${gigabytes(used)} of ${gigabytes(total)} GB of the server's memory in use`;
+  return paused
+    ? `Starts nothing new: ${amount}, and the limit is ${limit}%`
+    : `${amount}, limit ${limit}%`;
 }
 
 /** A lane with its numbers, as they are in the settings. @param {Worker["lanes"][number]} lane @param {Worker} worker */

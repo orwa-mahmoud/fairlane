@@ -12,6 +12,7 @@ from enum import Enum, auto
 from fairlane import _jitter
 from fairlane.application.claim import Intake
 from fairlane.application.execute import Executor, run_attempt, unconfirmed
+from fairlane.application.memory import MemoryWatch
 from fairlane.application.observe import EventStream
 from fairlane.application.own_hold import OwnHold
 from fairlane.application.own_order import OwnOrder, Pick
@@ -88,6 +89,7 @@ class WorkerRunner:
         max_result_bytes: int,
         keep_error_messages: bool = False,
         jobs_ahead: int = 0,
+        memory: MemoryWatch | None = None,
         pick: Pick | None = None,
         transport: WakeTransport | None = None,
         observers: Sequence[Observer] = (),
@@ -100,6 +102,7 @@ class WorkerRunner:
         self._executors = executors
         self._max_result_bytes = max_result_bytes
         self._keep_error_messages = keep_error_messages
+        self._memory = memory
         self._transport = transport
         self._events = EventStream(observers)
         self._rules = RuleBook(policy.tenant_rule, mode=capacity.mode, worker=name)
@@ -143,6 +146,7 @@ class WorkerRunner:
             unfinished=self._tasks,
             leaving=self._leaving,
             jobs_ahead=jobs_ahead,
+            memory=memory,
         )
 
     @property
@@ -200,6 +204,7 @@ class WorkerRunner:
             tenant_rule=self._rules.fixed,
             tenant_rules=self._rules.limits,
             demands=self._demands,
+            memory=None if self._memory is None else self._memory.look(),
         )
         self._events.emit(
             WorkerSampled(
