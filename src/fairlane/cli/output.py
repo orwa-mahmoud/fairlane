@@ -30,9 +30,9 @@ def table(documents: Sequence[Document], columns: Sequence[str]) -> str:
     )
 
 
-def load_text(used: Resources, usable: Resources) -> str:
+def load_text(used: Resources, total: Resources) -> str:
     return ", ".join(
-        f"{used.amount(d)}/{usable.amount(d)} {d.value}" for d in Dimension if usable.amount(d)
+        f"{used.amount(d)}/{total.amount(d)} {d.value}" for d in Dimension if total.amount(d)
     )
 
 

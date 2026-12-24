@@ -8,7 +8,7 @@ import pytest
 
 from fairlane import Client, JobContext, JobRegistry, JobState, Lane, SchedulingPolicy, Worker
 from support.jobs import Message
-from support.workers import eventually, finished, role, running
+from support.workers import eventually, finished, own, running
 
 ONE_AT_A_TIME = SchedulingPolicy(tenant_limits={Lane.STANDARD: 1})
 
@@ -66,9 +66,9 @@ async def test_two_workers_never_work_on_more_than_the_limit(
     policy = SchedulingPolicy(tenant_limits={Lane.STANDARD: 2})
     tenants = ["acme", "globex"] * 20
     submitted = [await client.enqueue(work, Message(tenant), tenant=tenant) for tenant in tenants]
-    other = Worker(client, jobs, role=role(tasks=6), policy=policy)
+    other = Worker(client, jobs, settings=own(client, jobs_at_once=6), policy=policy)
     beside = asyncio.create_task(other.run())
-    async with running(client, jobs, role=role(tasks=6), policy=policy):
+    async with running(client, jobs, jobs_at_once=6, policy=policy):
         for job, tenant in zip(submitted, tenants, strict=True):
             await client.wait(job.job_id, tenant=tenant, timeout_seconds=30)
         other.stop()

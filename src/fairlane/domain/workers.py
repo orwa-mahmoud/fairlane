@@ -6,7 +6,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
-from fairlane.domain.jobs.entities import Lane
+from fairlane.domain.scheduling.capacity import Capacity
 from fairlane.domain.scheduling.resources import Resources
 
 
@@ -27,19 +27,17 @@ class WorkerReport:
 
     name: str
     """The worker's name."""
-    role: str
-    """The name of its role."""
     running: int
     """How many jobs it runs."""
     stopping: bool
     """Whether it takes no new jobs."""
-    usable: Resources
-    """What its jobs may use together."""
-    guarantees: Mapping[Lane, Resources]
-    """The lanes it serves and what each is guaranteed."""
-    used: Mapping[Lane, Resources]
-    """What its jobs hold in each lane."""
-    tenant_limits: Mapping[Lane, int]
+    capacity: Capacity
+    """What it may run at once, and what each lane gets of it."""
+    used: Mapping[str, Resources]
+    """What its jobs hold in each lane, in what its mode counts."""
+    used_by_compute: Resources
+    """What its calculation jobs hold."""
+    tenant_limits: Mapping[str, int]
     """The running jobs one tenant may have in each lane."""
     kinds: Sequence[tuple[str, int]]
     """The job kinds and payload versions it has handlers for."""

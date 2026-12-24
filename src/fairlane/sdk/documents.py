@@ -25,7 +25,7 @@ def job_document(job: Job) -> Document:
         "kind": submission.kind,
         "payload_version": submission.payload_version,
         "state": job.state.value,
-        "lane": submission.lane.value,
+        "lane": submission.lane,
         "priority": submission.priority,
         "attempts": job.attempts,
         "attempt_limit": job.attempt_limit,
@@ -98,12 +98,12 @@ def worker_document(worker: StoredWorker) -> Document:
     report = worker.report
     return {
         "name": report.name,
-        "role": report.role,
-        "lanes": [lane.value for lane in report.guarantees],
+        "mode": report.capacity.mode.value,
+        "lanes": list(report.capacity.served),
         "health": worker.health.value,
         "running": report.running,
         "used": asdict(report.total_used),
-        "usable": asdict(report.usable),
+        "usable": asdict(report.capacity.total),
         "started_at": _time(worker.started_at),
         "seen_at": _time(worker.seen_at),
     }

@@ -188,6 +188,10 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
         "ALTER TABLE fairlane_schedules ADD copy_of {name} NULL",
         "ALTER TABLE fairlane_jobs ADD progress {text} NULL",
     ),
+    3: (
+        "CREATE INDEX fairlane_jobs_first"
+        " ON fairlane_jobs (state, lane, priority DESC, due_at, sequence)",
+    ),
 }
 
 SCHEMA_VERSION: Final = max(MIGRATIONS)

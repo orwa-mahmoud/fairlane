@@ -3,8 +3,9 @@
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
-from fairlane.domain.jobs.entities import JobEvent, Lane
+from fairlane.domain.jobs.entities import JobEvent
 from fairlane.domain.jobs.ports import PoolUsage
+from fairlane.domain.scheduling.capacity import Capacity
 from fairlane.domain.scheduling.ports import WaitReason
 from fairlane.domain.scheduling.resources import Resources
 
@@ -18,7 +19,7 @@ class JobReference:
     owner: str | None
     correlation_id: str | None
     kind: str
-    lane: Lane
+    lane: str
     attempt: int
 
 
@@ -51,14 +52,13 @@ class WorkerSampled:
     """A worker's load, at every report."""
 
     worker: str
-    role: str
     running: int
-    used: Mapping[Lane, Resources]
-    usable: Resources
+    used: Mapping[str, Resources]
+    capacity: Capacity
     pool: PoolUsage
-    waiting: Mapping[tuple[Lane, WaitReason], int]
+    waiting: Mapping[tuple[str, WaitReason], int]
     """Jobs passed over in the last scheduling round, out of those that round looked at."""
-    oldest_wait_seconds: Mapping[Lane, float]
+    oldest_wait_seconds: Mapping[str, float]
     """How long the oldest job each lane's last round looked at has been ready."""
     wakeups_degraded: bool
     events_dropped: int

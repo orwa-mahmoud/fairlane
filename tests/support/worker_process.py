@@ -21,7 +21,7 @@ from fairlane import (
     Settings,
     Worker,
 )
-from support.workers import role
+from support.workers import own
 
 LEASE_SECONDS = 1.0
 SETTINGS = Settings(lease_seconds=LEASE_SECONDS, poll_seconds=0.05, drain_seconds=5)
@@ -79,10 +79,10 @@ async def send_once(context: JobContext, payload: Task) -> int:
 
 async def main(url: str, registry: str, tenant_limit: str = "") -> None:
     chosen: JobRegistry = import_module(registry).jobs
-    limits = {Lane.STANDARD: int(tenant_limit)} if tenant_limit else {}
+    limits: dict[str, int] = {Lane.STANDARD: int(tenant_limit)} if tenant_limit else {}
     policy = SchedulingPolicy(tenant_limits=limits)
     async with Client.connect(url, settings=SETTINGS) as client:
-        await Worker(client, chosen, role=role(processes=2), policy=policy).run()
+        await Worker(client, chosen, settings=own(client, compute_max=2), policy=policy).run()
 
 
 if __name__ == "__main__":

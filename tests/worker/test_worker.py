@@ -19,19 +19,15 @@ from fairlane import (
     JobRegistry,
     JobState,
     Progress,
-    Resources,
     Settings,
     Worker,
 )
 from fairlane.application import progress
-from fairlane.domain.jobs.entities import Lane
-from fairlane.domain.scheduling.budget import WorkerBudget
-from fairlane.domain.scheduling.roles import WorkerRole
 from fairlane.errors import InvalidJobError, StoreBusyError
 from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 from support.databases import SqliteDatabase
 from support.jobs import Message
-from support.workers import DEADLINE_SECONDS, eventually, finished, role, running, until
+from support.workers import DEADLINE_SECONDS, eventually, finished, own, running, until
 
 BLOCKED = 20
 
@@ -84,7 +80,7 @@ async def test_blocked_handlers_hold_no_connection(shared: Client, pool: SqliteP
         await release.wait()
         return await context.read(count)
 
-    async with running(shared, jobs, role=role(tasks=BLOCKED)):
+    async with running(shared, jobs, jobs_at_once=BLOCKED):
         submitted = [
             await shared.enqueue(call_out, Order(number), tenant="acme")
             for number in range(BLOCKED)
@@ -271,26 +267,20 @@ async def test_waiting_block_lends_its_cpu_and_takes_it_back(shared: Client) -> 
     jobs = JobRegistry()
     order: list[str] = []
     second_ran = asyncio.Event()
-    whole_cpu = Resources(cpu_millicores=1000, memory_mib=10, tasks=1)
 
-    @jobs.job("first", Message, demand=whole_cpu)
+    @jobs.job("first", Message, cpu_millicores=1000, memory_mib=10)
     async def first(context: JobContext, payload: Message) -> None:
         async with context.waiting():
             await second_ran.wait()
         order.append("first resumed")
 
-    @jobs.job("second", Message, demand=whole_cpu)
+    @jobs.job("second", Message, cpu_millicores=1000, memory_mib=10)
     async def second(context: JobContext, payload: Message) -> None:
         second_ran.set()
         await asyncio.sleep(0)
         order.append("second done")
 
-    budget = WorkerBudget(
-        limit=Resources(cpu_millicores=1000, memory_mib=100, tasks=5),
-        overhead=Resources(),
-        headroom_percent=0,
-    )
-    async with running(shared, jobs, role=WorkerRole.dedicated(Lane.STANDARD, budget)):
+    async with running(shared, jobs, jobs_at_once=None, cpu_millicores=1000, memory_mib=100):
         one = await shared.enqueue(first, Message("a"), tenant="acme")
         two = await shared.enqueue(second, Message("b"), tenant="acme")
         await finished(shared, one.job_id)
@@ -310,7 +300,7 @@ async def test_cancelled_worker_returns_jobs_and_connections(
         await asyncio.Event().wait()
 
     submitted = await shared.enqueue(hang, Message("a"), tenant="acme")
-    task = asyncio.create_task(Worker(shared, jobs, role=role()).run())
+    task = asyncio.create_task(Worker(shared, jobs, settings=own(shared)).run())
     await started.wait()
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
@@ -371,7 +361,7 @@ async def test_sustained_load_does_not_hold_up_cancellation_and_schedules(
         endless = await client.enqueue(long, Order(0), tenant="acme")
         for number in range(3000):
             await client.enqueue(short, Order(number), tenant="flood")
-        async with running(client, jobs, role=role(tasks=10)):
+        async with running(client, jobs, jobs_at_once=10):
             await started.wait()
             await client.cancel(endless.job_id, tenant="acme", actor="orla")
             job = await finished(client, endless.job_id)

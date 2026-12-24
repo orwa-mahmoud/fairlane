@@ -9,7 +9,7 @@ from fairlane import Client, JobState, Settings, Worker
 from support.databases import Database
 from support.fault_jobs import Work, jobs, read_trace, repeatable
 from support.outage import breakable
-from support.workers import STANDARD_ROLE, eventually, finished
+from support.workers import eventually, finished, own
 
 pytestmark = pytest.mark.faults
 
@@ -33,7 +33,7 @@ async def test_worker_recovers_by_itself_after_an_outage(
             await client.enqueue(repeatable, Work(str(trace), 0.2), tenant="acme", ordering_key=key)
             for key in ("a", "a", "b", "b", None, None)
         ]
-        worker = Worker(worker_client, jobs, role=STANDARD_ROLE)
+        worker = Worker(worker_client, jobs, settings=own(worker_client))
         running = asyncio.create_task(worker.run())
         await eventually(lambda: len(read_trace(trace)) >= 3)
         for _ in range(OUTAGES):

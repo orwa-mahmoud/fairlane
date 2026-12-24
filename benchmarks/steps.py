@@ -23,7 +23,7 @@ from benchmarks.workloads import (
     working,
 )
 from fairlane import Client, JobState
-from fairlane.domain.scheduling.weighted_picker import WeightedPicker
+from fairlane.domain.scheduling.picker import Picker
 from fairlane.infrastructure.persistence.sql_base import SqlBase
 
 CALLS: Final = (
@@ -115,7 +115,7 @@ def _note(trial: Trial, watch: Stopwatch) -> None:
 def watched(client: Client, watch: Stopwatch) -> Iterator[None]:
     """Time what this client's store does and what the picker decides."""
     store: Any = client.store
-    decide = WeightedPicker.pick
+    decide = Picker.pick
 
     def pick(*arguments: Any) -> Any:
         with watch.timing("picker"):
@@ -125,7 +125,7 @@ def watched(client: Client, watch: Stopwatch) -> Iterator[None]:
     shared = type(store)._read_queue is SqlBase._read_queue
     sessions = [name for name in SESSIONS if name != "_read_queue" or not shared]
     with ExitStack() as stack:
-        stack.enter_context(patch.object(WeightedPicker, "pick", pick))
+        stack.enter_context(patch.object(Picker, "pick", pick))
         for name in CALLS:
             timed = _timed_call(name, getattr(store, name), watch)
             stack.enter_context(patch.object(store, name, timed))

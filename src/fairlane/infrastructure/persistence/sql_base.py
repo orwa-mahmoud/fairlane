@@ -159,7 +159,6 @@ def demand(row: Row) -> Resources:
     return Resources(
         cpu_millicores=row["cpu_millicores"],
         memory_mib=row["memory_mib"],
-        tasks=1,
         processes=row["processes"],
     )
 

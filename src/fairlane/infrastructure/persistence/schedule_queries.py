@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Literal
 
-from fairlane.domain.jobs.entities import All, Job, JobEvent, JobSubmission, Lane
+from fairlane.domain.jobs.entities import All, Job, JobEvent, JobSubmission
 from fairlane.domain.jobs.ports import OperatorAction, Submitted
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
@@ -321,7 +321,7 @@ def _job_values(schedule: Schedule) -> dict[str, object]:
         "kind": job.kind,
         "payload_version": job.payload_version,
         "payload": job.payload,
-        "lane": job.lane.value,
+        "lane": job.lane,
         "priority": job.priority,
         "cpu_millicores": job.demand.cpu_millicores,
         "memory_mib": job.demand.memory_mib,
@@ -353,7 +353,7 @@ def _schedule(row: Row) -> StoredSchedule:
         kind=row["kind"],
         payload=row["payload"],
         payload_version=row["payload_version"],
-        lane=Lane(row["lane"]),
+        lane=row["lane"],
         priority=row["priority"],
         demand=demand(row),
         max_attempts=row["max_attempts"],

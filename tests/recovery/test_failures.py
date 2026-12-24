@@ -27,7 +27,7 @@ from fairlane.errors import (
 )
 from support.databases import Database, SqliteDatabase
 from support.jobs import Message
-from support.workers import STANDARD_ROLE, eventually, finished, running
+from support.workers import eventually, finished, own, running
 
 AT_ONCE = RetryPolicy(first_delay_seconds=0)
 type Handler = Callable[[JobContext], Awaitable[None]]
@@ -212,7 +212,7 @@ async def test_shutdown_drains_then_returns_the_rest_uncounted(database: Databas
     async with Client.connect(database.url, settings=settings) as client:
         await client.migrate()
         quick = await client.enqueue(task, Message("a"), tenant="acme")
-        worker = Worker(client, jobs, role=STANDARD_ROLE)
+        worker = Worker(client, jobs, settings=own(client))
         run = asyncio.create_task(worker.run())
         await started.wait()
         slow = await client.enqueue(task, Message("b"), tenant="acme")

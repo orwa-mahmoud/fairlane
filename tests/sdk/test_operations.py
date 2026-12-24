@@ -4,8 +4,7 @@ import logging
 
 import pytest
 
-from fairlane import Client, WorkerHealth
-from fairlane.domain.jobs.entities import Lane
+from fairlane import Client, Settings, WorkerHealth
 from fairlane.domain.jobs.ports import JobStore
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.workers import WorkerReport
@@ -19,17 +18,14 @@ from support.workers import running, until
 async def test_silent_worker_is_reported_as_lost_and_later_forgotten(
     store: JobStore, clock: ManualClock
 ) -> None:
-    room = Resources(cpu_millicores=100, memory_mib=100, tasks=2)
-
     def report(name: str) -> WorkerReport:
         return WorkerReport(
             name=name,
-            role="shared",
             running=0,
             stopping=False,
-            usable=room,
-            guarantees={Lane.STANDARD: Resources()},
+            capacity=Settings().capacity,
             used={},
+            used_by_compute=Resources(),
             tenant_limits={},
             kinds=[],
         )

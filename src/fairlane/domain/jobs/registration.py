@@ -8,9 +8,10 @@ from typing import Any, Concatenate, cast, get_type_hints, overload
 from fairlane._numbers import is_positive
 from fairlane.domain.jobs.codec import Codec
 from fairlane.domain.jobs.context import ComputeContext, JobContext
-from fairlane.domain.jobs.entities import DEFAULT_DEMAND, JobSubmission, Lane, Profile
+from fairlane.domain.jobs.entities import JobSubmission, Lane, Profile
 from fairlane.domain.jobs.operations import Access, Operation
 from fairlane.domain.jobs.policies import RetryPolicy
+from fairlane.domain.scheduling.capacity import Capacity
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import ConfigurationError, UnknownJobError
 
@@ -31,18 +32,34 @@ class JobOptions:
     """The version of the payload's shape. Register a new one beside the old one."""
     profile: Profile
     """Whether the handler is async or computes in a process of its own."""
-    lane: Lane
-    """The service class the job runs in."""
+    lane: str
+    """The lane the job runs in: a built-in one or one of your own."""
     priority: int
     """From -100 to 100. ``enqueue`` can choose another for one job."""
-    demand: Resources
-    """The CPU, memory and slots one job holds. The default depends on the profile."""
+    cpu_millicores: int | None
+    """The CPU one job needs, in thousandths of a core. Workers with CPU and memory require it."""
+    memory_mib: int | None
+    """The memory one job needs, in MiB. Workers with CPU and memory require it."""
     max_attempts: int
     """How often the job may be tried before it counts as failed."""
     retry: RetryPolicy
     """How long to wait between attempts."""
     timeout_seconds: float | None
     """The longest one attempt may take. None sets no limit."""
+
+    @property
+    def demand(self) -> Resources:
+        """What one job takes of a worker. CPU and memory are zero when they are not stated."""
+        return Resources(
+            cpu_millicores=self.cpu_millicores or 0,
+            memory_mib=self.memory_mib or 0,
+            processes=1 if self.profile is Profile.COMPUTE else 0,
+        )
+
+    @property
+    def states_resources(self) -> bool:
+        """Whether the job says how much CPU and memory it needs."""
+        return self.cpu_millicores is not None and self.memory_mib is not None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -77,9 +94,10 @@ class JobRegistry:
         *,
         version: int = 1,
         profile: Profile = Profile.IO,
-        lane: Lane = Lane.STANDARD,
+        lane: str = Lane.STANDARD.value,
         priority: int = 0,
-        demand: Resources | None = None,
+        cpu_millicores: int | None = None,
+        memory_mib: int | None = None,
         max_attempts: int = 3,
         retry: RetryPolicy = DEFAULT_RETRY,
         timeout_seconds: float | None = None,
@@ -96,7 +114,8 @@ class JobRegistry:
             profile=profile,
             lane=lane,
             priority=priority,
-            demand=demand or DEFAULT_DEMAND[profile],
+            cpu_millicores=cpu_millicores,
+            memory_mib=memory_mib,
             max_attempts=max_attempts,
             retry=retry,
             timeout_seconds=timeout_seconds,
@@ -122,12 +141,24 @@ class JobRegistry:
         )
 
     @property
-    def demands(self) -> tuple[tuple[str, Lane, Resources], ...]:
-        """The kind, lane and resources of every registered job."""
+    def options(self) -> tuple[JobOptions, ...]:
+        """The options of every registered job."""
+        return tuple(definition.options for definition in self._definitions.values())
+
+    def runnable(self, capacity: Capacity, profiles: Collection[Profile]) -> tuple[JobOptions, ...]:
+        """Return the jobs that a worker could run if it had nothing else to do."""
         return tuple(
-            (options.kind, options.lane, options.demand)
-            for options in (definition.options for definition in self._definitions.values())
+            options
+            for options in self.options
+            if options.profile in profiles
+            and options.lane in capacity.served
+            and not capacity.never(options.lane, options.demand)
         )
+
+    @property
+    def demands(self) -> tuple[tuple[str, str, Resources], ...]:
+        """The kind, lane and resources of every registered job."""
+        return tuple((options.kind, options.lane, options.demand) for options in self.options)
 
     def reads(self, name: str) -> "OperationRegistration":
         """Register a function that reads through a connection it is lent."""
@@ -158,13 +189,14 @@ class JobRegistry:
             payload="",
             payload_version=options.version,
             priority=options.priority,
-            demand=options.demand,
+            lane=options.lane,
             max_attempts=options.max_attempts,
         )
-        if (options.demand.processes == 1) != (options.profile is Profile.COMPUTE):
+        stated = [a for a in (options.cpu_millicores, options.memory_mib) if a is not None]
+        if len(stated) == 1 or any(type(amount) is not int or amount < 1 for amount in stated):
             raise ConfigurationError(
-                f"Job {options.kind!r} must use one process slot if it is a compute job "
-                "and none if it is an I/O job."
+                f"Job {options.kind!r} must state cpu_millicores and memory_mib together, "
+                "each as a whole number of at least 1."
             )
         if options.timeout_seconds is not None and not is_positive(options.timeout_seconds):
             raise ConfigurationError(f"Job {options.kind!r} needs a timeout greater than zero.")

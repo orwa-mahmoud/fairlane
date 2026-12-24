@@ -74,7 +74,7 @@ class Metrics:
         if kind not in self._kinds and len(self._kinds) >= MOST_KINDS:
             kind = OTHER
         self._kinds.add(kind)
-        return (("kind", kind), ("lane", event.job.lane.value))
+        return (("kind", kind), ("lane", event.job.lane))
 
     def _lines(self) -> Iterator[str]:
         for name, counts in (
@@ -103,7 +103,7 @@ class Metrics:
             "fairlane_reserved",
             "gauge",
             [
-                ((*w, ("lane", lane.value), ("resource", d.value)), amount.amount(d))
+                ((*w, ("lane", lane), ("resource", d.value)), amount.amount(d))
                 for w, s in samples
                 for lane, amount in s.used.items()
                 for d in Dimension
@@ -113,7 +113,7 @@ class Metrics:
             "fairlane_capacity",
             "gauge",
             [
-                ((*w, ("resource", d.value)), s.usable.amount(d))
+                ((*w, ("resource", d.value)), s.capacity.total.amount(d))
                 for w, s in samples
                 for d in Dimension
             ],
@@ -122,7 +122,7 @@ class Metrics:
             "fairlane_waiting_jobs",
             "gauge",
             [
-                ((*w, ("lane", lane.value), ("reason", reason.value)), count)
+                ((*w, ("lane", lane), ("reason", reason.value)), count)
                 for w, s in samples
                 for (lane, reason), count in s.waiting.items()
             ],
@@ -131,7 +131,7 @@ class Metrics:
             "fairlane_oldest_wait_seconds",
             "gauge",
             [
-                ((*w, ("lane", lane.value)), age)
+                ((*w, ("lane", lane)), age)
                 for w, s in samples
                 for lane, age in s.oldest_wait_seconds.items()
             ],

@@ -19,9 +19,8 @@ from fairlane import (
     Metrics,
     Profile,
     Resources,
+    Settings,
     Worker,
-    WorkerBudget,
-    WorkerRole,
 )
 
 jobs = JobRegistry()
@@ -42,25 +41,25 @@ class Question:
     Report,
     profile=Profile.COMPUTE,
     lane=Lane.HEAVY,
-    demand=Resources(cpu_millicores=1000, memory_mib=128, tasks=1, processes=1),
+    cpu_millicores=1000,
+    memory_mib=128,
 )
 def build_report(context: ComputeContext, report: Report) -> float:
     """Run in a child process, where it cannot hold up the event loop."""
     return sum(math.sqrt(number) for number in range(report.size))
 
 
-@jobs.job("reply", Question, lane=Lane.INTERACTIVE)
+@jobs.job("reply", Question, lane=Lane.INTERACTIVE, cpu_millicores=50, memory_mib=32)
 async def reply(context: JobContext, question: Question) -> str:
     return f"You asked: {question.text}"
 
 
 async def main(path: str) -> None:
-    limit = Resources(cpu_millicores=4000, memory_mib=2048, tasks=20, processes=2)
-    role = WorkerRole.shared(WorkerBudget(limit=limit))
+    settings = Settings(cpu_millicores=4000, memory_mib=2048, compute_max="50%")
     host = Resources(cpu_millicores=4000, memory_mib=4096)
-    Deployment(host=host, workers=[(role, 1)]).require_room_for(jobs.demands)
+    Deployment(host=host, workers=[(settings.capacity, 1)]).require_room_for(jobs.demands)
 
-    async with Client.connect(f"sqlite:///{path}") as client:
+    async with Client.connect(f"sqlite:///{path}", settings=settings) as client:
         await client.migrate()
         await client.schedule(
             build_report,
@@ -71,7 +70,7 @@ async def main(path: str) -> None:
             zone="UTC",
         )
         metrics = Metrics()
-        worker = Worker(client, jobs, role=role, observers=[metrics])
+        worker = Worker(client, jobs, observers=[metrics])
         running = asyncio.create_task(worker.run())
 
         report = await client.enqueue(build_report, Report(20_000_000), tenant="acme")

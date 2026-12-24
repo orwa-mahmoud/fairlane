@@ -13,13 +13,11 @@ from pathlib import Path
 from typing import Final
 
 from fairlane.cli import output
-from fairlane.domain.jobs.entities import ALL, All, Job, JobState, Lane, Resolution
+from fairlane.configuration.settings import Settings
+from fairlane.domain.jobs.entities import ALL, All, Job, JobState, Resolution
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.jobs.retention import Retention
 from fairlane.domain.schedules.recurrence import Recurrence, preview
-from fairlane.domain.scheduling.budget import WorkerBudget
-from fairlane.domain.scheduling.resources import Resources
-from fairlane.domain.scheduling.roles import WorkerRole
 from fairlane.errors import ConfigurationError, JobNotFoundError, StaleJobError
 from fairlane.sdk.client import Client
 from fairlane.sdk.documents import (
@@ -53,6 +51,9 @@ class Answer:
     succeeded: bool = True
 
 
+WORKER_SETTINGS = ("jobs_at_once", "cpu_millicores", "memory_mib", "lanes", "compute_max")
+"""The settings that the worker command takes as options, which win over the environment."""
+
 type Command = Callable[[Client, Namespace], Awaitable[Answer]]
 
 
@@ -68,18 +69,9 @@ async def check(client: Client, _: Namespace) -> Answer:
 
 async def work(client: Client, arguments: Namespace) -> Answer:
     """Run a worker until the process is told to stop."""
-    limit = Resources(
-        cpu_millicores=arguments.cpu_millicores,
-        memory_mib=arguments.memory_mib,
-        tasks=arguments.tasks,
-        processes=arguments.processes,
-    )
-    budget = WorkerBudget(limit=limit)
-    if arguments.role == "shared":
-        role = WorkerRole.shared(budget)
-    else:
-        role = WorkerRole.dedicated(Lane(arguments.role), budget)
-    worker = Worker(client, load_registry(arguments.jobs), role=role, name=arguments.name)
+    given = {name: getattr(arguments, name) for name in WORKER_SETTINGS}
+    settings = Settings.load(**{name: value for name, value in given.items() if value is not None})
+    worker = Worker(client, load_registry(arguments.jobs), settings=settings, name=arguments.name)
     running = asyncio.create_task(worker.run())
 
     def stop() -> None:
@@ -284,10 +276,13 @@ async def list_workers(client: Client, _: Namespace) -> Answer:
     workers = await client.workers()
     documents = [worker_document(worker) for worker in workers]
     rows = [
-        {**document, "load": output.load_text(worker.report.total_used, worker.report.usable)}
+        {
+            **document,
+            "load": output.load_text(worker.report.total_used, worker.report.capacity.total),
+        }
         for document, worker in zip(documents, workers, strict=True)
     ]
-    columns = ("name", "role", "health", "running", "load", "seen_at")
+    columns = ("name", "mode", "health", "running", "load", "seen_at")
     return Answer({"workers": documents}, output.table(rows, columns))
 
 

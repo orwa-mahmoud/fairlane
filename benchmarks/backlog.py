@@ -7,14 +7,13 @@ from typing import Final
 
 from benchmarks.measure import Trial, measured
 from benchmarks.workloads import Site
-from fairlane import Client, JobState, Lane, Resources
+from fairlane import Client, JobState, Lane
 from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.ports import Settlement, WorkFilter
 from support.databases import Database
 
 ROUNDS: Final = 20
-ROOM: Final = Resources(cpu_millicores=4000, memory_mib=4096, tasks=1, processes=1)
-WORK: Final = WorkFilter(lanes=dict.fromkeys(Lane, ROOM), kinds=[("wait", 1)])
+WORK: Final = WorkFilter(lanes=list(Lane), kinds=[[("wait", 1)]])
 
 ONE_TENANT: Final = "one tenant"
 

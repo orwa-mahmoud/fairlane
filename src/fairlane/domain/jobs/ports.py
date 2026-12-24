@@ -15,7 +15,6 @@ from fairlane.domain.jobs.entities import (
     Job,
     JobState,
     JobSubmission,
-    Lane,
     Progress,
     Resolution,
     validate_name,
@@ -26,7 +25,6 @@ from fairlane.domain.jobs.operations import Operation
 from fairlane.domain.jobs.retention import RetentionStore
 from fairlane.domain.schedules.ports import ScheduleStore
 from fairlane.domain.scheduling.ports import Candidate
-from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.workers import WorkerStore
 from fairlane.errors import InvalidJobError
 
@@ -53,10 +51,15 @@ class Submitted:
 class WorkFilter:
     """The jobs one worker could run."""
 
-    lanes: Mapping[Lane, Resources]
-    """The lanes it serves, each with the most that one job there may need."""
-    kinds: Sequence[tuple[str, int]]
-    """The job kinds and payload versions it has handlers for."""
+    lanes: Sequence[str]
+    """The lanes it serves."""
+    kinds: Sequence[Sequence[tuple[str, int]]]
+    """The job kinds and payload versions it runs, in groups.
+
+    Each group is looked up on its own, so a long line of one hides nothing of another."""
+    by_tenant: bool = False
+    """Whether tenants take turns. Otherwise the jobs that come first are found over all tenants.
+    """
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -65,8 +68,8 @@ class ReadyWork:
 
     now: datetime
     candidates: Sequence[Candidate]
-    running: Mapping[tuple[str | None, Lane], int]
-    last_started: Mapping[tuple[str | None, Lane], datetime]
+    running: Mapping[tuple[str | None, str], int]
+    last_started: Mapping[tuple[str | None, str], datetime]
     next_due_at: datetime | None
     """When the next delayed job becomes ready, if any is stored."""
 
@@ -264,7 +267,7 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         """Return the job that must finish before ``job`` because they share an ordering key."""
         ...
 
-    async def running_jobs(self, *, tenant: str | None, lane: Lane) -> int:
+    async def running_jobs(self, *, tenant: str | None, lane: str) -> int:
         """Count the jobs a tenant is running in one lane, on all workers."""
         ...
 
@@ -286,7 +289,7 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         *,
         owner: str,
         lease_seconds: float,
-        tenant_limits: Mapping[Lane, int] | None = None,
+        tenant_limits: Mapping[str, int] | None = None,
         ended: Collection[str] = (),
     ) -> Mapping[str, Job]:
         """Start an attempt of each job in one write. Jobs missing from the answer did not start.

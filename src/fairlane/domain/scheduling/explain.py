@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Final
 
 from fairlane.domain.jobs.entities import Job, JobState
-from fairlane.domain.scheduling.budget import WorkerBudget
+from fairlane.domain.scheduling.picker import Picker
 from fairlane.domain.scheduling.ports import (
     Candidate,
     SchedulingPolicy,
@@ -14,14 +14,14 @@ from fairlane.domain.scheduling.ports import (
     WaitReason,
     WorkerLoad,
 )
-from fairlane.domain.scheduling.resources import Dimension, Resources
-from fairlane.domain.scheduling.roles import WorkerRole
-from fairlane.domain.scheduling.weighted_picker import WeightedPicker
+from fairlane.domain.scheduling.resources import Dimension
 from fairlane.domain.workers import WorkerReport
 
 _CLOSEST_FIRST: Final = (
     WaitReason.QUEUED,
     WaitReason.TENANT_LIMIT,
+    WaitReason.LANE_LIMIT,
+    WaitReason.COMPUTE_LIMIT,
     WaitReason.BUSY,
     WaitReason.PROTECTED,
     WaitReason.UNSCHEDULABLE,
@@ -34,7 +34,9 @@ _MEANING: Final = {
     WaitReason.QUEUED: "Nothing prevents it. Work whose turn comes first starts before it.",
     WaitReason.TENANT_LIMIT: "The limit of running jobs for each tenant in this lane is reached.",
     WaitReason.BUSY: "Every worker that could run it is full.",
-    WaitReason.PROTECTED: "The room that is free is guaranteed to other lanes.",
+    WaitReason.PROTECTED: "The room that is free is kept for other lanes.",
+    WaitReason.LANE_LIMIT: "Its lane already uses the most it may.",
+    WaitReason.COMPUTE_LIMIT: "Calculation jobs already use the most they may.",
     WaitReason.UNSCHEDULABLE: "It needs more than any running worker can give its lane. "
     "Start a larger worker or cancel it.",
     WaitReason.NO_HANDLER: "No running worker has a handler for its kind and payload version.",
@@ -88,24 +90,25 @@ def explain(
 def _ask(job: Job, worker: WorkerReport, tenant_running: int) -> Wait:
     """Ask one worker's scheduler about this job alone."""
     submission = job.submission
-    budget = WorkerBudget(limit=worker.usable, overhead=Resources(), headroom_percent=0)
-    role = WorkerRole(name=worker.role, budget=budget, guarantees=worker.guarantees)
     policy = SchedulingPolicy(tenant_limits=worker.tenant_limits)
     candidate = Candidate(
         job_id=job.id,
         sequence=job.sequence,
         tenant=submission.tenant,
+        kind=submission.kind,
+        payload_version=submission.payload_version,
         lane=submission.lane,
         demand=submission.demand,
         ready_at=job.due_at,
     )
     load = WorkerLoad(
         now=job.due_at,
-        free=worker.usable - worker.total_used,
+        free=worker.capacity.total - worker.total_used,
         used=worker.used,
+        used_by_compute=worker.used_by_compute,
         running={(submission.tenant, submission.lane): tenant_running},
     )
-    wait = WeightedPicker(role, policy).pick([candidate], load).waits.get(job.id)
+    wait = Picker(worker.capacity, policy).pick([candidate], load).waits.get(job.id)
     if wait is not None and wait.reason in (WaitReason.UNSERVED_LANE, WaitReason.UNSCHEDULABLE):
         return wait
     if (submission.kind, submission.payload_version) not in worker.kinds:

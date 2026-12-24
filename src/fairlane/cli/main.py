@@ -15,7 +15,7 @@ from typing import Final
 from fairlane.bootstrap.backends import BACKEND_DRIVERS, REDIS_DRIVER, WEB_SERVER, parse_backend
 from fairlane.cli import commands
 from fairlane.cli.output import as_json
-from fairlane.domain.jobs.entities import JobState, Lane, Resolution
+from fairlane.domain.jobs.entities import JobState, Resolution
 from fairlane.domain.jobs.ports import LARGEST_PAGE
 from fairlane.domain.jobs.retention import Retention
 from fairlane.errors import (
@@ -32,7 +32,6 @@ from fairlane.errors import (
     UnknownJobError,
 )
 from fairlane.sdk.client import Client
-from fairlane.sdk.worker import DEFAULT_LIMIT
 from fairlane.ui.live import Live
 
 DATABASE_VARIABLE: Final = "FAIRLANE_DATABASE_URL"
@@ -154,28 +153,18 @@ def _add(group: "Group", name: str, run: commands.Command, summary: str) -> Argu
 def _add_worker(group: "Group") -> None:
     worker = _add(group, "worker", commands.work, "run jobs until stopped")
     worker.add_argument("jobs", metavar="MODULE:REGISTRY", help=REGISTRY_HELP)
-    worker.add_argument(
-        "--role", default="shared", choices=["shared", *Lane], help="serve every lane or only one"
-    )
     worker.add_argument("--name", help="defaults to the host, the process and a random part")
-    limits = worker.add_argument_group("limits", "set these to what the container may use")
-    limits.add_argument(
-        "--cpu-millicores",
-        type=int,
-        default=DEFAULT_LIMIT.cpu_millicores,
-        help="thousandths of a CPU core",
+    room = worker.add_argument_group(
+        "what may run at once", "a number of jobs, or CPU and memory. 50 jobs when nothing is set"
     )
-    limits.add_argument(
-        "--memory-mib", type=int, default=DEFAULT_LIMIT.memory_mib, help="memory in MiB"
+    room.add_argument("--jobs-at-once", type=int, help="jobs that run at once, first in, first out")
+    room.add_argument("--cpu-millicores", type=int, help="thousandths of a CPU core for the jobs")
+    room.add_argument("--memory-mib", type=int, help="memory for the jobs in MiB")
+    room.add_argument(
+        "--lanes", help="what lanes get, such as replies:10-60,emails or replies:20%%-100%%"
     )
-    limits.add_argument(
-        "--tasks", type=int, default=DEFAULT_LIMIT.tasks, help="jobs that may run at once"
-    )
-    limits.add_argument(
-        "--processes",
-        type=int,
-        default=DEFAULT_LIMIT.processes,
-        help="compute jobs that may run at once",
+    room.add_argument(
+        "--compute-max", help="the most calculation jobs, such as 2 or 50%% of the CPU and memory"
     )
 
 

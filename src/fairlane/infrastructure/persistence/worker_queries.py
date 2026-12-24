@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from dataclasses import asdict
 from typing import Any, Final
 
-from fairlane.domain.jobs.entities import Lane
+from fairlane.domain.scheduling.capacity import Capacity, LaneRoom, Mode
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.workers import StoredWorker, WorkerHealth, WorkerReport
 from fairlane.infrastructure.persistence.schema import from_micros
@@ -86,29 +86,48 @@ def _worker(row: Row, now: int) -> StoredWorker:
 
 def _document(report: WorkerReport) -> dict[str, Any]:
     return {
-        "role": report.role,
         "running": report.running,
         "stopping": report.stopping,
-        "usable": asdict(report.usable),
-        "guarantees": {lane.value: asdict(room) for lane, room in report.guarantees.items()},
-        "used": {lane.value: asdict(room) for lane, room in report.used.items()},
-        "tenant_limits": {lane.value: limit for lane, limit in report.tenant_limits.items()},
+        "capacity": asdict(report.capacity),
+        "used": {lane: asdict(amount) for lane, amount in report.used.items()},
+        "used_by_compute": asdict(report.used_by_compute),
+        "tenant_limits": dict(report.tenant_limits),
         "kinds": [list(kind) for kind in report.kinds],
     }
 
 
 def _report(name: str, document: dict[str, Any]) -> WorkerReport:
-    def by_lane(field: str) -> dict[Lane, Resources]:
-        return {Lane(lane): Resources(**room) for lane, room in document[field].items()}
-
     return WorkerReport(
         name=name,
-        role=document["role"],
         running=document["running"],
         stopping=document["stopping"],
-        usable=Resources(**document["usable"]),
-        guarantees=by_lane("guarantees"),
-        used=by_lane("used"),
-        tenant_limits={Lane(lane): limit for lane, limit in document["tenant_limits"].items()},
+        capacity=_capacity(document),
+        used={lane: Resources(**amount) for lane, amount in document["used"].items()},
+        used_by_compute=Resources(**document.get("used_by_compute", {})),
+        tenant_limits=document["tenant_limits"],
         kinds=[(kind, version) for kind, version in document["kinds"]],
     )
+
+
+def _capacity(document: dict[str, Any]) -> Capacity:
+    if "capacity" not in document:  # Left by a worker of release 0.1.
+        guarantees = document["guarantees"].items()
+        return Capacity(
+            mode=Mode.WEIGHTED,
+            total=Resources(**document["usable"]),
+            lanes={lane: LaneRoom(kept=Resources(**kept)) for lane, kept in guarantees},
+        )
+    stored = document["capacity"]
+    return Capacity(
+        mode=Mode(stored["mode"]),
+        total=Resources(**stored["total"]),
+        lanes={
+            lane: LaneRoom(kept=Resources(**room["kept"]), most=_most(room["most"]))
+            for lane, room in stored["lanes"].items()
+        },
+        compute_most=_most(stored["compute_most"]),
+    )
+
+
+def _most(amount: dict[str, int] | None) -> Resources | None:
+    return None if amount is None else Resources(**amount)

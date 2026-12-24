@@ -14,7 +14,7 @@ from fairlane import Client, JobContext, JobRegistry, JobState, Settings
 from fairlane.errors import ConfigurationError
 from support.jobs import Message, registry, reply
 from support.postgres import PostgresDatabase
-from support.workers import eventually, finished, role, running
+from support.workers import eventually, finished, running
 
 BLOCKED = 20
 # Nothing here depends on polling, so a lost notification shows as a timeout.
@@ -38,7 +38,7 @@ async def worker_client(database: PostgresDatabase, pool: Any) -> AsyncIterator[
 async def test_commit_wakes_another_process_and_rollback_does_not(
     client: Client, worker_client: Client, database: PostgresDatabase
 ) -> None:
-    async with running(worker_client, registry, role=role()):
+    async with running(worker_client, registry):
         rolled_back = await database.begin()
         ghost = await client.enqueue(
             reply, Message("a"), tenant="acme", connection=rolled_back.connection
@@ -59,7 +59,7 @@ async def test_commit_wakes_another_process_and_rollback_does_not(
 async def test_listener_finds_work_committed_while_it_was_away(
     client: Client, worker_client: Client, database: PostgresDatabase
 ) -> None:
-    async with running(worker_client, registry, role=role()):
+    async with running(worker_client, registry):
         first = await client.enqueue(reply, Message("a"), tenant="acme")
         await finished(client, first.job_id)
         await database.rows(
@@ -87,7 +87,7 @@ async def test_id_read_with_asyncpg_reaches_the_handler(worker_client: Client, p
         return returned
 
     order_id = await pool.fetchval("SELECT gen_random_uuid()")
-    async with running(worker_client, jobs, role=role()):
+    async with running(worker_client, jobs):
         submitted = await worker_client.enqueue(ship, Order(order_id), tenant="acme")
         job = await finished(worker_client, submitted.job_id)
     assert received == [order_id]
@@ -112,7 +112,7 @@ async def test_blocked_handlers_hold_no_connection(worker_client: Client, pool: 
         await release.wait()
         return value
 
-    async with running(worker_client, jobs, role=role(tasks=BLOCKED)):
+    async with running(worker_client, jobs, jobs_at_once=BLOCKED):
         submitted = [
             await worker_client.enqueue(call_out, Message("a"), tenant="acme")
             for _ in range(BLOCKED)

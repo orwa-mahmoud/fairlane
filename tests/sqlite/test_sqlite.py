@@ -109,7 +109,7 @@ async def test_queue_operations_never_scan_the_backlog(
     store = open_store(database.url, Settings(), clock=clock)
     submission = JobSubmission(tenant="acme", kind="reply", payload="{}", ordering_key="chat")
     submitted = await store.enqueue(submission)
-    work = WorkFilter(lanes={Lane.STANDARD: submission.demand}, kinds=[("reply", 1)])
+    work = WorkFilter(lanes=[Lane.STANDARD], kinds=[[("reply", 1)]])
     await store.ready(work)
     job = await claim_one(store, submitted.job_id, tenant_limits={Lane.STANDARD: 1})
     assert job is not None

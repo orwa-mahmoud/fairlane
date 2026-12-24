@@ -1,6 +1,7 @@
 """Claiming, ordering and fencing, on every database."""
 
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -15,15 +16,14 @@ from fairlane.domain.jobs.ports import (
     Settlement,
     WorkFilter,
 )
-from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import InvalidTransitionError, StoreError
 from fairlane.infrastructure.persistence.sql_store import SqlStore
 from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import Database
 
-LARGE = Resources(cpu_millicores=4000, memory_mib=4096, tasks=1, processes=1)
-EVERYTHING = WorkFilter(lanes=dict.fromkeys(Lane, LARGE), kinds=[("reply", 1)])
+EVERYTHING = WorkFilter(lanes=list(Lane), kinds=[[("reply", 1)]])
+IN_TURNS = replace(EVERYTHING, by_tenant=True)
 LEASE = 30.0
 DONE = Settlement(state=JobState.SUCCEEDED, result="null")
 
@@ -330,14 +330,16 @@ async def test_flood_does_not_hide_small_tenants_or_old_jobs(store: JobStore) ->
     assert started.started_at == view.now
 
 
-async def test_jobs_this_worker_cannot_run_do_not_fill_the_view(store: JobStore) -> None:
+@pytest.mark.parametrize("by_tenant", [True, False])
+async def test_jobs_this_worker_cannot_run_do_not_fill_the_view(
+    store: JobStore, by_tenant: bool
+) -> None:
     for _ in range(10):
-        await add(store, demand=Resources(cpu_millicores=9000, memory_mib=1, tasks=1), priority=100)
         await add(store, payload_version=2, priority=100)
         await add(store, kind="unknown", priority=100)
         await add(store, lane=Lane.HEAVY, priority=100)
     runnable = await add(store)
-    work = WorkFilter(lanes={Lane.STANDARD: LARGE}, kinds=[("reply", 1)])
+    work = WorkFilter(lanes=[Lane.STANDARD], kinds=[[("reply", 1)]], by_tenant=by_tenant)
     assert await ready_ids(store, work) == [runnable]
 
 
@@ -347,7 +349,10 @@ async def test_running_job_cannot_settle_into_an_impossible_state(store: JobStor
         await settle_one(store, job, Settlement(state=JobState.SCHEDULED))
 
 
-async def test_long_and_blocked_conversations_hide_nothing(store: JobStore) -> None:
+@pytest.mark.parametrize("by_tenant", [True, False])
+async def test_long_and_blocked_conversations_hide_nothing(
+    store: JobStore, by_tenant: bool
+) -> None:
     """Pages full of blocked messages must not end the search."""
     for _ in range(3):
         await add(store, ordering_key="urgent", priority=90)
@@ -362,7 +367,7 @@ async def test_long_and_blocked_conversations_hide_nothing(store: JobStore) -> N
         await add(store, ordering_key="busy", priority=70)
     last = await add(store, ordering_key="last", priority=-50)
     plain = await add(store, priority=-60)
-    work = WorkFilter(lanes={Lane.STANDARD: LARGE}, kinds=[("reply", 1)])
+    work = WorkFilter(lanes=[Lane.STANDARD], kinds=[[("reply", 1)]], by_tenant=by_tenant)
     found = await ready_ids(store, work)
     # "long" is represented by its first message although seventy later ones are more urgent.
     assert {long, last, plain} <= set(found)
@@ -452,10 +457,10 @@ async def test_round_looks_at_the_tenants_that_waited_longest(
     latest = [await add(store, tenant="latest") for _ in range(2)]
     clock.advance(1)
     await settle_one(store, await claim(store, latest[0]), DONE)
-    view = await store.ready(EVERYTHING, room=100)
+    view = await store.ready(IN_TURNS, room=100)
     chosen = {candidate.job_id for candidate in view.candidates}
     assert (len(chosen), latest[1] in chosen) == (50, False)
     await store.claim(sorted(chosen), owner="w", lease_seconds=LEASE)
-    view = await store.ready(EVERYTHING, room=100)
+    view = await store.ready(IN_TURNS, room=100)
     assert {candidate.tenant for candidate in view.candidates} >= {"latest"}
     assert len(view.candidates) == 5

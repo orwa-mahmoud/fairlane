@@ -369,11 +369,11 @@ class PostgresStore(SqlStore):
     @override
     async def _waiting_tenants(self, session: Session, work: WorkFilter) -> list[Row]:
         """Collect the tenants one by one while they are few, which a deep queue does not slow."""
-        lanes = [lane.value for lane in work.lanes]
+        lanes = list(work.lanes)
         found = await session.rows(_FEW_TENANTS, lanes, TENANTS_PER_ROUND + 1)
         tenants = []
         for lane in work.lanes:
-            mine = [row for row in found if row["lane"] == lane.value]
+            mine = [row for row in found if row["lane"] == lane]
             if len(mine) > TENANTS_PER_ROUND:
                 mine = await self._longest_without_a_start(session, lane)
             tenants += mine
@@ -432,7 +432,7 @@ class PostgresStore(SqlStore):
             )
         )
         tenant = tenant_value(job.tenant)
-        await session.rows(statement, tenant, job.lane.value, *values, CHANNEL)
+        await session.rows(statement, tenant, job.lane, *values, CHANNEL)
 
     @override
     async def _announce(self, session: Session) -> None:

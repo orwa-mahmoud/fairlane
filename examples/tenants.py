@@ -1,4 +1,4 @@
-"""Let a second tenant pass a backlog of 100 jobs, on a worker with four slots.
+"""Let a second tenant pass a backlog of 100 jobs, on a worker with room for four.
 
 python examples/tenants.py tenants.sqlite3
 """
@@ -13,10 +13,8 @@ from fairlane import (
     JobContext,
     JobRegistry,
     JobState,
-    Resources,
+    Settings,
     Worker,
-    WorkerBudget,
-    WorkerRole,
 )
 
 jobs = JobRegistry()
@@ -27,7 +25,7 @@ class Export:
     number: int
 
 
-@jobs.job("export", Export)
+@jobs.job("export", Export, cpu_millicores=250, memory_mib=256)
 async def export(context: JobContext, data: Export) -> None:
     await asyncio.sleep(0.05)
 
@@ -38,8 +36,7 @@ async def main(path: str) -> None:
         for number in range(100):
             last = await client.enqueue(export, Export(number), tenant="acme")
 
-        four_slots = Resources(cpu_millicores=1000, memory_mib=1024, tasks=4)
-        worker = Worker(client, jobs, role=WorkerRole.shared(WorkerBudget(limit=four_slots)))
+        worker = Worker(client, jobs, settings=Settings(cpu_millicores=1000, memory_mib=1024))
         running = asyncio.create_task(worker.run())
 
         asked = time.monotonic()

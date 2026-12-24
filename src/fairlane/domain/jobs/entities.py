@@ -1,5 +1,6 @@
 """What a job is: the immutable submission and the state of its attempts."""
 
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, StrEnum
@@ -14,6 +15,12 @@ MAX_PRIORITY: Final = 100
 MAX_PERCENT: Final = 100
 MAX_PROGRESS_LENGTH: Final = 200
 
+_LANE_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+LANE_NAME_RULE: Final = (
+    "A lane's name has up to 64 letters, digits, '-', '_' and '.', "
+    "and starts with a letter or digit."
+)
+
 
 class All(Enum):
     """The type of ``ALL``."""
@@ -26,7 +33,7 @@ ALL: Final = All.ALL
 
 
 class Lane(StrEnum):
-    """The service class a job runs in. Priority never moves a job to another lane."""
+    """The lanes that every worker knows. Others can be added by name in ``Settings.lanes``."""
 
     INTERACTIVE = "interactive"
     """Somebody waits for the result."""
@@ -106,12 +113,6 @@ class Profile(StrEnum):
     """A plain function in a child process."""
 
 
-DEFAULT_DEMAND: Final = {
-    Profile.IO: Resources(cpu_millicores=50, memory_mib=32, tasks=1),
-    Profile.COMPUTE: Resources(cpu_millicores=1000, memory_mib=256, tasks=1, processes=1),
-}
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class JobSubmission:
     """Everything a caller decides about a job. It never changes after submission."""
@@ -127,12 +128,12 @@ class JobSubmission:
     """The input as JSON."""
     payload_version: int = 1
     """The version of the payload's shape, which selects the handler."""
-    lane: Lane = Lane.STANDARD
-    """The service class the job runs in."""
+    lane: str = Lane.STANDARD.value
+    """The lane the job runs in: a built-in one or one of your own."""
     priority: int = 0
     """From -100 to 100. Higher goes first among the jobs of one tenant in a lane."""
-    demand: Resources = DEFAULT_DEMAND[Profile.IO]
-    """The CPU, memory and slots the job holds while it runs."""
+    demand: Resources = field(default_factory=Resources)
+    """The CPU and memory the job states. Zero means that it states none."""
     max_attempts: int = 3
     """How often the job may be tried before it counts as failed."""
     due_at: datetime | None = None
@@ -155,8 +156,7 @@ class JobSubmission:
         _validate_count("payload_version", self.payload_version, minimum=1)
         _validate_count("max_attempts", self.max_attempts, minimum=1)
         _validate_count("priority", self.priority, minimum=-MAX_PRIORITY, maximum=MAX_PRIORITY)
-        if self.demand.tasks != 1 or self.demand.processes > 1:
-            raise InvalidJobError("A job uses exactly one task slot and at most one process slot.")
+        object.__setattr__(self, "lane", validate_lane(self.lane))
         if self.due_at is not None:
             object.__setattr__(self, "due_at", as_utc("due_at", self.due_at))
 
@@ -307,6 +307,18 @@ def validate_name(name: str, value: object, *, limit: int = MAX_NAME_LENGTH) -> 
         raise InvalidJobError(
             f"{name} must not start or end with spaces or contain control characters."
         )
+
+
+def is_lane_name(name: object) -> bool:
+    """Tell whether a lane can have this name."""
+    return isinstance(name, str) and _LANE_NAME.fullmatch(name) is not None
+
+
+def validate_lane(lane: str) -> str:
+    """Return the lane as plain text, or refuse a name that no worker could be told to serve."""
+    if not is_lane_name(lane):
+        raise InvalidJobError(f"The lane is {lane!r}. {LANE_NAME_RULE}")
+    return str(lane)
 
 
 def validate_tenant(tenant: str | None) -> None:

@@ -1,72 +1,35 @@
-"""How much a worker may use, and the ledger of what its jobs hold."""
+"""The ledger of what a worker's jobs hold."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
-from fairlane.domain.jobs.entities import Lane
-from fairlane.domain.scheduling.resources import Dimension, Resources
-from fairlane.errors import CapacityExceededError, ConfigurationError
-
-PERCENT = 100
-DEFAULT_OVERHEAD = Resources(cpu_millicores=100, memory_mib=128)
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WorkerBudget:
-    """A worker's share of its host.
-
-    ``limit`` is what the process may use in total. ``overhead`` is what the worker itself needs.
-    ``headroom_percent`` of the remaining CPU and memory stays free as a safety margin. Task and
-    process slots are hard caps, so idle async jobs cannot pile up without bound.
-    """
-
-    limit: Resources
-    """What the process may use in total. Match it to the container."""
-    overhead: Resources = DEFAULT_OVERHEAD
-    """What the worker itself needs."""
-    headroom_percent: int = 10
-    """The part of the remaining CPU and memory that stays free."""
-
-    def __post_init__(self) -> None:
-        if not 0 <= self.headroom_percent < PERCENT:
-            raise ConfigurationError("headroom_percent must be from 0 to 99.")
-        usable = self.usable
-        for dimension in (Dimension.CPU, Dimension.MEMORY, Dimension.TASKS):
-            if usable.amount(dimension) == 0:
-                raise ConfigurationError(
-                    f"The worker has no {dimension} left for jobs after its overhead and headroom."
-                )
-
-    @property
-    def usable(self) -> Resources:
-        """What jobs may reserve."""
-        remaining = self.limit - self.overhead
-        keep = PERCENT - self.headroom_percent
-        return Resources(
-            cpu_millicores=remaining.cpu_millicores * keep // PERCENT,
-            memory_mib=remaining.memory_mib * keep // PERCENT,
-            tasks=remaining.tasks,
-            processes=remaining.processes,
-        )
+from fairlane.domain.scheduling.capacity import Capacity
+from fairlane.domain.scheduling.ports import Candidate
+from fairlane.domain.scheduling.resources import Resources
+from fairlane.errors import CapacityExceededError
 
 
 @dataclass(slots=True)
 class _Reservation:
-    lane: Lane
-    demand: Resources
+    lane: str
+    cost: Resources
+    compute: bool
     cpu_held: bool = True
 
 
 class ResourceLedger:
-    """Tracks what running jobs hold on one worker.
+    """Tracks what running jobs hold on one worker, in what its mode counts.
 
-    Memory and slots stay reserved until a job has really ended. A job may hand back its CPU
+    Memory and places stay reserved until a job has really ended. A job may hand back its CPU
     while it waits on something outside the process, and must get it back before computing again.
     """
 
-    def __init__(self, usable: Resources) -> None:
-        self.usable = usable
+    def __init__(self, capacity: Capacity, *, smallest: Resources | None = None) -> None:
+        self.capacity = capacity
+        self._smallest = smallest or Resources()
+        """The least that any job of this worker needs."""
         self._reservations: dict[str, _Reservation] = {}
-        self._used = dict.fromkeys(Lane, Resources())
+        self._used = dict.fromkeys(capacity.lanes, Resources())
         self._cpu_queue: list[str] = []
 
     @property
@@ -77,22 +40,44 @@ class ResourceLedger:
         return total
 
     @property
-    def used_by_lane(self) -> dict[Lane, Resources]:
+    def used_by_lane(self) -> dict[str, Resources]:
         return dict(self._used)
+
+    @property
+    def used_by_compute(self) -> Resources:
+        """What calculation jobs hold."""
+        total = Resources()
+        for reservation in self._reservations.values():
+            if reservation.compute:
+                total += _held(reservation)
+        return total
+
+    @property
+    def places(self) -> int:
+        """How many of its smallest jobs the worker could start now."""
+        return self.capacity.places(self.free, self._smallest)
+
+    def places_beside(self, starting: Sequence[Candidate]) -> int:
+        """How many of its smallest jobs would still fit once these had started."""
+        free = self.free
+        for candidate in starting:
+            free -= self.capacity.cost(candidate.demand)
+        return self.capacity.places(free, self._smallest)
 
     @property
     def free(self) -> Resources:
         """What a new job may reserve. CPU that paused jobs are waiting for is spoken for."""
-        owed = sum(self._reservations[job].demand.cpu_millicores for job in self._cpu_queue)
-        return self.usable - self.used - Resources(cpu_millicores=owed)
+        owed = sum(self._reservations[job].cost.cpu_millicores for job in self._cpu_queue)
+        return self.capacity.total - self.used - Resources(cpu_millicores=owed)
 
-    def reserve(self, job_id: str, lane: Lane, demand: Resources) -> None:
-        """Hold ``demand`` for a job, or refuse without changing anything."""
-        shortage = demand.shortage(self.free)
+    def reserve(self, job_id: str, lane: str, demand: Resources) -> None:
+        """Hold what a job costs, or refuse without changing anything."""
+        cost = self.capacity.cost(demand)
+        shortage = cost.shortage(self.free)
         if shortage or job_id in self._reservations:
             raise CapacityExceededError(job_id, tuple(shortage))
-        self._reservations[job_id] = _Reservation(lane, demand)
-        self._used[lane] += demand
+        self._reservations[job_id] = _Reservation(lane, cost, demand.processes > 0)
+        self._used[lane] += cost
 
     def release(self, job_id: str) -> bool:
         """Free everything a job holds. Releasing it again changes nothing and returns False."""
@@ -118,8 +103,8 @@ class ResourceLedger:
             return True
         if job_id not in self._cpu_queue:
             self._cpu_queue.append(job_id)
-        unheld = self.usable.cpu_millicores - self.used.cpu_millicores
-        if self._cpu_queue[0] != job_id or reservation.demand.cpu_millicores > unheld:
+        unheld = self.capacity.total.cpu_millicores - self.used.cpu_millicores
+        if self._cpu_queue[0] != job_id or reservation.cost.cpu_millicores > unheld:
             return False
         self._cpu_queue.remove(job_id)
         self._used[reservation.lane] += _cpu(reservation)
@@ -129,9 +114,9 @@ class ResourceLedger:
 
 def _held(reservation: _Reservation) -> Resources:
     if reservation.cpu_held:
-        return reservation.demand
-    return reservation.demand - _cpu(reservation)
+        return reservation.cost
+    return reservation.cost - _cpu(reservation)
 
 
 def _cpu(reservation: _Reservation) -> Resources:
-    return Resources(cpu_millicores=reservation.demand.cpu_millicores)
+    return Resources(cpu_millicores=reservation.cost.cpu_millicores)

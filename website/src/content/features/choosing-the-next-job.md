@@ -39,6 +39,7 @@ A priority is a number from -100 to 100, so any function of yours can choose it 
 def urgency(order: Order) -> int:
     return 50 if order.express else 0
 
+
 await client.enqueue(
     pack,
     order,

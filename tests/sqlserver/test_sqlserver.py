@@ -14,7 +14,7 @@ from fairlane.infrastructure.persistence.sqlserver import SqlServerPool
 from support.claims import claim_one
 from support.jobs import Message, registry, reply
 from support.sqlserver import SqlServerDatabase
-from support.workers import eventually, finished, role, running
+from support.workers import eventually, finished, running
 
 BLOCKED = 20
 
@@ -166,7 +166,7 @@ async def test_blocked_handlers_hold_no_connection(
     settings = Settings(poll_seconds=0.1)
     async with Client.connect(database.url, pool=pool, settings=settings) as client:
         await client.migrate()
-        async with running(client, jobs, role=role(tasks=BLOCKED)):
+        async with running(client, jobs, jobs_at_once=BLOCKED):
             submitted = [
                 await client.enqueue(call_out, Message("a"), tenant="acme") for _ in range(BLOCKED)
             ]

@@ -8,7 +8,6 @@ import pytest
 from fairlane.domain.jobs.changes import ChangeFinder
 from fairlane.domain.jobs.entities import JobState, JobSubmission, Lane, Progress
 from fairlane.domain.jobs.ports import JobStore, OperatorAction, Settlement, WorkFilter
-from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import StoreBusyError
 from support.claims import claim_one, settle_one
 from support.clock import ManualClock
@@ -75,8 +74,7 @@ async def test_delayed_job_is_found_when_it_starts_to_wait(
     await finder.find()
     clock.advance(6)
     assert await found(finder) == []
-    room = Resources(cpu_millicores=4000, memory_mib=4096, tasks=1, processes=1)
-    await store.ready(WorkFilter(lanes={Lane.STANDARD: room}, kinds=[("reply", 1)]))
+    await store.ready(WorkFilter(lanes=[Lane.STANDARD], kinds=[[("reply", 1)]]))
     assert await found(finder) == [(job_id, JobState.WAITING)]
 
 

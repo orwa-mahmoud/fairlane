@@ -156,7 +156,7 @@ async def test_worker_is_listed_and_stops_on_a_signal(
 
     await until(is_listed)
     (shown,) = listed
-    assert (shown["name"], shown["role"], shown["health"]) == ("worker-1", "shared", "running")
+    assert (shown["name"], shown["mode"], shown["health"]) == ("worker-1", "fifo", "running")
     worker.send_signal(STOP_SIGNAL)
     async with asyncio.timeout(DEADLINE_SECONDS):
         out, _ = await worker.communicate()

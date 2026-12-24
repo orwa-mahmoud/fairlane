@@ -30,11 +30,12 @@ from fairlane.domain.jobs.entities import Job, JobEvent, JobState, Profile, Prog
 from fairlane.domain.jobs.operations import Operation, require_plain
 from fairlane.domain.jobs.policies import EVENT_OF_STATE
 from fairlane.domain.jobs.ports import JobStore, Settlement, Step, WorkFilter
-from fairlane.domain.jobs.registration import JobRegistry
+from fairlane.domain.jobs.registration import JobOptions, JobRegistry
 from fairlane.domain.scheduling.budget import ResourceLedger
+from fairlane.domain.scheduling.capacity import Capacity, Mode
+from fairlane.domain.scheduling.picker import Picker
 from fairlane.domain.scheduling.ports import SchedulingPolicy
-from fairlane.domain.scheduling.roles import WorkerRole
-from fairlane.domain.scheduling.weighted_picker import WeightedPicker
+from fairlane.domain.scheduling.resources import least
 from fairlane.domain.workers import WorkerReport
 from fairlane.errors import StoreError
 
@@ -67,14 +68,14 @@ class WorkerTiming:
 
 
 class WorkerRunner:
-    """Runs jobs for one role until it is stopped."""
+    """Runs jobs until it is stopped."""
 
     def __init__(
         self,
         *,
         store: JobStore,
         registry: JobRegistry,
-        role: WorkerRole,
+        capacity: Capacity,
         policy: SchedulingPolicy,
         timing: WorkerTiming,
         signal: WakeSignal,
@@ -87,7 +88,6 @@ class WorkerRunner:
     ) -> None:
         self.name = name
         self._store = store
-        self._role = role
         self._registry = registry
         self._timing = timing
         self._signal = signal
@@ -96,7 +96,11 @@ class WorkerRunner:
         self._transport = transport
         self._events = EventStream(observers)
         self._policy = policy
-        self._ledger = ResourceLedger(role.budget.usable)
+        runnable = registry.runnable(capacity, executors)
+        self._kinds = tuple(sorted((options.kind, options.version) for options in runnable))
+        self._ledger = ResourceLedger(
+            capacity, smallest=least(options.demand for options in runnable)
+        )
         self._capacity_freed = asyncio.Event()
         self.stopping = False
         self._upkeep_at = 0.0
@@ -115,13 +119,15 @@ class WorkerRunner:
         self._outcomes = OutcomeWriter(store)
         self._intake = Intake(
             store=store,
-            scheduler=WeightedPicker(role, policy),
+            scheduler=Picker(capacity, policy),
             ledger=self._ledger,
             policy=policy,
             work=WorkFilter(
-                lanes={lane: role.obtainable(lane) for lane in role.guarantees},
-                kinds=registry.kinds_for(executors),
+                lanes=capacity.served,
+                kinds=_groups(runnable, capacity),
+                by_tenant=capacity.mode is Mode.WEIGHTED,
             ),
+            demand_of=lambda kind, version: registry.resolve(kind, version).options.demand,
             owner=name,
             lease_seconds=timing.lease_seconds,
             unfinished=self._tasks,
@@ -176,22 +182,20 @@ class WorkerRunner:
         """Tell operators how this worker is doing. A failed report never stops work."""
         report = WorkerReport(
             name=self.name,
-            role=self._role.name,
             running=len(self._tasks),
             stopping=self.stopping,
-            usable=self._ledger.usable,
-            guarantees=self._role.guarantees,
+            capacity=self._ledger.capacity,
             used=self._ledger.used_by_lane,
+            used_by_compute=self._ledger.used_by_compute,
             tenant_limits=self._policy.tenant_limits,
-            kinds=self._registry.kinds_for(self._executors),
+            kinds=self._kinds,
         )
         self._events.emit(
             WorkerSampled(
                 worker=self.name,
-                role=self._role.name,
                 running=report.running,
                 used=report.used,
-                usable=report.usable,
+                capacity=report.capacity,
                 pool=self._store.pool_usage(),
                 waiting=self._intake.waiting,
                 oldest_wait_seconds=self._intake.oldest_wait_seconds,
@@ -224,7 +228,7 @@ class WorkerRunner:
             if news:
                 soon = self._last_upkeep + UPKEEP_PAUSE_SECONDS
                 self._upkeep_at = min(self._upkeep_at, soon)
-            if not (overdue or news or self._ledger.free.tasks or self._intake.wanted_ahead):
+            if not (overdue or news or self._ledger.places or self._intake.wanted_ahead):
                 # Nothing could start. The next job to end asks for as many as fit by then.
                 return self._upkeep_at - time.monotonic()
             due_in = await self._intake.fill(self._start, self._keep)
@@ -495,6 +499,21 @@ class WorkerRunner:
         self._capacity_freed.set()  # Wakes those who wait now. The next ones wait for a new event.
         self._capacity_freed = asyncio.Event()
         self._signal.wake_for_capacity()
+
+
+def _groups(
+    runnable: Sequence[JobOptions], capacity: Capacity
+) -> Sequence[Sequence[tuple[str, int]]]:
+    """Look calculation jobs up apart when they have a maximum of their own.
+
+    Those that wait for it would otherwise hide the jobs behind them.
+    """
+    apart = capacity.compute_most is not None
+    groups: dict[bool, list[tuple[str, int]]] = {}
+    for options in runnable:
+        compute = apart and options.profile is Profile.COMPUTE
+        groups.setdefault(compute, []).append((options.kind, options.version))
+    return list(groups.values())
 
 
 def _settlement_when_stopped(reason: StopReason, context: JobContext) -> Settlement:

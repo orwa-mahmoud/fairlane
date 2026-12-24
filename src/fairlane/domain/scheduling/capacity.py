@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.scheduling.resources import Dimension, Resources
 
 
 class Mode(StrEnum):
@@ -57,12 +57,35 @@ class Capacity:
         most = self.lanes[lane].most
         return rest if most is None else rest.least(most)
 
+    def never(self, lane: str, demand: Resources) -> tuple[Dimension, ...]:
+        """Name what a job needs more of than this worker could ever give it."""
+        most = self.obtainable(lane)
+        if demand.processes and self.compute_most is not None:
+            most = most.least(self.compute_most)
+        return self.cost(demand).shortage(most)
+
+    def most_jobs(self, smallest: Resources, *, compute: bool = False) -> int:
+        """Return how many jobs could run at once if each were as small as ``smallest``."""
+        capped = compute and self.compute_most is not None
+        most = self.total.least(self.compute_most) if capped and self.compute_most else self.total
+        return self.places(most, smallest)
+
+    def places(self, free: Resources, smallest: Resources) -> int:
+        """Return how many jobs as small as ``smallest`` fit into ``free``."""
+        if self.mode is Mode.FIFO:
+            return free.tasks
+        return min(
+            free.cpu_millicores // max(1, smallest.cpu_millicores),
+            free.memory_mib // max(1, smallest.memory_mib),
+        )
+
     @property
     def served(self) -> tuple[str, ...]:
         """The lanes that can get room, in their order."""
-        return tuple(lane for lane in self.lanes if self._has_room(self.obtainable(lane)))
+        return tuple(lane for lane in self.lanes if self.has_room(self.obtainable(lane)))
 
-    def _has_room(self, amount: Resources) -> bool:
+    def has_room(self, amount: Resources) -> bool:
+        """Tell whether an amount leaves room for a job, however small."""
         if self.mode is Mode.FIFO:
             return amount.tasks > 0
         return amount.cpu_millicores > 0 and amount.memory_mib > 0

@@ -4,32 +4,35 @@ import logging
 import os
 import socket
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from fairlane.application.execute import Executor
 from fairlane.application.wakeup import WakeSignal
 from fairlane.application.worker import WorkerRunner, WorkerTiming
+from fairlane.configuration.settings import Settings
 from fairlane.domain.events import Observer
 from fairlane.domain.jobs.entities import Profile
 from fairlane.domain.jobs.registration import JobRegistry
-from fairlane.domain.scheduling.budget import WorkerBudget
+from fairlane.domain.scheduling.capacity import Capacity, Mode
 from fairlane.domain.scheduling.ports import SchedulingPolicy
-from fairlane.domain.scheduling.resources import Resources
-from fairlane.domain.scheduling.roles import WorkerRole
+from fairlane.domain.scheduling.resources import least
+from fairlane.errors import ConfigurationError
 from fairlane.infrastructure.execution.async_executor import AsyncExecutor
 from fairlane.infrastructure.execution.process_executor import ProcessExecutor
 from fairlane.sdk.client import Client
 
-logger = logging.getLogger("fairlane.worker")
+if TYPE_CHECKING:
+    from fairlane.application.execute import Executor
 
-DEFAULT_LIMIT = Resources(cpu_millicores=4000, memory_mib=2048, tasks=50, processes=2)
-"""Used when no role is given. Set a role that matches the worker's container in production."""
+logger = logging.getLogger("fairlane.worker")
 
 
 class Worker:
     """Takes jobs from a client's queue and runs their registered handlers.
 
-    The worker uses the client's connections and leaves them open when it stops.
+    The worker uses the client's connections and leaves them open when it stops. ``settings``
+    are its own numbers and lanes, so one process can run several workers that differ. Without
+    them it uses those of the client.
 
     ``observers`` receive typed events, for example a ``Metrics`` object. They run in the
     background and can neither delay nor fail a job.
@@ -40,38 +43,45 @@ class Worker:
         client: Client,
         registry: JobRegistry,
         *,
-        role: WorkerRole | None = None,
+        settings: Settings | None = None,
         policy: SchedulingPolicy | None = None,
         name: str | None = None,
         observers: Sequence[Observer] = (),
     ) -> None:
-        settings = client.settings
+        chosen = settings or client.settings
+        self._capacity = chosen.capacity
+        _require_known(registry, self._capacity)
         self._client = client
         self._signal = WakeSignal()
         self.name = name or f"{socket.gethostname()}-{os.getpid()}-{uuid4().hex[:8]}"
-        chosen = role or WorkerRole.shared(WorkerBudget(limit=DEFAULT_LIMIT))
-        for kind, lane, demand in registry.demands:
-            if lane in chosen.guarantees and not chosen.can_ever_run(lane, demand):
-                logger.warning("Worker %s can never run job %s: it is too large.", self.name, kind)
+        self._processes = self._most_processes(registry)
+        executors: dict[Profile, Executor] = {
+            Profile.IO: AsyncExecutor(max_result_bytes=chosen.max_payload_bytes)
+        }
+        if self._processes:
+            executors[Profile.COMPUTE] = ProcessExecutor(
+                registry, slots=self._processes, max_message_bytes=chosen.max_payload_bytes
+            )
         self._runner = WorkerRunner(
             store=client.store,
             registry=registry,
-            role=chosen,
+            capacity=self._capacity,
             policy=policy or SchedulingPolicy(),
             timing=WorkerTiming(
-                lease_seconds=settings.lease_seconds,
-                poll_seconds=settings.poll_seconds,
-                drain_seconds=settings.drain_seconds,
-                report_seconds=settings.report_seconds,
+                lease_seconds=chosen.lease_seconds,
+                poll_seconds=chosen.poll_seconds,
+                drain_seconds=chosen.drain_seconds,
+                report_seconds=chosen.report_seconds,
             ),
             signal=self._signal,
             transport=client.transport,
             observers=observers,
             name=self.name,
-            jobs_ahead=settings.jobs_ahead,
-            max_result_bytes=settings.max_payload_bytes,
-            executors=_executors(registry, chosen, settings.max_payload_bytes),
+            jobs_ahead=chosen.jobs_ahead,
+            max_result_bytes=chosen.max_payload_bytes,
+            executors=executors,
         )
+        self._warn_of_jobs_too_large(registry)
 
     @property
     def stopping(self) -> bool:
@@ -80,6 +90,14 @@ class Worker:
 
     async def run(self) -> None:
         """Run jobs until ``stop`` is called. Cancelling it returns unfinished jobs at once."""
+        logger.info("Worker %s serves the lanes %s.", self.name, ", ".join(self._capacity.served))
+        counts_jobs = self._capacity.mode is Mode.FIFO
+        if self._processes and counts_jobs and self._capacity.compute_most is None:
+            logger.info(
+                "This worker may start %d processes at once. "
+                "Set FAIRLANE_COMPUTE_MAX to limit them.",
+                self._processes,
+            )
         self._client.signals.add(self._signal)
         try:
             await self._runner.run()
@@ -90,13 +108,30 @@ class Worker:
         """Take on no new jobs. ``run`` returns once running jobs end or the drain time is up."""
         self._runner.stop()
 
+    def _most_processes(self, registry: JobRegistry) -> int:
+        """Return how many calculation jobs could ever run at once here."""
+        demands = [
+            options.demand for options in registry.runnable(self._capacity, (Profile.COMPUTE,))
+        ]
+        return self._capacity.most_jobs(least(demands), compute=True) if demands else 0
 
-def _executors(registry: JobRegistry, role: WorkerRole, max_bytes: int) -> dict[Profile, Executor]:
-    """Set up child processes only when the role has slots and a registered job needs them."""
-    executors: dict[Profile, Executor] = {Profile.IO: AsyncExecutor(max_result_bytes=max_bytes)}
-    slots = role.budget.usable.processes
-    if slots and registry.kinds_for((Profile.COMPUTE,)):
-        executors[Profile.COMPUTE] = ProcessExecutor(
-            registry, slots=slots, max_message_bytes=max_bytes
+    def _warn_of_jobs_too_large(self, registry: JobRegistry) -> None:
+        for kind, lane, demand in registry.demands:
+            if lane in self._capacity.served and self._capacity.never(lane, demand):
+                logger.warning("Worker %s can never run job %s: it is too large.", self.name, kind)
+
+
+def _require_known(registry: JobRegistry, capacity: Capacity) -> None:
+    """Refuse jobs that no worker with these settings could place, before anything runs."""
+    lost = [f"{o.kind} ({o.lane})" for o in registry.options if o.lane not in capacity.lanes]
+    if lost:
+        raise ConfigurationError(
+            f"These jobs name a lane that is not in the settings: {', '.join(lost)}. "
+            "Add it to FAIRLANE_LANES, or change the lane of the job."
         )
-    return executors
+    silent = [options.kind for options in registry.options if not options.states_resources]
+    if capacity.mode is Mode.WEIGHTED and silent:
+        raise ConfigurationError(
+            f"These jobs do not say what they need: {', '.join(silent)}. "
+            "A worker with CPU and memory needs cpu_millicores and memory_mib on every job."
+        )

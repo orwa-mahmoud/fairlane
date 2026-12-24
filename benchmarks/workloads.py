@@ -7,7 +7,7 @@ import sys
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -21,15 +21,12 @@ from fairlane import (
     JobRegistry,
     JobState,
     Lane,
-    Resources,
     RetryPolicy,
     Settings,
     Worker,
 )
 from fairlane.domain.jobs.policies import FINISHED
-from fairlane.domain.scheduling.budget import WorkerBudget
 from fairlane.domain.scheduling.ports import SchedulingPolicy
-from fairlane.domain.scheduling.roles import WorkerRole
 from fairlane.errors import JobFailedError
 from support.databases import Database
 from support.fault_jobs import Work, read_trace, repeatable
@@ -134,19 +131,15 @@ def registry(site: Site) -> JobRegistry:
     return jobs
 
 
-def role(tasks: int) -> WorkerRole:
-    """Limit a worker by its task slots only."""
-    limit = Resources(cpu_millicores=100_000, memory_mib=100_000, tasks=tasks)
-    return WorkerRole.dedicated(Lane.STANDARD, WorkerBudget(limit=limit))
-
-
 @asynccontextmanager
 async def working(
     client: Client, jobs: JobRegistry, *, tasks: int, tenant_limit: int = 0
 ) -> AsyncIterator[Worker]:
-    limits = {Lane.STANDARD: tenant_limit} if tenant_limit else {}
+    limits: dict[str, int] = {Lane.STANDARD: tenant_limit} if tenant_limit else {}
     policy = SchedulingPolicy(tenant_limits=limits)
-    worker = Worker(client, jobs, role=role(tasks), policy=policy)
+    worker = Worker(
+        client, jobs, settings=replace(client.settings, jobs_at_once=tasks), policy=policy
+    )
     running = asyncio.create_task(worker.run())
     try:
         yield worker
