@@ -141,6 +141,7 @@ def command_parser() -> ArgumentParser:
     _add_schedules(group)
     _add(group, "workers", commands.list_workers, "list workers and their load")
     _add_cleanup(group)
+    _add_delete_tenant(group)
     _add_ui(group)
     return parser
 
@@ -307,6 +308,20 @@ def _add_cleanup(group: "Group") -> None:
             help=f"keep {rows} this long",
         )
     _scope(cleanup, "the rows")
+
+
+def _add_delete_tenant(group: "Group") -> None:
+    summary = "count or delete everything of one tenant"
+    command = _add(group, "delete-tenant", commands.delete_tenant, summary)
+    command.add_argument("tenant", metavar="TENANT", help="the company or workspace")
+    command.add_argument(
+        "--delete", action="store_true", help="delete instead of counting, which is final"
+    )
+    command.add_argument(
+        "--confirm", metavar="TENANT", help="the tenant's name again, instead of typing it"
+    )
+    command.add_argument("--actor", help="who does this, needed to delete")
+    command.add_argument("--reason", help="why, for the history of the jobs that still run")
 
 
 def _add_ui(group: "Group") -> None:

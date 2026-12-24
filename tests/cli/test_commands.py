@@ -54,6 +54,7 @@ class Operator:
             *arguments,
             cwd=TESTS,
             env=self._environment,
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             creationflags=OWN_GROUP,
@@ -238,6 +239,30 @@ async def test_cleanup_counts_first_and_deletes_on_request(operator: Operator) -
     assert (await operator.ok("cleanup", *TENANT, *days))["failed"] == 1
     assert (await operator.ok("cleanup", *TENANT, *days, "--delete"))["failed"] == 1
     assert (await operator.ok("cleanup", *TENANT, *days))["failed"] == 0
+
+
+async def test_tenant_is_deleted_only_when_its_name_is_repeated(operator: Operator) -> None:
+    await operator.ok("enqueue", JOBS, "post", '{"flag": ""}', *TENANT)
+    other = await operator.ok("enqueue", JOBS, "post", '{"flag": ""}', "--tenant", "globex")
+    assert (await operator.ok("delete-tenant", "acme"))["jobs"] == 1
+    delete = ("delete-tenant", "acme", "--delete", *ORLA)
+
+    async def typed(answer: bytes) -> tuple[int | None, bytes]:
+        process = await operator.start(*delete)
+        async with asyncio.timeout(DEADLINE_SECONDS):
+            _, err = await process.communicate(answer)
+        return process.returncode, err
+
+    for wrong in (b"globex\n", b""):
+        code, err = await typed(wrong)
+        assert (code, b"Nothing was deleted" in err) == (2, True)
+    assert (await operator.run(*delete, "--confirm", "Acme")).code == 2
+    assert len((await operator.ok("list", *TENANT))["jobs"]) == 1
+    code, err = await typed(b"acme\n")
+    assert (code, b"1 jobs" in err) == (0, True)
+    assert (await operator.ok("list", *TENANT))["jobs"] == []
+    assert (await operator.ok(*delete, "--confirm", "acme"))["jobs"] == 0
+    assert (await operator.run("show", other["job_id"], "--tenant", "globex")).code == 0
 
 
 async def test_jobs_without_a_tenant_are_operated_apart(operator: Operator) -> None:

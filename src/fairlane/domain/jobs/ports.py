@@ -23,7 +23,7 @@ from fairlane.domain.jobs.entities import (
 )
 from fairlane.domain.jobs.operations import Operation
 from fairlane.domain.jobs.policies import SETTLED
-from fairlane.domain.jobs.retention import RetentionStore
+from fairlane.domain.jobs.retention import RetentionStore, TenantDeletion
 from fairlane.domain.schedules.ports import ScheduleStore
 from fairlane.domain.scheduling.ports import Candidate
 from fairlane.domain.scheduling.resources import Resources
@@ -466,6 +466,17 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         connection: object | None = None,
     ) -> Job:
         """Settle an uncertain job, unless it changed since ``generation`` was read."""
+        ...
+
+    async def preview_tenant_deletion(self, tenant: str) -> TenantDeletion:
+        """Count what ``delete_tenant`` would delete now."""
+        ...
+
+    async def delete_tenant(self, tenant: str, *, action: OperatorAction) -> TenantDeletion:
+        """Delete all rows of a tenant in small transactions. Repeating it finishes the work.
+
+        Jobs that a worker runs are asked to stop and stay, with their history and keys.
+        """
         ...
 
     async def history(

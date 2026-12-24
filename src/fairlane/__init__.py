@@ -20,7 +20,7 @@ from fairlane.domain.jobs.entities import (
 from fairlane.domain.jobs.policies import RetryPolicy
 from fairlane.domain.jobs.ports import JobPage, JobSort, RunNow, Submitted
 from fairlane.domain.jobs.registration import JobRegistry
-from fairlane.domain.jobs.retention import Cleanup, Retention
+from fairlane.domain.jobs.retention import Cleanup, Retention, TenantDeletion
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence, preview
 from fairlane.domain.scheduling.capacity import Capacity, Mode
@@ -71,6 +71,7 @@ __all__ = [
     "StoredSchedule",
     "StoredWorker",
     "Submitted",
+    "TenantDeletion",
     "TenantRule",
     "WaitReason",
     "WaitingJob",

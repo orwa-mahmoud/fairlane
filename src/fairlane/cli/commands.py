@@ -16,7 +16,7 @@ from fairlane.cli import output
 from fairlane.configuration.settings import Settings
 from fairlane.domain.jobs.entities import ALL, All, Job, JobState, Resolution
 from fairlane.domain.jobs.registration import JobRegistry
-from fairlane.domain.jobs.retention import Retention
+from fairlane.domain.jobs.retention import Retention, TenantDeletion
 from fairlane.domain.schedules.recurrence import Recurrence, preview
 from fairlane.errors import ConfigurationError, JobNotFoundError, StaleJobError
 from fairlane.sdk.client import Client
@@ -321,6 +321,57 @@ async def clean_up(client: Client, arguments: Namespace) -> Answer:
     lead = "Deleted" if arguments.delete else "Would delete (repeat with --delete)"
     text = f"{lead}: " + ", ".join(f"{count} {name}" for name, count in counts.items())
     return Answer({**counts, "deleted": arguments.delete}, text)
+
+
+async def delete_tenant(client: Client, arguments: Namespace) -> Answer:
+    """Count a tenant's rows, or delete them once the operator has given its name twice."""
+    tenant: str = arguments.tenant
+    found = await client.preview_tenant_deletion(tenant)
+    if not arguments.delete:
+        text = f"Would delete (repeat with --delete): {_tenant_counts(found)}."
+        if found.left:
+            text += f"\n{found.left} running jobs would be asked to stop first."
+        return Answer({**asdict(found), "deleted": False}, text)
+    if arguments.actor is None:
+        raise ConfigurationError("Say who deletes the tenant with --actor.")
+    again = arguments.confirm
+    if again is None:
+        print(
+            f"This deletes {_tenant_counts(found)} of {tenant}, and cannot be undone.\n"
+            "Type the name of the tenant again: ",
+            end="",
+            file=sys.stderr,
+            flush=True,
+        )
+        again = _typed_line()
+    if again != tenant:
+        raise ConfigurationError(
+            "Nothing was deleted, because the name was not repeated exactly. Type it when asked, "
+            "or give it with --confirm."
+        )
+    gone = await client.delete_tenant(tenant, actor=arguments.actor, reason=arguments.reason)
+    text = f"Deleted: {_tenant_counts(gone)}."
+    if gone.left:
+        text += (
+            f"\n{gone.left} jobs are left, because they were running. They were asked to stop. "
+            "Run the command again to delete them."
+        )
+    return Answer({**asdict(gone), "deleted": True}, text, succeeded=not gone.left)
+
+
+def _tenant_counts(counts: TenantDeletion) -> str:
+    named = asdict(counts)
+    del named["left"]
+    return ", ".join(f"{count} {name}" for name, count in named.items())
+
+
+def _typed_line() -> str:
+    """Read one line, which Ctrl+C ends as it would outside of the event loop."""
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        return sys.stdin.readline().rstrip("\r\n")
+    finally:
+        signal.signal(signal.SIGINT, before)
 
 
 def preview_schedule(arguments: Namespace) -> Answer:

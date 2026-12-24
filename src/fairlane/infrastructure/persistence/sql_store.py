@@ -94,6 +94,7 @@ from fairlane.infrastructure.persistence.sqlalchemy_connection import (
     driver_connection,
 )
 from fairlane.infrastructure.persistence.stored_jobs import stored_job
+from fairlane.infrastructure.persistence.tenant_queries import TenantQueries
 from fairlane.infrastructure.persistence.worker_queries import WorkerQueries
 
 type _KeepKey = Callable[..., Awaitable[bool]]
@@ -226,7 +227,13 @@ def waiting_tenants(*, hint: str = "", index: str = "") -> str:
 
 
 class SqlStore(
-    ListQueries, CandidateQueries, ScheduleQueries, RetentionQueries, WorkerQueries, ChangeQueries
+    ListQueries,
+    CandidateQueries,
+    ScheduleQueries,
+    RetentionQueries,
+    TenantQueries,
+    WorkerQueries,
+    ChangeQueries,
 ):
     """Job storage over any database that provides sessions."""
 
