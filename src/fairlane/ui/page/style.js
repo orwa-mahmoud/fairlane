@@ -1,6 +1,6 @@
 /** The look. An app changes it with the custom properties at the top. */
 
-export const STYLE = `
+const STYLE = `
 :host {
   --_font: var(--fairlane-font, system-ui, sans-serif);
   --_mono: var(--fairlane-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
@@ -34,6 +34,13 @@ export const STYLE = `
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
   -webkit-font-smoothing: antialiased;
+  /* The page is written in English, whatever the app around it sets for its own text. */
+  direction: ltr;
+  text-align: start;
+  text-indent: 0;
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: normal;
 }
 :host([theme="light"]) { color-scheme: light; }
 :host([theme="dark"]) { color-scheme: dark; }
@@ -525,3 +532,22 @@ dialog .coming.wrong { color: var(--_bad); }
   *, ::before, ::after, progress::-webkit-progress-value { transition: none !important; }
 }
 `;
+
+/** An app whose root text is smaller than this part of the browser's does not mean it to be read. */
+const SMALLEST_PART = 0.75;
+
+/**
+ * The look for the page around it. Many apps write `html { font-size: 62.5% }`, so that 1rem is 10
+ * pixels, and the sizes above would be too small to read there.
+ * @param {ShadowRoot} root
+ */
+export function styleFor(root) {
+  const probe = document.createElement("span");
+  probe.style.font = "medium serif";
+  root.append(probe);
+  const usual = parseFloat(getComputedStyle(probe).fontSize);
+  probe.remove();
+  const part = parseFloat(getComputedStyle(document.documentElement).fontSize) / usual;
+  if (!(part < SMALLEST_PART)) return STYLE;
+  return STYLE.replace(/([\d.]+)rem/g, (_, size) => `${Number(size) / part}rem`);
+}

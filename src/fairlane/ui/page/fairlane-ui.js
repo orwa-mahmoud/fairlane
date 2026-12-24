@@ -13,7 +13,7 @@ import { scheduleKey } from "./others.js";
 import { readTimes, toRule, toTimes } from "./recurrence.js";
 import { inForce, oldestFirst } from "./pages.js";
 import { STATES, TROUBLE } from "./states.js";
-import { STYLE } from "./style.js";
+import { styleFor } from "./style.js";
 import { computePagination, nextSort } from "./table-core.js";
 import { between, fromField } from "./time.js";
 
@@ -80,7 +80,7 @@ const GONE = new Set([403, 404]);
 /** A server that renders the app's pages imports this file too, and has no elements. */
 const Element = globalThis.HTMLElement ?? /** @type {typeof HTMLElement} */ (class {});
 
-/** @type {CSSStyleSheet | undefined} */
+/** The look of every page in this document. @type {CSSStyleSheet | undefined} */
 let sheet;
 
 /** What the filters offer. It grows with the jobs that were seen. */
@@ -199,11 +199,6 @@ export class FairlaneUi extends Element {
 
   constructor() {
     super();
-    if (!sheet) {
-      sheet = new CSSStyleSheet();
-      sheet.replaceSync(STYLE);
-    }
-    this._root.adoptedStyleSheets = [sheet];
     this._root.innerHTML = "<main></main><dialog aria-labelledby='question'></dialog>";
     this._root.addEventListener("click", (event) => this._clicked(event));
     this._root.addEventListener("submit", (event) => this._submitted(event));
@@ -228,6 +223,11 @@ export class FairlaneUi extends Element {
   }
 
   connectedCallback() {
+    if (!sheet) {
+      sheet = new CSSStyleSheet();
+      sheet.replaceSync(styleFor(this._root));
+    }
+    this._root.adoptedStyleSheets = [sheet];
     this._clock = setInterval(() => tick(this._root), 1000);
     if (this._keepsAddress) {
       this._restore();
