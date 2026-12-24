@@ -324,7 +324,6 @@ tr .step { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .split.opened { display: grid; grid-template-columns: minmax(0, 1fr) minmax(22rem, 34%); }
 .detail { display: grid; gap: 1.125rem; align-content: start; padding: 1.125rem 1.25rem 1.75rem; position: sticky; top: 0;
   max-height: 100vh; overflow: auto; border: solid var(--_line); border-width: 1px 0 0 1px; }
-.schedules-open .detail { border-top: 0; }
 .detail:focus { outline: none; }
 dd:has(.copy) { display: flex; flex-wrap: wrap; gap: 0 0.75rem; }
 .detail header { display: flex; align-items: start; justify-content: space-between; gap: 1rem; }
