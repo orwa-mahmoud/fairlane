@@ -24,7 +24,7 @@ from fairlane import (
 )
 from fairlane.application import progress
 from fairlane.domain.workers import WorkerReport
-from fairlane.errors import InvalidJobError, StoreBusyError
+from fairlane.errors import InvalidJobError, JobFailedError, StoreBusyError
 from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 from support.databases import SqliteDatabase
 from support.jobs import Message
@@ -267,6 +267,31 @@ async def test_delayed_job_wakes_the_worker_when_due(shared: Client) -> None:
         await finished(shared, submitted.job_id)
     assert started_at is not None
     assert started_at >= due
+
+
+async def test_job_starts_at_once_when_the_one_before_it_is_cancelled(shared: Client) -> None:
+    """Jobs of one ordering key run one after another, and a retry keeps the next one waiting."""
+    jobs = JobRegistry()
+
+    @jobs.job("talk", Order)
+    async def talk(context: JobContext, order: Order) -> None:
+        if order.number == 1:
+            raise JobFailedError("closed until tomorrow", retry_after_seconds=3600)
+
+    async with running(shared, jobs):
+        first, second = [
+            await shared.enqueue(talk, Order(number), tenant="acme", ordering_key="chat")
+            for number in (1, 2)
+        ]
+
+        async def retrying() -> bool:
+            job = await shared.get(first.job_id, tenant="acme")
+            return job is not None and job.state is JobState.RETRYING
+
+        await until(retrying)
+        await asyncio.sleep(0.2)  # The worker has seen that nothing more may start.
+        await shared.cancel(first.job_id, tenant="acme", actor="orla")
+        assert (await finished(shared, second.job_id)).state is JobState.SUCCEEDED
 
 
 async def test_waiting_block_lends_its_cpu_and_takes_it_back(shared: Client) -> None:

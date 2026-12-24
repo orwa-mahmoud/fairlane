@@ -12,8 +12,8 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from fairlane import ALL, Client, JobContext, JobRegistry, JobState, Settings
-from fairlane.errors import ConfigurationError, StoreError
+from fairlane import ALL, Client, JobContext, JobRegistry, JobState, Resolution, Settings
+from fairlane.errors import ConfigurationError, StoreError, UncertainOutcomeError
 from fairlane.infrastructure.persistence.postgres import PostgresPool
 from fairlane.infrastructure.persistence.silent_server import SILENT_SECONDS
 from support.jobs import Message, registry, reply
@@ -59,6 +59,35 @@ async def test_commit_wakes_another_process_and_rollback_does_not(
         await committed.close()
         assert (await finished(client, real.job_id)).state is JobState.SUCCEEDED
     assert await client.get(ghost.job_id, tenant="acme") is None
+
+
+async def test_operator_in_another_process_is_heard_at_once(
+    client: Client, worker_client: Client
+) -> None:
+    """A running job stops, and the next job of its ordering key follows an uncertain one."""
+    jobs = JobRegistry()
+    started = asyncio.Event()
+
+    @jobs.job("talk", Message)
+    async def talk(context: JobContext, payload: Message) -> None:
+        if payload.text == "unsure":
+            raise UncertainOutcomeError("the bank did not answer")
+        if payload.text == "long":
+            started.set()
+            await asyncio.Event().wait()
+
+    async with running(worker_client, jobs):
+        unsure, long, last = [
+            await client.enqueue(talk, Message(text), tenant="acme", ordering_key="chat")
+            for text in ("unsure", "long", "last")
+        ]
+        job = await finished(client, unsure.job_id)
+        await client.resolve(job, Resolution.SUCCEEDED, actor="orla")
+        async with asyncio.timeout(5):
+            await started.wait()
+        await client.cancel(long.job_id, tenant="acme", actor="orla")
+        assert (await finished(client, long.job_id)).state is JobState.CANCELLED
+        assert (await finished(client, last.job_id)).state is JobState.SUCCEEDED
 
 
 async def test_connection_to_a_server_that_vanished_ends_soon(database: PostgresDatabase) -> None:

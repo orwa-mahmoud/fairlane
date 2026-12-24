@@ -387,6 +387,8 @@ class Client:
             job_id, tenant=tenant, generation=generation, action=action, connection=connection
         )
         await self._audit.record("cancel", job, action, connection=connection)
+        if connection is None:
+            self.wake()
         return job
 
     async def run_now(

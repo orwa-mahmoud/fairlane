@@ -281,6 +281,8 @@ class SqlStore(
             if job.worker_lost_at is not None:
                 # Nobody is left to hear the request.
                 await self._end_lost(session, job.id, now)
+            # The job's worker can stop it, and the next one of its ordering key may start.
+            await self._announce(session)
 
         return await self._act(job_id, tenant, check, change, connection)
 
@@ -368,6 +370,7 @@ class SqlStore(
                 await self._run_again(session, job, now)
             else:
                 await self._move(session, job, target, now)
+                await self._announce(session)  # The next job of its ordering key may start.
             note = resolution.value + (f": {action.reason}" if action.reason else "")
             await self._record(session, job, JobEvent.RESOLVED, now, action.actor, note=note)
 
