@@ -244,9 +244,8 @@ class Intake:
             for lane in self._work.lanes
             if any(outlook.has_place(lane, size) for size in self._kinds_by_size)
         ]
-        # Tenants without a job for this worker fill the view when nothing in it can start.
-        hidden = stuck or (read_out and not outlook.usable)
-        if outlook.usable >= room or not (hidden and lanes):
+        in_the_way = stuck or read_out  # Tenants in the view that others could take the place of.
+        if outlook.usable >= room or not (in_the_way and lanes):
             return outlook.usable, None
         limited = [t for t, rule in rules.items() if rule is None or rule.has_limits]
         held_back = dict.fromkeys([*stuck, *limited, *(tenant for tenant, _ in read_out)])
