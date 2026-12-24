@@ -3,8 +3,8 @@ order: 2
 topic: frameworks
 label: "SQLAlchemy"
 title: "Enqueue a job in a SQLAlchemy async transaction"
-description: "Store a row and its background job in one SQLAlchemy AsyncSession transaction on PostgreSQL. Get the driver connection and pass it to the queue."
-answer: "Flush the session, take the driver's connection from it with get_raw_connection(), and pass that to client.enqueue(). The job is written in the session's transaction and commits with it."
+description: "Store a row and its background job in one SQLAlchemy AsyncSession transaction on PostgreSQL or MySQL. Pass the session to the queue."
+answer: "Pass the AsyncSession to client.enqueue() as connection. The job is written in the session's transaction and commits with it."
 ---
 
 ## The code
@@ -28,49 +28,49 @@ async def confirm_order(context: JobContext, payload: Confirmation) -> None: ...
 
 async with session.begin():
     session.add(Order(number=7))
-    await session.flush()
-    connection = await session.connection()
-    raw = await connection.get_raw_connection()
     await client.enqueue(
         confirm_order,
         Confirmation(order=7),
         tenant="shop",
-        connection=raw.driver_connection,
+        connection=session,
     )
+client.wake()
 ```
 
-`Order` is your mapped class, `session` an `AsyncSession` of an engine with `postgresql+asyncpg://`, and `client` a Fairlane client for the
-same database.
+`Order` is your mapped class, `session` an `AsyncSession`, and `client` a Fairlane client for the same database. An `AsyncConnection` works
+the same way.
 
-- `flush()` sends the order, and with that SQLAlchemy opens the transaction in PostgreSQL.
-- `driver_connection` is the asyncpg connection under SQLAlchemy's wrapper.
-- Fairlane writes through it and leaves the commit to `session.begin()`.
+If the block raises, both the order and the job are gone. `client.wake()` after the commit starts the job at once. PostgreSQL needs no
+call, because it notifies the workers when you commit.
 
-If the block raises, both the order and the job are gone. When it commits, PostgreSQL notifies the workers, so the job starts at once.
+## The engine it needs
 
-## Why the flush is needed
+| Database | URL of the engine |
+| --- | --- |
+| PostgreSQL | `postgresql+asyncpg://` |
+| MySQL | `mysql+asyncmy://` |
 
-SQLAlchemy begins the transaction on the database with the first statement it sends, not with `session.begin()`. Until then the connection
-has no open transaction, and Fairlane refuses to write a job that would be committed on its own:
+Fairlane writes through the session's own connection, so both have to use the same driver. A session with another driver is refused, and
+the message names the one it needs. For SQLite and SQL Server, SQLAlchemy's async engines use other drivers than Fairlane, so
+[pass a connection of the driver](/features/transactional-enqueue/) there.
 
-```text
-This connection has no open transaction.
-```
+An engine with the isolation level `AUTOCOMMIT` has no transaction to join and is refused too.
 
-After the flush you can also use an id that the database gave to the order.
+## Use an id that the database gives
 
-## In a helper
-
-You will need these lines in more than one place, so give them a name:
+Fairlane does not flush the session. When the job needs the id of a new row, flush first:
 
 ```python
-async def enqueue_with(session, job, payload, **options):
-    await session.flush()
-    raw = await (await session.connection()).get_raw_connection()
-    return await client.enqueue(job, payload, connection=raw.driver_connection, **options)
+order = Order()
+session.add(order)
+await session.flush()
+await client.enqueue(
+    confirm_order,
+    Confirmation(order=order.id),
+    tenant="shop",
+    connection=session,
+)
 ```
-
-If nothing has been added to the session yet, run any statement first.
 
 ## Two pools
 

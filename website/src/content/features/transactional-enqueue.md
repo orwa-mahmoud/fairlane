@@ -33,6 +33,7 @@ client.wake()
 ```
 
 - `connection=connection` makes Fairlane write through your connection. It never commits or rolls back.
+  A [SQLAlchemy session](/guides/sqlalchemy-transaction/) works too.
 - `idempotency_key` makes the request repeatable. If your code retries the whole transaction, the same key
   returns the job that already exists.
 - `client.wake()` after the commit starts the job at once. PostgreSQL needs no call, because it notifies the

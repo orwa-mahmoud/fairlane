@@ -80,6 +80,10 @@ from fairlane.infrastructure.persistence.sql_base import (
     tenant_name,
     tenant_value,
 )
+from fairlane.infrastructure.persistence.sqlalchemy_connection import (
+    SharedDriver,
+    driver_connection,
+)
 from fairlane.infrastructure.persistence.stored_jobs import stored_job
 from fairlane.infrastructure.persistence.worker_queries import WorkerQueries
 
@@ -194,12 +198,14 @@ class SqlStore(
     held_jobs: ClassVar[str] = held_jobs()
     limited_tenants: ClassVar[str] = limited_tenants()
     waiting_tenants: ClassVar[str] = waiting_tenants()
+    sqlalchemy_driver: ClassVar[SharedDriver | None] = None
+    """The driver whose connection a SQLAlchemy session can share, when there is one."""
 
     async def enqueue(
         self, submission: JobSubmission, *, connection: object | None = None
     ) -> Submitted:
         if connection is not None:
-            return await self._enqueue(self._join(connection), submission)
+            return await self._enqueue(await self._join(connection), submission)
         lend: Callable[[], AbstractAsyncContextManager[Session]] = self._write
         if submission.idempotency_key is None and submission.ordering_key is None:
             lend = self._write_once
@@ -654,9 +660,19 @@ class SqlStore(
     async def _announce(self, session: Session) -> None:
         """Tell workers about new work, if the database can do so when it commits."""
 
+    async def _join(self, connection: object) -> Session:
+        """Write in the transaction of a caller, who commits it or rolls it back.
+
+        The caller passes a connection of the driver, or a SQLAlchemy session or connection that
+        uses the same driver.
+        """
+        if self.sqlalchemy_driver is not None:
+            connection = await driver_connection(connection, self.sqlalchemy_driver)
+        return self._join_driver(connection)
+
     @abstractmethod
-    def _join(self, connection: object) -> Session:
-        """Wrap a caller's connection without starting, committing or ending anything."""
+    def _join_driver(self, connection: object) -> Session:
+        """Wrap a driver's connection without starting, committing or ending anything."""
 
     @abstractmethod
     async def _remember_tenant(self, session: Session, tenant: str, lane: str) -> None:

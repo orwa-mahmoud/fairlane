@@ -65,6 +65,17 @@ async with connection.transaction():
 client.wake()
 ```
 
+With SQLAlchemy, pass the `AsyncSession` or the `AsyncConnection` itself:
+
+```python
+async with session.begin():
+    session.add(order)
+    await client.enqueue(confirm, Order(1), tenant="acme", connection=session)
+client.wake()
+```
+
+Its engine has to use `postgresql+asyncpg` or `mysql+asyncmy`.
+
 `client.wake()` after the commit starts the job at once. Without it, the next poll finds the job.
 PostgreSQL needs no call. A complete program:
 [transaction.py](../examples/transaction.py).

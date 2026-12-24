@@ -3,6 +3,7 @@
 from typing import Any, override
 
 import asyncpg
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from support.databases import Database, Transaction
 
@@ -37,6 +38,11 @@ class PostgresDatabase(Database):
             return [tuple(row) for row in await connection.fetch(sql)]
         finally:
             await connection.close()
+
+    def sqlalchemy_engine(self) -> AsyncEngine:
+        return create_async_engine(
+            "postgresql+asyncpg://", async_creator=lambda: asyncpg.connect(self.url)
+        )
 
     async def _administer(self, sql: str) -> None:
         connection = await asyncpg.connect(self._server_url)
