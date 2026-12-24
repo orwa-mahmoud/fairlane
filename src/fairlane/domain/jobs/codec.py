@@ -177,12 +177,20 @@ def _optional(arguments: tuple[Any, ...], parents: tuple[type, ...]) -> _Shape:
 
 
 def _literal(choices: tuple[Any, ...]) -> _Shape:
-    def check(value: Any, path: str) -> Any:
-        if not any(type(value) is type(choice) and value == choice for choice in choices):
-            raise _wrong(path, "one of the allowed values")
-        return value
+    plain = [choice.value if isinstance(choice, Enum) else choice for choice in choices]
+    if any(type(value) not in (str, int, bool, NoneType) for value in plain):
+        raise ConfigurationError(f"Payloads cannot carry one of the allowed values {choices!r}.")
 
-    return _Shape(check, check)
+    def convert(given: Sequence[Any], wanted: Sequence[Any]) -> Callable[[Any, str], Any]:
+        def run(value: Any, path: str) -> Any:
+            for one, other in zip(given, wanted, strict=True):
+                if type(value) is type(one) and value == one:
+                    return other
+            raise _wrong(path, "one of the allowed values")
+
+        return run
+
+    return _Shape(convert(choices, plain), convert(plain, choices))
 
 
 def _sequence(kind: type[list[Any]] | type[tuple[Any, ...]], item: _Shape) -> _Shape:
