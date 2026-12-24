@@ -33,6 +33,7 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
+from fairlane.infrastructure.persistence.silent_server import end_when_silent
 from fairlane.infrastructure.persistence.sql_base import (
     ReadOnlyServerError,
     Row,
@@ -106,6 +107,9 @@ class MysqlPool:
             async with asyncio.timeout(self.wait_seconds):
                 connection = await pool.acquire()
             try:
+                if self._given is None:
+                    # The driver has no public way to its transport, and none to prepare a new one.
+                    end_when_silent(getattr(connection, "_transport", None))
                 yield connection
             except ReadOnlyServerError:
                 connection.close()

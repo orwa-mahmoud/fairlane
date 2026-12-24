@@ -12,10 +12,12 @@ from fairlane import Client, JobContext, JobRegistry, JobState, Settings
 from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.ports import JobStore
 from fairlane.errors import ConfigurationError, StoreConflictError, StoreError
-from fairlane.infrastructure.persistence.mysql import connection_options
+from fairlane.infrastructure.persistence.mysql import MysqlPool, connection_options
+from fairlane.infrastructure.persistence.silent_server import SILENT_SECONDS
 from support.claims import claim_one
 from support.jobs import Message, reply
 from support.mysql import MysqlDatabase
+from support.sockets import longest_silence
 from support.workers import eventually, finished, running
 
 BLOCKED = 20
@@ -169,6 +171,14 @@ async def test_conflict_inside_a_callers_transaction_is_not_retried(
     await transaction.rollback()
     await transaction.close()
     assert attempts == 1
+
+
+async def test_connection_to_a_server_that_vanished_ends_soon(database: MysqlDatabase) -> None:
+    """In a failover the former server closes nothing, and a worker would wait for it."""
+    pool = MysqlPool(database.url, size=2, wait_seconds=5)
+    async with pool.lend() as connection:
+        assert longest_silence(connection) == SILENT_SECONDS
+    await pool.close()
 
 
 async def test_client_leaves_a_server_that_takes_no_writes(

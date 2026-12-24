@@ -34,6 +34,7 @@ from fairlane.infrastructure.persistence.candidate_queries import passed_over
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.postgres_guard import keep_guards, settings_to_name
 from fairlane.infrastructure.persistence.schema import TypeNames
+from fairlane.infrastructure.persistence.silent_server import end_when_silent
 from fairlane.infrastructure.persistence.sql_base import (
     KEY_WAIT_SECONDS,
     UNSAID,
@@ -207,6 +208,7 @@ class PostgresPool:
                     max_size=self.gate.size,
                     timeout=self._wait_seconds,
                     server_settings={"lock_timeout": f"{int(self._wait_seconds * 1000)}ms"},
+                    init=_limit_silence,
                     reset=self._reset,
                 )
         return self._pool
@@ -596,6 +598,11 @@ def _placeholders(sql: str) -> str:
     """Turn each ``?`` into the ``$1`` style that PostgreSQL expects."""
     first, *rest = sql.split("?")
     return first + "".join(f"${n}{part}" for n, part in enumerate(rest, start=1))
+
+
+async def _limit_silence(connection: "asyncpg.Connection[Any]") -> None:
+    # The driver has no public way to its transport.
+    end_when_silent(getattr(connection, "_transport", None))
 
 
 async def _until_ended(connection: "asyncpg.Connection[Any]", ended: asyncio.Event) -> None:

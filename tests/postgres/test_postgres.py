@@ -14,8 +14,11 @@ import pytest_asyncio
 
 from fairlane import ALL, Client, JobContext, JobRegistry, JobState, Settings
 from fairlane.errors import ConfigurationError, StoreError
+from fairlane.infrastructure.persistence.postgres import PostgresPool
+from fairlane.infrastructure.persistence.silent_server import SILENT_SECONDS
 from support.jobs import Message, registry, reply
 from support.postgres import PostgresDatabase
+from support.sockets import longest_silence
 from support.workers import eventually, finished, running
 
 BLOCKED = 20
@@ -56,6 +59,14 @@ async def test_commit_wakes_another_process_and_rollback_does_not(
         await committed.close()
         assert (await finished(client, real.job_id)).state is JobState.SUCCEEDED
     assert await client.get(ghost.job_id, tenant="acme") is None
+
+
+async def test_connection_to_a_server_that_vanished_ends_soon(database: PostgresDatabase) -> None:
+    """In a failover the former server closes nothing, and a worker would wait for it."""
+    pool = PostgresPool(database.url, size=2, wait_seconds=5)
+    async with pool.lend() as connection:
+        assert longest_silence(connection) == SILENT_SECONDS
+    await pool.close()
 
 
 async def test_listener_finds_work_committed_while_it_was_away(
