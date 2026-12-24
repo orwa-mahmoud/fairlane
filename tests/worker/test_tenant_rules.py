@@ -23,6 +23,7 @@ from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.scheduling.resources import Dimension, Resources
 from fairlane.domain.scheduling.tenants import TenantRules
 from fairlane.errors import ConfigurationError
+from support.databases import Database
 from support.jobs import Message
 from support.workers import eventually, until
 
@@ -186,6 +187,28 @@ async def test_tenants_with_work_for_other_workers_only_hide_nobody(client: Clie
     await submit(client, "plain", "zeta")
     async with two_workers(client, site, TenantRule(), **BY_SIZE):
         await eventually(lambda: site.running["zeta"] == 1)
+
+
+@pytest.mark.engine("postgres", "mysql")
+async def test_open_submission_in_a_new_lane_holds_up_no_limited_work(
+    client: Client, database: Database
+) -> None:
+    site = Site()
+    await submit(client, "plain", "acme")
+    await submit(client, "plain", "other")
+    transaction = await database.begin()
+    await client.enqueue(
+        site.jobs.resolve("report", 1),
+        Message("a"),
+        tenant="acme",
+        connection=transaction.connection,
+    )
+    async with two_workers(client, site, TenantRule(jobs=5), **BY_NUMBER):
+        try:
+            await eventually(lambda: site.running == {"acme": 1, "other": 1})
+        finally:
+            await transaction.rollback()
+            await transaction.close()
 
 
 async def test_stated_cpu_never_adds_up_to_more_than_the_tenant_may_use(client: Client) -> None:

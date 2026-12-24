@@ -94,10 +94,12 @@ async def test_schedule_that_has_to_wait_holds_up_no_other_work(
     )
     async with running(client, jobs):
         await client.enqueue(handler, Message("other"), tenant="other")
-        await eventually(lambda: "other" in ran)
-        assert "blocked" not in ran
-        await transaction.commit()
-        await transaction.close()
+        try:
+            await eventually(lambda: "other" in ran)
+            assert "blocked" not in ran
+        finally:
+            await transaction.commit()
+            await transaction.close()
         await eventually(lambda: {"late", "blocked", "free"} <= set(ran))
 
 
