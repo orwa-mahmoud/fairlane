@@ -143,8 +143,18 @@ def test_example_shows_what_it_promises(example: str, expected: list[str], tmp_p
 
 def test_settings_table_matches_the_settings() -> None:
     rows = re.findall(
-        r"\| `FAIRLANE_(\w+)` \| ([\d.]+) \|",
+        r"\| `FAIRLANE_(\w+)` \| ([^|]+) \|",
         (ROOT / "docs/workers.md").read_text(encoding="utf-8"),
     )
-    documented = {name.lower(): float(value) for name, value in rows}
-    assert documented == {field.name: field.default for field in fields(Settings)}
+    defaults = Settings()
+    expected = {each.name: getattr(defaults, each.name) for each in fields(Settings)}
+    expected["jobs_at_once"] = defaults.capacity.total.tasks
+    assert {name.lower(): value for name, value in rows} == {
+        name: _as_written(value) for name, value in expected.items()
+    }
+
+
+def _as_written(value: object) -> str:
+    if value is None or value == "":
+        return "not set"
+    return f"{value:g}" if isinstance(value, float) else str(value).lower()

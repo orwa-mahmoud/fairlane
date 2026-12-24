@@ -55,8 +55,8 @@ await client.enqueue(
 
 - **`tenant`** names who the job belongs to: a company or workspace with one user or many, or a
   single user. Leave it out for a job of the system itself, or in an app without tenants. The
-  handler then sees `None`. Jobs without a tenant are one group, which takes its turn like a
-  tenant. Reads and changes of a job need its tenant, and without one they only reach jobs that
+  handler then sees `None`. Jobs without a tenant count as one group, for
+  [limits and turns](workers.md#who-goes-next) too. Reads and changes of a job need its tenant, and without one they only reach jobs that
   have none. Tenants separate data by name only: code that can reach the database can reach every
   tenant.
   `client.jobs(tenant=ALL)` lists the jobs of every tenant and those without one, and
@@ -136,6 +136,8 @@ committed, and a new one if it rolled back.
 - **SQLite** has one writer at a time and does not say what it writes. The error therefore comes
   whenever another connection keeps writing, whatever its key. If your transaction has read data that
   has changed since, SQLite no longer lets it write: you get `StoreBusyError` and start it again.
+
+### Change a job in your own transaction
 
 `cancel`, `run_now`, `retry`, `resolve` and `run_schedule` take your connection too. An order and
 its waiting job then go together:
@@ -304,12 +306,12 @@ def render(context: ComputeContext, report: Report) -> int: ...
 Define compute jobs at the top level of a module that can be imported. The child gets the job's
 identity and payload, and asks its worker to run registered operations.
 
-State what a job needs with
-`demand=Resources(cpu_millicores=1000, memory_mib=512, tasks=1, processes=1)`. These amounts are
-used for planning. The container or operating system has to enforce them.
+[FAIRLANE_COMPUTE_MAX](workers.md#calculation-jobs) sets how many of these jobs run at once. On a worker
+with CPU and memory, [say what the job needs](workers.md#cpu-and-memory):
+`cpu_millicores=1000, memory_mib=512`.
 
 In an async handler, `async with context.waiting():` lends the job's CPU to others during a long
-wait. Its memory stays reserved.
+wait. Its memory stays reserved. On a worker that counts jobs it changes nothing.
 
 ## Recurring jobs
 
