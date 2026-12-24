@@ -18,7 +18,7 @@ from fairlane import _jitter
 from fairlane.domain.jobs.entities import All, validate_tenant
 from fairlane.domain.jobs.ports import Clock
 from fairlane.domain.scheduling.resources import Resources
-from fairlane.errors import StoreConflictError
+from fairlane.errors import StoreConflictError, StoreError
 from fairlane.infrastructure.persistence.schema import from_micros, to_micros
 
 type Row = Mapping[str, Any]
@@ -71,6 +71,19 @@ def for_tenant[**P, T](
             return await method(*args, **kwargs)
 
     return acting
+
+
+class ReadOnlyServerError(StoreError):
+    """The server takes no writes, for example since another one took over from it.
+
+    A pool closes the connection, because the address may lead to the new server by now.
+    """
+
+    def __init__(self, database: str) -> None:
+        super().__init__(
+            f"This {database} server takes no writes. If another one took over from it, the next "
+            "connection may reach that one. Otherwise use the address of the server for writes."
+        )
 
 
 class Session(Protocol):

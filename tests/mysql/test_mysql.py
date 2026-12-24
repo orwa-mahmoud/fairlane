@@ -11,7 +11,7 @@ import pytest_asyncio
 from fairlane import Client, JobContext, JobRegistry, JobState, Settings
 from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.ports import JobStore
-from fairlane.errors import ConfigurationError, StoreConflictError
+from fairlane.errors import ConfigurationError, StoreConflictError, StoreError
 from fairlane.infrastructure.persistence.mysql import connection_options
 from support.claims import claim_one
 from support.jobs import Message, reply
@@ -169,3 +169,25 @@ async def test_conflict_inside_a_callers_transaction_is_not_retried(
     await transaction.rollback()
     await transaction.close()
     assert attempts == 1
+
+
+async def test_client_leaves_a_server_that_takes_no_writes(
+    client: Client, database: MysqlDatabase
+) -> None:
+    """After a failover, connections to the former server stay open and refuse every write."""
+    async with Client.connect(database.url, settings=Settings(pool_size=2)) as app:
+        await app.enqueue(reply, Message("a"), tenant="acme")
+        server = await database.begin()
+        await server.run(
+            "CREATE TABLE former SELECT id FROM information_schema.processlist"
+            " WHERE db = DATABASE()"
+        )
+        await server.run(
+            "CREATE TRIGGER refuse BEFORE INSERT ON fairlane_jobs FOR EACH ROW"
+            " IF CONNECTION_ID() IN (SELECT id FROM former) THEN"
+            " SIGNAL SQLSTATE 'HY000' SET MYSQL_ERRNO = 1290; END IF"
+        )
+        await server.close()
+        with pytest.raises(StoreError, match="takes no writes"):
+            await app.enqueue(reply, Message("b"), tenant="acme")
+        await app.enqueue(reply, Message("c"), tenant="acme")

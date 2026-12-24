@@ -37,6 +37,7 @@ from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import (
     KEY_WAIT_SECONDS,
     UNSAID,
+    ReadOnlyServerError,
     Row,
     Session,
     Then,
@@ -181,7 +182,11 @@ class PostgresPool:
             async with pool.acquire(timeout=self._wait_seconds) as connection:
                 if to_application:
                     self._changed.add(connection.get_server_pid())
-                yield connection
+                try:
+                    yield connection
+                except ReadOnlyServerError:
+                    await pool.expire_connections()
+                    raise
 
     async def close(self) -> None:
         if self._given is None and self._pool is not None:
@@ -618,6 +623,8 @@ def _store_errors() -> Iterator[None]:
         raise StoreBusyError("PostgreSQL could not serve the request in time.") from exc
     except TimeoutError as exc:
         raise StoreBusyError("No PostgreSQL connection was free or answered in time.") from exc
+    except asyncpg.ReadOnlySQLTransactionError as exc:
+        raise ReadOnlyServerError("PostgreSQL") from exc
     except asyncpg.InsufficientPrivilegeError as exc:
         raise StoreError(
             "PostgreSQL refused the operation. Its user lacks a right for it, or is guarded and "

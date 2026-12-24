@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import asyncpg
 import pytest
@@ -240,3 +240,26 @@ async def test_session_that_an_operation_changed_is_clean_for_the_next(
         " AND a.application_name = current_setting('application_name')"
     )
     assert left == []
+
+
+async def test_client_and_worker_leave_a_server_that_takes_no_writes(
+    client: Client, database: PostgresDatabase
+) -> None:
+    """After a failover, connections to the former server stay open and refuse every write."""
+    user = f"fairlane_app_{uuid4().hex}"
+    url = await database.create_user(user)
+    connection = await asyncpg.connect(database.url)
+    try:
+        # What a user is set to counts for the connections that it opens from then on.
+        await connection.execute(f"ALTER ROLE {user} SET default_transaction_read_only = on")
+        settings = Settings(poll_seconds=0.05, pool_size=2)
+        async with Client.connect(url, settings=settings) as app, running(app, registry):
+            with pytest.raises(StoreError, match="takes no writes"):
+                await app.enqueue(reply, Message("a"), tenant="acme")
+            await connection.execute(f"ALTER ROLE {user} RESET default_transaction_read_only")
+            waiting = await client.enqueue(reply, Message("b"), tenant="acme")
+            assert (await finished(client, waiting.job_id)).state is JobState.SUCCEEDED
+            await app.enqueue(reply, Message("c"), tenant="acme")
+    finally:
+        await connection.close()
+        await database.drop_user(user)

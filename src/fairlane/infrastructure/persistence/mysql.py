@@ -33,7 +33,13 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
-from fairlane.infrastructure.persistence.sql_base import Row, Session, Then, expand
+from fairlane.infrastructure.persistence.sql_base import (
+    ReadOnlyServerError,
+    Row,
+    Session,
+    Then,
+    expand,
+)
 from fairlane.infrastructure.persistence.sql_store import (
     SqlStore,
     claimable_jobs,
@@ -52,6 +58,7 @@ DUPLICATE_ROW: Final = 1062
 NO_SUCH_INDEX: Final = 1091
 LOCK_WAIT_TIMEOUT: Final = 1205
 DEADLOCK: Final = 1213
+READ_ONLY: Final = (1290, 1836)
 LOCKED_ROW: Final = 3572
 """A locking read with NOWAIT met a row that another transaction holds."""
 
@@ -100,6 +107,9 @@ class MysqlPool:
                 connection = await pool.acquire()
             try:
                 yield connection
+            except ReadOnlyServerError:
+                connection.close()
+                raise
             finally:
                 pool.release(connection)
 
@@ -585,6 +595,8 @@ def _translated(error: Exception) -> StoreError:
             f"signed it, add &{AUTHORITY_FILE}=/path/to/ca.pem to the URL."
         )
     code = error.args[0] if error.args else None
+    if code in READ_ONLY:
+        return ReadOnlyServerError("MySQL")
     if code in _MEANINGS:
         kind, message = _MEANINGS[code]
         return kind(message)
