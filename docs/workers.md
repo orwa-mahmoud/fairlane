@@ -375,7 +375,7 @@ variable counts as not set.
 | `FAIRLANE_DATABASE_WAIT_SECONDS` | 10 | How long to wait for a lock or a connection |
 | `FAIRLANE_JOBS_AHEAD` | 0 | How many jobs a worker without a free place [takes ahead](#take-jobs-ahead) |
 | `FAIRLANE_REPORT_SECONDS` | 10 | How often a worker reports its load |
-| `FAIRLANE_MAX_PAYLOAD_BYTES` | 65536 | The largest payload or result |
+| `FAIRLANE_MAX_PAYLOAD_BYTES` | 65536 | The largest payload or result, and about the most that one [operation of a calculation job](jobs.md#cpu-work) takes or returns |
 | `FAIRLANE_KEEP_ERROR_MESSAGES` | false | Whether [the text of every error](jobs.md#retries) is stored |
 
 ## Metrics and events

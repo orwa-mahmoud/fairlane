@@ -50,7 +50,8 @@ AI service only waits, and needs no process of its own.
 
 The child gets the job's identity and payload, and no database connection. It asks its worker to run
 [registered operations](/docs/jobs/#use-the-database-in-a-handler), which take and return plain values, lists,
-tuples, sets and dictionaries. Pass the fields of a dataclass and the value of an enum.
+tuples, sets and dictionaries. Pass the fields of a dataclass and the value of an enum. Each call may carry about
+as much as a payload, 64 KiB by default, so read a large table in several calls.
 
 ## Waiting is not computing
 
