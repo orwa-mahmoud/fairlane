@@ -91,6 +91,7 @@ const copy = (label, text) =>
 const ACTIONS = /** @type {[string, string, string[]][]} */ ([
   ["resolve", "Resolve…", ["uncertain"]],
   ["retry", "Run again…", ["failed"]],
+  ["run_now", "Run now…", ["scheduled", "retrying"]],
   ["cancel", "Cancel job…", ["scheduled", "waiting", "running", "retrying"]],
 ]);
 
@@ -168,6 +169,7 @@ const EVENTS = /** @type {Record<string, string>} */ ({
   retried: "Allowed to run again",
   resolved: "Resolved",
   run_by_hand: "Run by hand",
+  run_now: "Told to run now",
 });
 
 /** @param {View["history"]} history @param {number} now */

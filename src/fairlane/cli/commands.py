@@ -210,6 +210,13 @@ async def cancel(client: Client, arguments: Namespace) -> Answer:
     return _settled(job)
 
 
+async def run_now(client: Client, arguments: Namespace) -> Answer:
+    answer = await client.run_now(
+        arguments.job, tenant=arguments.tenant, actor=arguments.actor, reason=arguments.reason
+    )
+    return Answer({**job_document(answer.job), "changed": answer.changed}, answer.summary)
+
+
 async def retry(client: Client, arguments: Namespace) -> Answer:
     job = await _expected(client, arguments)
     return _settled(await client.retry(job, actor=arguments.actor, reason=arguments.reason))

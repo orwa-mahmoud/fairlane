@@ -108,6 +108,7 @@ For one job, tenant and owner come from the database and never from the request,
 | `view` | See jobs with their errors, progress and history, schedules, workers and counts |
 | `view_data` | See what a job was given and what it returned |
 | `retry` | Give a failed job new attempts |
+| `run_now` | Run a job now whose time has not come |
 | `cancel` | Cancel a job, or ask a running one to stop |
 | `resolve` | Say what happened to an [uncertain job](/features/uncertain-jobs/) |
 | `pause_schedule` | Pause a schedule and resume it |

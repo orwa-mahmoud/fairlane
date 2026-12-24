@@ -220,6 +220,7 @@ def _add_jobs(group: "Group") -> None:
     )
 
     _version(_actor(_job(group, "cancel", commands.cancel, "cancel a job")), required=False)
+    _actor(_job(group, "run-now", commands.run_now, "run a job now whose time has not come"))
     _version(_actor(_job(group, "retry", commands.retry, "give a failed job new attempts")))
     resolve = _job(group, "resolve", commands.resolve, "say what happened to an uncertain job")
     resolve.add_argument("outcome", choices=list(Resolution), help="what happened or what to do")

@@ -22,6 +22,7 @@ from fairlane.domain.jobs.entities import (
     validate_tenant,
 )
 from fairlane.domain.jobs.operations import Operation
+from fairlane.domain.jobs.policies import SETTLED
 from fairlane.domain.jobs.retention import RetentionStore
 from fairlane.domain.schedules.ports import ScheduleStore
 from fairlane.domain.scheduling.ports import Candidate
@@ -45,6 +46,27 @@ class Submitted:
     """Identifies the job."""
     replayed: bool
     """True when an earlier submission with the same idempotency key created the job."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RunNow:
+    """What became of a request to run a delayed job now."""
+
+    job: Job
+    """The job as it is after the request."""
+    changed: bool
+    """False when the job's time had come already, so that there was nothing to do."""
+
+    @property
+    def summary(self) -> str:
+        """The answer as a sentence."""
+        if self.changed:
+            return "The job starts as soon as there is room."
+        if self.job.state is JobState.RUNNING:
+            return "Nothing changed. The job has already started."
+        if self.job.state in SETTLED:
+            return "Nothing changed. The job has already ended."
+        return "Nothing changed. The job is already waiting to start."
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -355,6 +377,20 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         transaction, as ``enqueue`` does. None of them then locks the row of a running job, not
         even to refuse it, because that would keep its worker from renewing its leases.
         Cancelling one raises ``JobRunningError``.
+        """
+        ...
+
+    async def run_now(
+        self,
+        job_id: str,
+        *,
+        tenant: str | None,
+        action: OperatorAction,
+        connection: object | None = None,
+    ) -> RunNow:
+        """Move the time of a delayed job to now. A job whose time has come stays as it is.
+
+        The due time of its submission stays, because the handler may ask for it.
         """
         ...
 

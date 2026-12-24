@@ -103,6 +103,7 @@ They are below the address of the mount, for example `/admin/jobs/api/jobs`.
 | `api/job` | GET | `id`, `tenant` | |
 | `api/job/data` | GET | `id`, `tenant` | |
 | `api/job/retry` | POST | `id`, `tenant` | `generation`, `reason` |
+| `api/job/run-now` | POST | `id`, `tenant` | `reason` |
 | `api/job/cancel` | POST | `id`, `tenant` | `reason` |
 | `api/job/resolve` | POST | `id`, `tenant` | `generation`, `outcome`, `reason` |
 | `api/schedules` | GET | whose | |

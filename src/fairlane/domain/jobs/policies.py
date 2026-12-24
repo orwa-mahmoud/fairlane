@@ -26,6 +26,8 @@ _ALLOWED: Final = {
     JobState.UNCERTAIN: frozenset({JobState.WAITING, JobState.SUCCEEDED, JobState.FAILED}),
 }
 
+DELAYED: Final = frozenset({JobState.SCHEDULED, JobState.RETRYING})
+"""States of a job whose time has not come."""
 FINISHED: Final = frozenset({JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED})
 """States in which nothing more happens unless an operator acts."""
 SETTLED: Final = FINISHED | {JobState.UNCERTAIN}

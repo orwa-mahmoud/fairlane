@@ -1058,6 +1058,14 @@ export class FairlaneUi extends Element {
       return `Deleted the schedule ${schedule.name}.`;
     }
     if (!job) return undefined;
+    if (action === "run_now") {
+      const { job: now, summary } = await this._request("job/run-now", {
+        query: { id: job.id, tenant: job.tenant },
+        body: said,
+      });
+      this._job = now;
+      return summary;
+    }
     // Retry and resolve act on the job as it was shown, and are refused if it has changed.
     const { job: changed } = await this._request(`job/${action}`, {
       query: { id: job.id, tenant: job.tenant },

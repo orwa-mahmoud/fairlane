@@ -42,7 +42,13 @@ from fairlane.ui.live import Live, Stream
 from fairlane.ui.reasons import reasons
 from fairlane.ui.web import RequestError
 
-JOB_ACTIONS: Final = (Action.VIEW_DATA, Action.RETRY, Action.CANCEL, Action.RESOLVE)
+JOB_ACTIONS: Final = (
+    Action.VIEW_DATA,
+    Action.RETRY,
+    Action.RUN_NOW,
+    Action.CANCEL,
+    Action.RESOLVE,
+)
 SCHEDULE_ACTIONS: Final = (
     Action.RUN_SCHEDULE,
     Action.CHANGE_SCHEDULE,
@@ -267,6 +273,21 @@ async def cancel_job(call: Call) -> Document:
         job.id, tenant=job.submission.tenant, actor=user, reason=reason
     )
     return {"job": job_document(cancelled)}
+
+
+async def run_job_now(call: Call) -> Document:
+    """Run a delayed job now, or say why there was nothing to do."""
+    reason = call.body.text("reason")
+    job = await _visible_job(call)
+    user = await call.access.require(Action.RUN_NOW, Whose.stored(job.submission))
+    answer = await call.client.run_now(
+        job.id, tenant=job.submission.tenant, actor=user, reason=reason
+    )
+    return {
+        "job": job_document(answer.job),
+        "changed": answer.changed,
+        "summary": answer.summary,
+    }
 
 
 async def resolve_job(call: Call) -> Document:
@@ -516,6 +537,7 @@ ROUTES: Final[Mapping[str, Mapping[str, Route]]] = {
     "/api/job": {HTTPMethod.GET: Route(show_job, _JOB)},
     "/api/job/data": {HTTPMethod.GET: Route(show_data, _JOB)},
     "/api/job/retry": {HTTPMethod.POST: Route(retry_job, _JOB, ("generation", "reason"))},
+    "/api/job/run-now": {HTTPMethod.POST: Route(run_job_now, _JOB, ("reason",))},
     "/api/job/cancel": {HTTPMethod.POST: Route(cancel_job, _JOB, ("reason",))},
     "/api/job/resolve": {
         HTTPMethod.POST: Route(resolve_job, _JOB, ("generation", "outcome", "reason"))

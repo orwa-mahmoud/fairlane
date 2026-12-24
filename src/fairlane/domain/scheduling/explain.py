@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Final
 
 from fairlane.domain.jobs.entities import Job, JobState
+from fairlane.domain.jobs.policies import DELAYED
 from fairlane.domain.scheduling.picker import Picker
 from fairlane.domain.scheduling.ports import (
     Candidate,
@@ -71,7 +72,7 @@ def explain(
     job: Job, *, blocker: Job | None, workers: Sequence[WorkerReport], tenant_running: int
 ) -> Explanation:
     """Explain a job from the stored facts and the latest reports of live workers."""
-    if job.state in (JobState.SCHEDULED, JobState.RETRYING):
+    if job.state in DELAYED:
         return _because(job, WaitReason.DELAYED, starts_after=job.due_at)
     if job.worker_lost_at is not None:
         return _because(job, WaitReason.WORKER_LOST)

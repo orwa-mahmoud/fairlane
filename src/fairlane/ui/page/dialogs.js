@@ -178,6 +178,12 @@ const QUESTIONS = {
     body: reason,
     confirm: "Run again",
   }),
+  run_now: ({ job }) => ({
+    title: "Run this job now?",
+    text: `${job?.kind} starts as soon as there is room, and does not run again at its old time.`,
+    body: reason,
+    confirm: "Run now",
+  }),
   cancel: ({ job }) => ({
     title: "Cancel this job?",
     text: whatCancelDoes(job),
