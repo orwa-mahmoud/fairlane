@@ -40,6 +40,12 @@ async def run_import(context: JobContext, payload: Import) -> int:
 `load_rows` and `store_rows` are async functions of your own. If the worker died inside a step with `repeatable=False`, the job is not run again. It becomes `uncertain`, and
 [a person decides](/guides/avoid-duplicate-side-effects/).
 
+## When no worker is left
+
+Nothing can take the job over, so it waits. The admin page and `fairlane list` show it as **worker lost**, and in Python
+`job.worker_lost_at` says when the lease ended. Start a worker and it takes the job over within seconds. You can also
+[cancel the job](/features/timeouts-and-cancellation/#cancel-a-job), which ends it at once.
+
 ## A worker that was only paused
 
 A virtual machine can freeze for a minute and wake up believing that it still owns the job. In Fairlane its result is refused,

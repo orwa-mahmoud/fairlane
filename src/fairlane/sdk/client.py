@@ -286,7 +286,8 @@ class Client:
         )
 
     async def changes(self) -> AsyncGenerator[JobChange]:
-        """Yield every job that is submitted, starts, makes progress, ends or is changed by hand.
+        """Yield every job that is submitted, starts, makes progress, loses its worker, ends or is
+        changed by hand.
 
         Use it to send news over a live connection that your application has already. It does not
         matter which process changed the job. The database is asked once a second, however many
@@ -316,7 +317,8 @@ class Client:
     ) -> Job:
         """Cancel a job, or ask its worker to stop it.
 
-        The returned job is ``cancelled`` when it had not started. While it is still
+        The returned job is ``cancelled`` when it had not started, or when its worker is lost and
+        it was not in a step that must not repeat. While it is still
         ``running``, its ``cancel_requested`` is true and it becomes ``cancelled`` only once the
         handler has really stopped. A handler that finishes first keeps its result.
         """

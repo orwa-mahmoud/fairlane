@@ -14,6 +14,7 @@
  * @property {number} attempt_limit
  * @property {number} generation
  * @property {string | null} worker
+ * @property {string | null} worker_lost_at Set while no worker has taken over from one that is gone.
  * @property {boolean} cancel_requested
  * @property {string | null} ordering_key
  * @property {string | null} idempotency_key

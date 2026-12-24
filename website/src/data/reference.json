@@ -186,7 +186,7 @@
     {
      "name": "changes",
      "text": [
-      "Yield every job that is submitted, starts, makes progress, ends or is changed by hand.",
+      "Yield every job that is submitted, starts, makes progress, loses its worker, ends or is changed by hand.",
       "Use it to send news over a live connection that your application has already. It does not matter which process changed the job. The database is asked once a second, however many loops and open pages this process has.",
       "A job that changes again before you have read its last change appears once, with its newest state. What happened before the loop began is not told, so let a page load its list when it connects."
      ],
@@ -217,7 +217,7 @@
      "name": "cancel",
      "text": [
       "Cancel a job, or ask its worker to stop it.",
-      "The returned job is ``cancelled`` when it had not started. While it is still ``running``, its ``cancel_requested`` is true and it becomes ``cancelled`` only once the handler has really stopped. A handler that finishes first keeps its result."
+      "The returned job is ``cancelled`` when it had not started, or when its worker is lost and it was not in a step that must not repeat. While it is still ``running``, its ``cancel_requested`` is true and it becomes ``cancelled`` only once the handler has really stopped. A handler that finishes first keeps its result."
      ],
      "signature": "await cancel(\n    job_id: str,\n    *,\n    tenant: str | None = None,\n    actor: str,\n    reason: str | None = None,\n) -> Job"
     },
@@ -641,7 +641,16 @@
      "default": "Outcome()"
     }
    ],
-   "methods": []
+   "methods": [
+    {
+     "name": "worker_lost_at",
+     "text": [
+      "When its worker lost the job by falling silent, or None.",
+      "The job stays ``running`` until a worker takes it over."
+     ],
+     "type": "datetime | None"
+    }
+   ]
   },
   {
    "name": "JobChange",
@@ -1684,6 +1693,11 @@
      "name": "NO_HANDLER",
      "value": "no_handler",
      "text": "No running worker has a handler for its kind and payload version."
+    },
+    {
+     "name": "WORKER_LOST",
+     "value": "worker_lost",
+     "text": "The worker that ran it stopped responding, and no other has taken it over yet."
     }
    ]
   },
@@ -2082,6 +2096,12 @@
      "name": "expires_at",
      "type": "datetime",
      "text": "When another worker may take the job over, unless the lease is renewed."
+    },
+    {
+     "name": "expired",
+     "type": "bool",
+     "text": "Whether that time had passed when the job was read, by the database's clock.",
+     "default": "False"
     }
    ],
    "methods": []

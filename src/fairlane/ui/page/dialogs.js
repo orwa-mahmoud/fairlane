@@ -122,6 +122,13 @@ const outcomeOfMany = (action, { total, done, changed, refused, running, finishe
 const NO_SCHEDULES =
   "There are no schedules to choose from. Your app adds one with client.schedule.";
 
+/** @param {import("./api.js").Job | undefined} job */
+const whatCancelDoes = (job) => {
+  if (job?.worker_lost_at) return `The worker of ${job.kind} is gone. The job will not run again.`;
+  if (job?.state !== "running") return `${job?.kind} will not run.`;
+  return `Its worker is asked to stop ${job.kind}. If it finishes first, its result is kept.`;
+};
+
 /** Which registered job it is about, unless that is clear. @param {NonNullable<View["question"]>} question */
 const chooseSchedule = ({ choices, schedule }) =>
   choices &&
@@ -173,10 +180,7 @@ const QUESTIONS = {
   }),
   cancel: ({ job }) => ({
     title: "Cancel this job?",
-    text:
-      job?.state === "running"
-        ? `Its worker is asked to stop ${job.kind}. If it finishes first, its result is kept.`
-        : `${job?.kind} will not run.`,
+    text: whatCancelDoes(job),
     body: reason,
     confirm: "Cancel job",
     danger: true,

@@ -102,6 +102,9 @@ another takes the job over when the lease ends. A worker that cannot renew stops
 another may have started it. Nothing it does afterwards can change the job in Fairlane, but an
 effect in another system cannot be recalled.
 
+When no worker is left, the job waits for the next one. Until then `job.worker_lost_at` says when its
+lease ended, and `client.changes()` tells of the loss.
+
 ## Shutdown
 
 `worker.stop()`, SIGTERM or Ctrl-C stops intake and lets running jobs finish for up to 30 seconds.

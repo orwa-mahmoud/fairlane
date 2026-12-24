@@ -41,8 +41,12 @@ fairlane explain JOB_ID --tenant acme
 | `unschedulable` | Start a larger worker, or cancel the job |
 | `no_handler` | Deploy a worker with this kind and payload version |
 | `unserved_lane`, `no_worker` | Start a worker for the lane |
+| `worker_lost` | Start a worker if none runs, or cancel the job |
 
 `fairlane workers` lists workers with their load. `lost` means that a worker stopped reporting.
+
+The job of a lost worker counts as `running` until another worker takes it over. The admin page and
+`fairlane list` show it as "worker lost", and `worker_lost_at` in its JSON says since when.
 
 ## Repair failed work
 
@@ -78,7 +82,8 @@ whether the effect happened.
 
 `fairlane cancel JOB_ID --tenant acme --actor orla` cancels a waiting job at once. A running one is
 asked to stop and becomes `cancelled` when its handler has ended. If it finishes first, its result
-stays.
+stays. A job whose worker is lost ends at once: as `cancelled`, or as `uncertain` if it was in a step
+that must not repeat.
 
 ## Clean up
 

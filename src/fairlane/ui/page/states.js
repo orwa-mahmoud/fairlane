@@ -12,6 +12,7 @@ const SIGNS = {
   failed: '<circle cx="8" cy="8" r="5.5"/><path d="m6 6 4 4m0-4-4 4"/>',
   succeeded: '<path d="m3.5 8.5 3 3 6-7"/>',
   cancelled: '<circle cx="8" cy="8" r="5.5"/><path d="M5 8h6"/>',
+  lost: '<path d="M8 2.75 14 13H2Z"/><path d="M8 6.5v3M8 11v.1"/>',
 };
 
 /** @typedef {keyof typeof SIGNS} State */
@@ -37,6 +38,14 @@ export const sign = (state) =>
     ${raw(SIGNS[/** @type {State} */ (state)] ?? "")}
   </svg>`;
 
-/** @param {string} state */
-export const badge = (state) =>
-  html`<span class="state ${state}">${sign(state)}${capital(state)}</span>`;
+/** @typedef {Pick<import("./api.js").Job, "state" | "worker_lost_at">} Standing */
+
+/** Its state, or that it only counts as running because nobody has taken it over. @param {Standing} job */
+export const standing = ({ state, worker_lost_at }) => (worker_lost_at ? "lost" : state);
+
+/** @param {Standing} job */
+export const badge = (job) => {
+  const now = standing(job);
+  const name = now === "lost" ? "Worker lost" : capital(now);
+  return html`<span class="state ${now}">${sign(now)}${name}</span>`;
+};

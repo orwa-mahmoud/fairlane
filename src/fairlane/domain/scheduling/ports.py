@@ -37,6 +37,8 @@ class WaitReason(StrEnum):
     """No worker is running."""
     NO_HANDLER = "no_handler"
     """No running worker has a handler for its kind and payload version."""
+    WORKER_LOST = "worker_lost"
+    """The worker that ran it stopped responding, and no other has taken it over yet."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

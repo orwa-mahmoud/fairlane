@@ -1063,6 +1063,9 @@ export class FairlaneUi extends Element {
     });
     this._job = changed;
     if (action === "cancel" && changed.state === "running") return "The job was asked to stop.";
+    if (action === "cancel" && changed.state === "uncertain") {
+      return "The job was in a step that must not happen twice. Say what happened to it.";
+    }
     return "Saved.";
   }
 

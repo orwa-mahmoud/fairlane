@@ -188,7 +188,11 @@ async def list_jobs(client: Client, arguments: Namespace) -> Answer:
     )
     documents = [job_document(job) for job in jobs]
     more = jobs[-1].sequence if len(jobs) == arguments.limit else None
-    text = output.table(documents, _columns(arguments, JOB_COLUMNS))
+    shown = [
+        {**document, "state": "worker lost"} if document["worker_lost_at"] else document
+        for document in documents
+    ]
+    text = output.table(shown, _columns(arguments, JOB_COLUMNS))
     if more is not None:
         text += f"\n\nMore: --before {more}"
     return Answer({"jobs": documents, "next_before": more}, text)

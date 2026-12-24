@@ -3,7 +3,7 @@
 import { at, duration } from "./format.js";
 import { html } from "./html.js";
 import { progress, when } from "./jobs.js";
-import { badge, capital } from "./states.js";
+import { badge, capital, standing } from "./states.js";
 
 /** @typedef {import("./api.js").Job} Job */
 /** @typedef {import("./fairlane-ui.js").View} View */
@@ -15,10 +15,10 @@ export function jobView({ job, history, explanation, content, actions, now, mess
     <section class="detail" data-key="${job.id}" aria-label="Job ${job.kind}" tabindex="-1">
       ${heading(
         job.kind,
-        html`${badge(job.state)} ${when(job, now)} ${link && copy("Copy link", link)}`,
+        html`${badge(job)} ${when(job, now)} ${link && copy("Copy link", link)}`,
         message,
       )}
-      ${job.progress && html`<div class="big-progress">${progress(job.progress)}</div>`}
+      ${job.progress && html`<div class="big-progress ${standing(job)}">${progress(job.progress)}</div>`}
       ${job.error && html`<p class="error ${job.state}">${job.error}</p>`}
       ${explanation && html`<p class="explains">${explanation.summary}</p>`}
       ${buttons(job, actions)} ${course(job)}
@@ -96,7 +96,7 @@ const ACTIONS = /** @type {[string, string, string[]][]} */ ([
 
 /** @param {Job} job @param {string[]} allowed */
 const buttons = (job, allowed) => {
-  if (job.cancel_requested && job.state === "running") {
+  if (job.cancel_requested && job.state === "running" && !job.worker_lost_at) {
     return html`<p>
       The job was asked to stop. Its worker ends it as soon as the handler allows.
     </p>`;

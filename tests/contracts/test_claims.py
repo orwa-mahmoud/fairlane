@@ -6,8 +6,15 @@ from typing import Any
 
 import pytest
 
-from fairlane.domain.jobs.entities import Job, JobState, JobSubmission, Lane, Progress
-from fairlane.domain.jobs.ports import JobStore, OperatorAction, Settlement, WorkFilter
+from fairlane.domain.jobs.entities import Job, JobEvent, JobState, JobSubmission, Lane, Progress
+from fairlane.domain.jobs.ports import (
+    JobQuery,
+    JobStore,
+    OperatorAction,
+    PageQuery,
+    Settlement,
+    WorkFilter,
+)
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import InvalidTransitionError, StoreError
 from support.claims import claim_one, settle_one
@@ -185,6 +192,62 @@ async def test_renewed_lease_survives_reclaiming(store: JobStore, clock: ManualC
     clock.advance(LEASE - 1)
     assert await store.reclaim(limit=10) == []
     assert await settle_one(store, renewed[job.id], DONE)
+
+
+async def test_lost_worker_shows_wherever_its_job_is_read(
+    store: JobStore, clock: ManualClock
+) -> None:
+    lost, follower = [await add(store, ordering_key="chat") for _ in range(2)]
+    lease = (await claim(store, lost)).lease
+    clock.advance(LEASE / 2)
+    healthy = await add(store)
+    await claim(store, healthy)
+
+    async def seen() -> list[Any]:
+        waiting, one = [await store.get(job_id, tenant="acme") for job_id in (follower, lost)]
+        assert waiting is not None
+        query = JobQuery(tenant="acme")
+        listed, page = await store.jobs(query), (await store.page(PageQuery(jobs=query))).jobs
+        for jobs in (listed, page):
+            assert [job.worker_lost_at for job in jobs if job.id != lost] == [None, None]
+        found = [one, await store.blocker(waiting), *listed, *page]
+        return [job.worker_lost_at for job in found if job is not None and job.id == lost]
+
+    assert await seen() == [None] * 4
+    clock.advance(LEASE / 2)
+    assert lease is not None
+    assert await seen() == [lease.expires_at] * 4
+    await store.reclaim(limit=10)
+    await claim(store, lost)
+    assert await seen() == [None] * 4
+
+
+@pytest.mark.parametrize("asked_before", [False, True])
+@pytest.mark.parametrize(
+    ("in_a_step", "ends_as"), [(False, JobState.CANCELLED), (True, JobState.UNCERTAIN)]
+)
+async def test_job_of_a_lost_worker_is_cancelled_at_once(
+    store: JobStore, clock: ManualClock, *, asked_before: bool, in_a_step: bool, ends_as: JobState
+) -> None:
+    """Without a worker nobody hears a request to stop, and a step may have had its effect."""
+    first, second = [await add(store, ordering_key="chat") for _ in range(2)]
+    lost = await claim(store, first)
+    if in_a_step:
+        await store.start_step(lost, "charge")
+    action = OperatorAction(actor="orla")
+    if asked_before:
+        asked = await store.cancel(first, tenant="acme", action=action)
+        assert asked.state is JobState.RUNNING
+    clock.advance(LEASE)
+    cancelled = await store.cancel(first, tenant="acme", action=action)
+    assert (cancelled.state, cancelled.lease) == (ends_as, None)
+    history = await store.history(first, tenant="acme")
+    assert [(entry.event, entry.actor) for entry in history][-2:] == [
+        (JobEvent.CANCEL_REQUESTED, "orla"),
+        (JobEvent.LEASE_LOST, "worker"),
+    ]
+    assert not await settle_one(store, lost, DONE)
+    assert await ready_ids(store) == ([] if in_a_step else [second])
 
 
 async def test_job_that_keeps_losing_its_worker_ends_as_failed(

@@ -132,6 +132,19 @@ async def test_retry_is_recorded_under_the_name_the_guard_returned(client: Clien
     assert shown["explanation"]["reason"] == "no_worker"
 
 
+async def test_job_of_a_lost_worker_is_shown_as_such_and_can_be_ended(client: Client) -> None:
+    submitted = await client.enqueue(reply, Message(PRIVATE), tenant="acme")
+    await claim_one(client.store, submitted.job_id, lease_seconds=0)
+    browser = Browser(client, Rules(everything))
+    named = {"id": submitted.job_id, "tenant": "acme"}
+    (listed,) = (await browser.get("/api/jobs/page", tenant="acme")).document["jobs"]
+    assert (listed["state"], listed["worker_lost_at"] is None) == ("running", False)
+    shown = (await browser.get("/api/job", **named)).document
+    assert shown["explanation"]["reason"] == "worker_lost"
+    cancelled = (await browser.post("/api/job/cancel", {}, **named)).document["job"]
+    assert (cancelled["state"], cancelled["worker_lost_at"]) == ("cancelled", None)
+
+
 async def test_many_jobs_are_retried_together_and_each_one_says_how_it_ended(
     client: Client,
 ) -> None:

@@ -1,8 +1,8 @@
 """Finds changed jobs in portable SQL, without writing anything for it.
 
-New jobs and history entries are the rows with the largest numbers. A start and progress leave no
-entry, so the running jobs are compared with those of the last look. So are the jobs that are due
-soon, because one that starts to wait leaves no entry either.
+New jobs and history entries are the rows with the largest numbers. A start, progress and the loss
+of a worker leave no entry, so the running jobs are compared with those of the last look. So are the
+jobs that are due soon, because one that starts to wait leaves no entry either.
 """
 
 import time
@@ -50,7 +50,7 @@ class _Finder:
             "FROM fairlane_history h JOIN fairlane_jobs j ON j.id = h.job_id",
             "h.sequence",
         )
-        self._running: dict[str, tuple[int, str | None]] = {}
+        self._running: dict[str, tuple[int, str | None, bool]] = {}
         self._due_soon: set[str] = set()
 
     async def find(self) -> Sequence[JobChange]:
@@ -69,36 +69,42 @@ class _Finder:
             if not self._started:
                 await self._jobs.start(session)
                 await self._history.start(session)
+            now = await self._now(session)
             # Each read sees the jobs later than the one before, so the last one is right.
             rows = [
                 *await self._jobs.newer(session),
                 *await self._history.newer(session),
-                *await self._started_or_progressed(session),
-                *await self._became_ready(session),
+                *await self._running_otherwise(session, now),
+                *await self._became_ready(session, now),
             ]
         if not self._started:
             self._started = True
             return ()
         return tuple({row["id"]: _change(row) for row in rows}.values())
 
-    async def _started_or_progressed(self, session: Session) -> list[Row]:
+    async def _running_otherwise(self, session: Session, now: int) -> list[Row]:
+        """Find jobs that started, made progress or lost their worker."""
         rows = await session.rows(
             "".join(
                 (
                     _SELECT_FIELDS,
-                    ", j.generation, j.progress FROM fairlane_jobs j WHERE j.state = 'running'",
+                    ", j.generation, j.progress, j.lease_expires_at"
+                    " FROM fairlane_jobs j WHERE j.state = 'running'",
                 )
             )
         )
         before = self._running
-        self._running = {row["id"]: (row["generation"], row["progress"]) for row in rows}
+        self._running = {
+            row["id"]: (row["generation"], row["progress"], row["lease_expires_at"] <= now)
+            for row in rows
+        }
         return [row for row in rows if before.get(row["id"]) != self._running[row["id"]]]
 
-    async def _became_ready(self, session: Session) -> list[Row]:
+    async def _became_ready(self, session: Session, now: int) -> list[Row]:
         soon = await session.rows(
             "SELECT id FROM fairlane_jobs WHERE state IN ('scheduled', 'retrying')"
             " AND due_at <= ? ORDER BY due_at, sequence LIMIT ?",
-            await self._now(session) + micros(DUE_SOON_SECONDS),
+            now + micros(DUE_SOON_SECONDS),
             DUE_SOON,
         )
         before = self._due_soon

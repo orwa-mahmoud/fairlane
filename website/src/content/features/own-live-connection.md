@@ -14,7 +14,7 @@ async for change in client.changes():
     await my_connection.send(change.owner, {"job": change.job_id, "state": change.state.value})
 ```
 
-You hear of each job that is submitted, starts, makes progress, ends, is cancelled or is repaired, whichever process did it. A change holds no
+You hear of each job that is submitted, starts, makes progress, loses its worker, ends, is cancelled or is repaired, whichever process did it. A change holds no
 payload and no result.
 
 ## In the browser

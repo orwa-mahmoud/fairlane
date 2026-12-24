@@ -212,7 +212,8 @@ class SqlStore(
                 job_id,
                 tenant_value(tenant),
             )
-        return stored_job(rows[0]) if rows else None
+            jobs = await self._as_jobs(session, rows)
+        return jobs[0] if jobs else None
 
     async def ready(self, work: WorkFilter, *, room: int = 1) -> ReadyWork:
         async with self._read_queue() as session:
@@ -338,7 +339,8 @@ class SqlStore(
                 now,
                 limit,
             )
-        return [job.id for job in map(stored_job, expired) if await self._reclaim(job)]
+        jobs = [stored_job(row, now=now) for row in expired]
+        return [job.id for job in jobs if await self._reclaim(job)]
 
     async def cancel(self, job_id: str, *, tenant: str | None, action: OperatorAction) -> Job:
         async def work(session: Session) -> Job:
@@ -353,6 +355,9 @@ class SqlStore(
                 await self._move(session, job, JobState.CANCELLED, now)
                 event = JobEvent.CANCELLED
             await self._record(session, job, event, now, action.actor, note=action.reason)
+            if job.worker_lost_at is not None:
+                # Nobody is left to hear the request.
+                await self._end_lost(session, job.id, now)
             return await self._load(session, job.id)
 
         return await self._transact(work)
@@ -540,8 +545,8 @@ class SqlStore(
             return None
         tenant = tenant_value(job.submission.tenant)
 
-        async def work(session: Session) -> list[Row]:
-            return await session.rows(
+        async def work(session: Session) -> list[Job]:
+            rows = await session.rows(
                 "SELECT * FROM fairlane_jobs WHERE tenant = ? AND active_key = ?", tenant, key
             ) or await session.rows(
                 "SELECT * FROM fairlane_jobs WHERE tenant = ? AND ordering_key = ?"
@@ -551,9 +556,10 @@ class SqlStore(
                 job.sequence,
                 1,
             )
+            return await self._as_jobs(session, rows)
 
-        rows = await self._look(work)
-        return stored_job(rows[0]) if rows and rows[0]["id"] != job.id else None
+        blockers = await self._look(work)
+        return blockers[0] if blockers and blockers[0].id != job.id else None
 
     async def running_jobs(self, *, tenant: str | None, lane: Lane) -> int:
         async with self._read() as session:
@@ -795,24 +801,26 @@ class SqlStore(
                 *fence(job),
                 now,
             )
-            if not expired:
-                return False
-            unconfirmed = await session.rows(
-                "SELECT name FROM fairlane_steps WHERE job_id = ? AND finished_at IS NULL", job.id
-            )
-            current = await self._load(session, job.id)
-            state = state_after_lost_lease(current, effect_unconfirmed=bool(unconfirmed))
-            ended = _Ended(
-                state=state,
-                event=JobEvent.LEASE_LOST,
-                note="The worker stopped responding.",
-                due_at=now,
-                attempts=current.attempts,
-            )
-            await self._end_attempts(session, [(current, ended)], now)
-            return True
+            if expired:
+                await self._end_lost(session, job.id, now)
+            return bool(expired)
 
         return await self._transact(work)
+
+    async def _end_lost(self, session: Session, job_id: str, now: int) -> None:
+        """End the attempt of a worker that lost its lease. The job's row is locked."""
+        unconfirmed = await session.rows(
+            "SELECT name FROM fairlane_steps WHERE job_id = ? AND finished_at IS NULL", job_id
+        )
+        job = await self._load(session, job_id)
+        ended = _Ended(
+            state=state_after_lost_lease(job, effect_unconfirmed=bool(unconfirmed)),
+            event=JobEvent.LEASE_LOST,
+            note="The worker stopped responding.",
+            due_at=now,
+            attempts=job.attempts,
+        )
+        await self._end_attempts(session, [(job, ended)], now)
 
     async def _hold_lease(self, session: Session, job: Job) -> int:
         """Lock the job's row for a worker that still owns it, and return the time."""
@@ -904,9 +912,8 @@ class SqlStore(
         await session.run(_HISTORY_ROW, *_entry(job, event, now, actor, note=note, started_at=None))
 
     async def _load(self, session: Session, job_id: str) -> Job:
-        return stored_job(
-            (await session.rows("SELECT * FROM fairlane_jobs WHERE id = ?", job_id))[0]
-        )
+        rows = await session.rows("SELECT * FROM fairlane_jobs WHERE id = ?", job_id)
+        return (await self._as_jobs(session, rows))[0]
 
     async def _enqueue(self, session: Session, job: JobSubmission) -> Submitted:
         job_id = str(uuid4())
@@ -1016,7 +1023,8 @@ def _started(rows: Sequence[Row], owner: str, lease_seconds: float) -> dict[str,
     """Return the jobs that waiting ones have become, by id."""
     started = {}
     for row in rows:
-        job, now = stored_job(row), row["now"]
+        now = row["now"]
+        job = stored_job(row, now=now)
         generation = job.generation + 1
         expires_at = from_micros(now + micros(lease_seconds))
         started[job.id] = replace(

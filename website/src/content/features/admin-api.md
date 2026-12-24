@@ -119,6 +119,8 @@ They are below the address of the mount, for example `/admin/jobs/api/jobs`.
 "Whose" stands for `tenant` or `all_tenants=true`, and `owner`. Leaving the tenant out means the work without a tenant, never everybody's.
 
 - `since` and `until` are times such as `2026-12-23T08:00:00Z`. They choose the jobs submitted from `since` on and before `until`.
+- A job's `worker_lost_at` is `null`, or the time since which its worker is gone and no other has taken the job over. Its `state` is still
+  `running` then.
 - `api/jobs/page` is for a table with pages. `sort` is `submitted`, `state`, `kind`, `tenant`, `owner`, `attempts` or `time`, and `order`
   is `asc` or `desc`. The answer has the `total` of jobs, up to 10,000. When `more` is `true` there are others, and the pages and the
   order are about the newest 10,000, or the oldest 10,000 with `sort=submitted` and `order=asc`. `searched_to` is `null`, or the time up to

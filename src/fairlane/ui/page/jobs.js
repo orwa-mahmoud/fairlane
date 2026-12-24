@@ -5,7 +5,7 @@ import { at, nameOrNone, number } from "./format.js";
 import { html } from "./html.js";
 import { CHANGEABLE } from "./many.js";
 import { heading, orderChoice, pager, searched } from "./pages.js";
-import { GROUPS, badge, capital, sign } from "./states.js";
+import { GROUPS, badge, capital, sign, standing } from "./states.js";
 import { timeFilter } from "./time.js";
 
 /** @typedef {import("./api.js").Job} Job */
@@ -238,7 +238,7 @@ function table(view) {
 
 /** @param {Job} job @param {View} view */
 const row = (job, { shows, job: open, now, may, chosen, everything }) => html`
-  <tr data-key="${job.id}" data-do="openJob" data-job="${job.id}" class="${job.state}">
+  <tr data-key="${job.id}" data-do="openJob" data-job="${job.id}" class="${standing(job)}">
     ${
       may.length > 0 &&
       html`<td class="is-choice">
@@ -252,7 +252,7 @@ const row = (job, { shows, job: open, now, may, chosen, everything }) => html`
         </label>
       </td>`
     }
-    <td class="is-state">${badge(job.state)}</td>
+    <td class="is-state">${badge(job)}</td>
     <td class="is-job">
       <div>
         <button
@@ -296,6 +296,7 @@ export const progress = ({ percent, text }) => html`
 
 /** The one time that matters in this state. @param {Job} job @param {number} now */
 export function when(job, now) {
+  if (job.worker_lost_at) return at(job.worker_lost_at, "ago", now);
   switch (job.state) {
     case "scheduled":
       return at(job.due_at, "starts", now);
