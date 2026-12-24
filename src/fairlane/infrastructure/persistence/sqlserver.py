@@ -20,6 +20,7 @@ from fairlane.domain.jobs.ports import Clock
 from fairlane.errors import (
     ConfigurationError,
     DuplicateRowError,
+    FairlaneError,
     IdempotencyKeyBusyError,
     StoreBusyError,
     StoreConflictError,
@@ -32,6 +33,7 @@ from fairlane.infrastructure.persistence.sql_base import Row, Session, Then, exp
 from fairlane.infrastructure.persistence.sql_store import (
     SqlStore,
     claimable_jobs,
+    due_jobs,
     held_jobs,
     limited_tenants,
 )
@@ -143,6 +145,7 @@ class SqlServerStore(SqlStore):
     clock = "DATEDIFF_BIG(MICROSECOND, '1970-01-01', SYSUTCDATETIME())"
     claimable_jobs = claimable_jobs(hint=f" WITH (UPDLOCK, READPAST, ROWLOCK, {_BY_ID})")
     held_jobs = held_jobs(hint=f" WITH (UPDLOCK, ROWLOCK, {_BY_ID})")
+    due_jobs = due_jobs(hint=" WITH (UPDLOCK, READPAST, ROWLOCK)")
     limited_tenants = limited_tenants(hint=" WITH (UPDLOCK, ROWLOCK, FORCESEEK)")
 
     def __init__(self, pool: SqlServerPool, *, owns_pool: bool, clock: Clock | None = None) -> None:
@@ -218,10 +221,24 @@ class SqlServerStore(SqlStore):
             raise ConfigurationError("The SQL Server backend joins an mssql_python connection.")
         if connection.autocommit:
             raise ConfigurationError(
-                "This connection commits every statement on its own. "
-                "Turn autocommit off before enqueueing."
+                "This connection commits every statement on its own. Turn autocommit off first."
             )
         return _CallerSession(connection)
+
+    @override
+    @asynccontextmanager
+    async def _undone_if_refused(self, session: Session) -> AsyncIterator[None]:
+        """Use a savepoint: going back to it releases the row locks taken since."""
+        # The driver begins a transaction with the first read of a table, and a savepoint needs one.
+        await session.rows("SELECT MAX(version) AS version FROM fairlane_schema")
+        await session.run("SAVE TRANSACTION fairlane_action")
+        try:
+            yield
+        except StoreError:
+            raise  # The server may have ended the transaction. The caller has to roll back.
+        except FairlaneError:
+            await session.run("ROLLBACK TRANSACTION fairlane_action")
+            raise
 
     @override
     async def _prepare_database(self) -> None:
@@ -381,6 +398,9 @@ class _CallerSession:
             return _run(self._connection, sql, values)
 
     async def rows(self, sql: str, *values: object) -> list[Row]:
+        # The caller's isolation could keep every row that is read locked until the commit.
+        if " WITH (" not in sql:
+            sql = _TABLE.sub(r"\g<0> WITH (READCOMMITTED)", sql)
         with _store_errors():
             return _rows(self._connection, sql, values)
 

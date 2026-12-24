@@ -128,8 +128,17 @@ class ScheduleQueries(SqlBase):
                 f"There is a schedule named {name!r} already. Choose another name."
             ) from exc
 
+    @abstractmethod
+    async def _join(self, connection: object) -> Session:
+        """Wrap a caller's connection without starting, committing or ending anything."""
+
     async def run_schedule(
-        self, name: str, *, tenant: str | None, action: OperatorAction
+        self,
+        name: str,
+        *,
+        tenant: str | None,
+        action: OperatorAction,
+        connection: object | None = None,
     ) -> Submitted:
         async def work(session: Session) -> Submitted:
             rows = await self._schedule_rows(session, name, tenant_value(tenant))
@@ -141,6 +150,8 @@ class ScheduleQueries(SqlBase):
             await self._record(session, job, event, now, action.actor, note=action.reason)
             return submitted
 
+        if connection is not None:
+            return await work(await self._join(connection))
         return await self._transact(work)
 
     async def schedules(

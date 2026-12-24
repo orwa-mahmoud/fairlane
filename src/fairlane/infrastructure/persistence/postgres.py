@@ -23,6 +23,7 @@ from fairlane.domain.jobs.ports import Clock, Settlement, WorkFilter
 from fairlane.errors import (
     ConfigurationError,
     DuplicateRowError,
+    FairlaneError,
     IdempotencyKeyBusyError,
     StoreBusyError,
     StoreConflictError,
@@ -46,6 +47,7 @@ from fairlane.infrastructure.persistence.sql_store import (
     SqlStore,
     as_text,
     claimable_jobs,
+    due_jobs,
     fence,
     group,
     held_jobs,
@@ -218,6 +220,7 @@ class PostgresStore(SqlStore):
     clock = "(EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::BIGINT"
     claimable_jobs = claimable_jobs(state="j.state || ''", lock=" FOR UPDATE OF j SKIP LOCKED")
     held_jobs = held_jobs(lock=" FOR UPDATE")
+    due_jobs = due_jobs(lock=" FOR UPDATE SKIP LOCKED")
     limited_tenants = limited_tenants(lock=" FOR UPDATE")
     # Adding zero keeps PostgreSQL from walking the whole table in order of its primary key, which
     # it prefers when it expects to meet a matching row soon.
@@ -319,9 +322,21 @@ class PostgresStore(SqlStore):
         if not connection.is_in_transaction():
             raise ConfigurationError(
                 "This connection has no open transaction. "
-                "Enqueue inside 'async with connection.transaction()'."
+                "Use it inside 'async with connection.transaction()'."
             )
         return _Session(connection)
+
+    @override
+    @asynccontextmanager
+    async def _undone_if_refused(self, session: Session) -> AsyncIterator[None]:
+        """Use a savepoint: going back to it releases the row locks taken since."""
+        await session.run("SAVEPOINT fairlane_action")
+        try:
+            yield
+        except FairlaneError:
+            await session.run("ROLLBACK TO SAVEPOINT fairlane_action")
+            raise
+        await session.run("RELEASE SAVEPOINT fairlane_action")
 
     @override
     async def _prepare_database(self) -> None:

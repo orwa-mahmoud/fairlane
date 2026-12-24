@@ -79,7 +79,7 @@ client.wake()
 Its engine has to use `postgresql+asyncpg` or `mysql+asyncmy`.
 
 `client.wake()` after the commit starts the job at once. Without it, the next poll finds the job.
-PostgreSQL needs no call. A complete program:
+On PostgreSQL the job starts at once without the call. A complete program:
 [transaction.py](../examples/transaction.py).
 
 ### A key that is being saved
@@ -108,6 +108,23 @@ committed, and a new one if it rolled back.
 - **SQLite** has one writer at a time and does not say what it writes. The error therefore comes
   whenever another connection keeps writing, whatever its key. If your transaction has read data that
   has changed since, SQLite no longer lets it write: you get `StoreBusyError` and start it again.
+`cancel`, `retry`, `resolve` and `run_schedule` take your connection too. An order and its waiting
+job then go together:
+
+```python
+async with connection.transaction():
+    await connection.execute("DELETE FROM orders ...")
+    await client.cancel(job_id, tenant="acme", actor="orla", connection=connection)
+client.wake()
+```
+
+No worker starts the job while your transaction is open. If you roll back, nothing has happened to
+it. Call `client.wake()` after the commit on every database: the `fairlane.audit` log then records
+the cancel, retry or resolve, once the database confirms the commit.
+
+A running job is not cancelled this way, because your open transaction would keep its worker from
+renewing its jobs. `cancel` raises `JobRunningError`. Commit first, then cancel without
+`connection`.
 
 ## Use the database in a handler
 

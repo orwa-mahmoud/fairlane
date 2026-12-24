@@ -9,7 +9,7 @@ import pytest_asyncio
 
 from fairlane import Client, JobContext, JobRegistry, JobState, Settings
 from fairlane.domain.jobs.ports import Settlement
-from fairlane.errors import StoreError
+from fairlane.errors import JobRunningError, StoreError
 from fairlane.infrastructure.persistence.sqlserver import SqlServerPool
 from support.claims import claim_one
 from support.jobs import Message, registry, reply
@@ -175,3 +175,22 @@ async def test_blocked_handlers_hold_no_connection(
             release.set()
             for job in submitted:
                 assert (await finished(client, job.job_id)).state is JobState.SUCCEEDED
+
+
+async def test_strict_isolation_of_a_caller_does_not_lock_a_running_job(
+    database: SqlServerDatabase,
+) -> None:
+    await database.keep_row_versions(False)
+    async with Client.connect(database.url) as client:
+        await client.migrate()
+        ids = [(await client.enqueue(reply, Message("a"), tenant="acme")).job_id for _ in range(3)]
+        held = await client.store.claim(ids[:2], owner="w", lease_seconds=60)
+        transaction = await database.begin()
+        await transaction.run("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        connection = transaction.connection
+        with pytest.raises(JobRunningError):
+            await client.cancel(ids[0], tenant="acme", actor="orla", connection=connection)
+        await client.cancel(ids[2], tenant="acme", actor="orla", connection=connection)
+        assert set(await client.store.renew(list(held.values()), lease_seconds=60)) == set(held)
+        await transaction.rollback()
+        await transaction.close()

@@ -161,11 +161,28 @@ class SqliteStore(SqlStore):
     def _join_driver(self, connection: object) -> Session:
         if not isinstance(connection, sqlite3.Connection):
             raise ConfigurationError("The SQLite backend joins a sqlite3.Connection.")
-        if connection.isolation_level is None and not connection.in_transaction:
+        by_itself = connection.isolation_level is None or connection.autocommit is True
+        if by_itself and not connection.in_transaction:
             raise ConfigurationError(
-                "This connection commits every statement on its own. Run BEGIN before enqueueing."
+                "This connection commits every statement on its own. Run BEGIN first."
             )
         return _CallerSession(connection)
+
+    @override
+    @asynccontextmanager
+    async def _undone_if_refused(self, session: Session) -> AsyncIterator[None]:
+        """Read and write in one transaction, so that nobody changes the job in between.
+
+        Python begins one only with the first write. A refused action has written nothing and
+        holds up no other writer.
+        """
+        began = isinstance(session, _CallerSession) and session.begin()
+        try:
+            yield
+        except BaseException:
+            if began and isinstance(session, _CallerSession):
+                session.roll_back()
+            raise
 
     @override
     async def _has_schema(self, session: Session) -> bool:
@@ -253,6 +270,17 @@ class _CallerSession:
 
     def waiting(self, seconds: float) -> AbstractContextManager[None]:
         return waiting(self._connection, seconds)
+
+    def begin(self) -> bool:
+        """Begin a transaction, or return False when one is open."""
+        if self._connection.in_transaction:
+            return False
+        with _store_errors():
+            self._connection.execute("BEGIN")
+        return True
+
+    def roll_back(self) -> None:
+        self._connection.rollback()
 
     async def run(self, sql: str, *values: object) -> int:
         with _store_errors():

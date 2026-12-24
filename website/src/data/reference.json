@@ -131,7 +131,7 @@
      "name": "wake",
      "text": [
       "Tell workers to look at the queue now.",
-      "Call it after committing a transaction you passed to ``enqueue``. Without it the job starts at the next poll."
+      "Call it after committing a transaction whose ``connection`` you passed to a method of the client. Without it the job starts at the next poll. It also lets the audit log record what you did to a job in that transaction, once the database confirms the commit."
      ],
      "signature": "wake() -> None"
     },
@@ -218,24 +218,27 @@
      "name": "cancel",
      "text": [
       "Cancel a job, or ask its worker to stop it.",
-      "The returned job is ``cancelled`` when it had not started, or when its worker is lost and it was not in a step that must not repeat. While it is still ``running``, its ``cancel_requested`` is true and it becomes ``cancelled`` only once the handler has really stopped. A handler that finishes first keeps its result."
+      "The returned job is ``cancelled`` when it had not started, or when its worker is lost and it was not in a step that must not repeat. While it is still ``running``, its ``cancel_requested`` is true and it becomes ``cancelled`` only once the handler has really stopped. A handler that finishes first keeps its result.",
+      "Pass ``connection`` to cancel the job together with your own writes: nothing happens to it if you roll back, and no worker starts it before you commit. Call ``wake`` after the commit. A job that is running raises ``JobRunningError``: cancel it after the commit, without ``connection``."
      ],
-     "signature": "await cancel(\n    job_id: str,\n    *,\n    tenant: str | None = None,\n    actor: str,\n    reason: str | None = None,\n) -> Job"
+     "signature": "await cancel(\n    job_id: str,\n    *,\n    tenant: str | None = None,\n    actor: str,\n    reason: str | None = None,\n    connection: object | None = None,\n) -> Job"
     },
     {
      "name": "retry",
      "text": [
       "Give a failed job new attempts.",
-      "Pass the job as you read it. If it has changed since, ``StaleJobError`` is raised and nothing happens, so two operators cannot both retry one failure."
+      "Pass the job as you read it. If it has changed since, ``StaleJobError`` is raised and nothing happens, so two operators cannot both retry one failure.",
+      "Pass ``connection`` to retry it together with your own writes, and call ``wake`` after the commit."
      ],
-     "signature": "await retry(job: Job, *, actor: str, reason: str | None = None) -> Job"
+     "signature": "await retry(\n    job: Job,\n    *,\n    actor: str,\n    reason: str | None = None,\n    connection: object | None = None,\n) -> Job"
     },
     {
      "name": "resolve",
      "text": [
-      "Say what really happened to an uncertain job, after checking with the other side."
+      "Say what really happened to an uncertain job, after checking with the other side.",
+      "Pass ``connection`` to do it together with your own writes, and call ``wake`` after the commit."
      ],
-     "signature": "await resolve(\n    job: Job,\n    resolution: Resolution,\n    *,\n    actor: str,\n    reason: str | None = None,\n) -> Job"
+     "signature": "await resolve(\n    job: Job,\n    resolution: Resolution,\n    *,\n    actor: str,\n    reason: str | None = None,\n    connection: object | None = None,\n) -> Job"
     },
     {
      "name": "schedule",
@@ -327,9 +330,10 @@
     {
      "name": "run_schedule",
      "text": [
-      "Run a schedule's job once, now. The schedule itself goes on as before."
+      "Run a schedule's job once, now. The schedule itself goes on as before.",
+      "Pass ``connection`` to do it together with your own writes, and call ``wake`` after the commit."
      ],
-     "signature": "await run_schedule(\n    name: str,\n    *,\n    tenant: str | None = None,\n    actor: str,\n    reason: str | None = None,\n) -> Submitted"
+     "signature": "await run_schedule(\n    name: str,\n    *,\n    tenant: str | None = None,\n    actor: str,\n    reason: str | None = None,\n    connection: object | None = None,\n) -> Submitted"
     },
     {
      "name": "delete_schedule",
@@ -2360,6 +2364,13 @@
    "base": "FairlaneError",
    "text": [
     "The job changed since it was read, so the requested action was not taken."
+   ]
+  },
+  {
+   "name": "JobRunningError",
+   "base": "FairlaneError",
+   "text": [
+    "A running job cannot be cancelled inside the caller's own transaction."
    ]
   },
   {
