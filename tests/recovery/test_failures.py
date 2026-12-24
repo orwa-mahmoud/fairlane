@@ -461,6 +461,23 @@ async def test_worker_stops_a_job_it_can_no_longer_prove_it_owns(
     assert await events(client, job.id) == [JobEvent.LEASE_LOST, JobEvent.SUCCEEDED]
 
 
+@pytest.mark.parametrize("wait", [float("nan"), float("inf"), 1.7e12, "30"])
+async def test_wait_that_is_no_time_leaves_the_next_attempt_to_the_retry_policy(
+    client: Client, wait: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def handler(context: JobContext) -> None:
+        if context.attempt == 1:
+            raise JobFailedError("rate limited", retry_after_seconds=wait)
+
+    jobs = JobRegistry()
+    task = define(jobs, handler)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 2)
+    assert repr(wait) in caplog.text
+
+
 def test_backoff_grows_to_its_cap_and_spreads() -> None:
     policy = RetryPolicy(first_delay_seconds=2, multiplier=3, longest_delay_seconds=60)
     assert [policy.delay(attempt, spread=0) for attempt in (1, 2, 3, 4, 500)] == [2, 6, 18, 54, 60]

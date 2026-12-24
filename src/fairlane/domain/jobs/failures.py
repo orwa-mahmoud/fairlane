@@ -3,6 +3,7 @@
 import logging
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Final
 
 from fairlane.domain.jobs.entities import MAX_KEY_LENGTH, ErrorCode, validate_name
@@ -35,6 +36,8 @@ _OWN_CODES: Final[dict[type[BaseException], ErrorCode]] = {
 
 MAX_MESSAGE_LENGTH: Final = 1000
 """The most characters that are kept of an error's message."""
+LONGEST_WAIT_SECONDS: Final = timedelta(days=36_500).total_seconds()
+"""A longer wait is a mistake, such as a date in milliseconds, and may be no date at all."""
 _CUT: Final = "…"
 _UNREADABLE: Final = "The error could not be turned into text."
 _LINE_CHARACTERS: Final = "\n\t"
@@ -69,8 +72,22 @@ def describe(error: BaseException) -> Failure:
         message=None if safe else _message(error),
         final=isinstance(error, _PERMANENT) or (asked is not None and not asked.retry),
         uncertain=isinstance(error, UncertainOutcomeError),
-        retry_after_seconds=None if asked is None else asked.retry_after_seconds,
+        retry_after_seconds=None if asked is None else _wait(asked.retry_after_seconds),
     )
+
+
+def _wait(given: object) -> float | None:
+    """Return the wait that an error asks for, or None to leave it to the job's retry policy."""
+    if given is None:
+        return None
+    if isinstance(given, int | float) and abs(given) <= LONGEST_WAIT_SECONDS:
+        return given
+    logger.error(
+        "The wait of %r seconds before another attempt cannot be used. "
+        "The retry policy of the job decides.",
+        given,
+    )
+    return None
 
 
 def _code(error: BaseException) -> str:
