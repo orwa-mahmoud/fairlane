@@ -145,6 +145,18 @@ async def test_tenant_limit_is_explained_without_naming_others(client: Client) -
     assert (await client.explain(other.job_id, tenant="initech")).reason is WaitReason.QUEUED
 
 
+async def test_limit_of_work_without_a_tenant_is_explained_as_such(client: Client) -> None:
+    submitted = await client.enqueue(reply, Message("a"))
+    assert await claim_one(client.store, submitted.job_id)
+    await client.store.report_worker(
+        replace(IDLE, tenant_rule=TenantRule(jobs=1)), next_in_seconds=60
+    )
+    waiting = await client.enqueue(reply, Message("a"))
+    explanation = await client.explain(waiting.job_id)
+    assert explanation.reason is WaitReason.TENANT_LIMIT
+    assert "its tenant" not in explanation.summary.lower()
+
+
 async def test_reason_clears_once_a_large_enough_worker_starts(database: Database) -> None:
     settings = Settings(poll_seconds=0.02, report_seconds=0.05)
     small, large = (
