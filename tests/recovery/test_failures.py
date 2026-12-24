@@ -105,6 +105,33 @@ async def test_error_that_a_retry_cannot_fix_fails_at_once(client: Client) -> No
     assert (job.state, job.attempts) == (JobState.FAILED, 1)
 
 
+async def _waits_for_a_cancelled_task(context: JobContext) -> None:
+    other = asyncio.create_task(asyncio.sleep(60))
+    other.cancel()
+    await other
+
+
+async def _exits(context: JobContext) -> None:
+    raise SystemExit(2)
+
+
+@pytest.mark.parametrize(
+    ("handler", "error"),
+    [(_waits_for_a_cancelled_task, "CancelledError"), (_exits, "SystemExit")],
+)
+async def test_handler_that_stops_itself_has_failed(
+    client: Client, handler: Handler, error: str
+) -> None:
+    """It would otherwise run again for ever, or end the worker with all its jobs."""
+    jobs = JobRegistry()
+    task = define(jobs, handler, attempts=2)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts, job.outcome.error) == (JobState.FAILED, 2, error)
+    assert await events(client, job.id) == [JobEvent.RETRYING, JobEvent.FAILED]
+
+
 NOT_TEXT: Any = 429
 
 

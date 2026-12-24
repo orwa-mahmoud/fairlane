@@ -42,7 +42,9 @@ async def run_attempt(
     try:
         attempt = executor.run(job, definition, context)
         result = await _limited(attempt, definition.options.timeout_seconds)
-    except Exception as exc:
+    except (Exception, SystemExit, asyncio.CancelledError) as exc:
+        if isinstance(exc, asyncio.CancelledError) and _is_being_stopped():
+            raise
         logger.exception(
             "Job %s of kind %s failed on attempt %d", job.id, job.submission.kind, job.attempts
         )
@@ -81,6 +83,15 @@ def _settlement_for_failure(
         error_code=failure.code,
         retry_after_seconds=wait,
     )
+
+
+def _is_being_stopped() -> bool:
+    """Tell whether the worker cancels this attempt.
+
+    A handler that waits for a cancelled task of its own ends with the same error.
+    """
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
 
 
 async def _limited(attempt: Awaitable[str], seconds: float | None) -> str:
