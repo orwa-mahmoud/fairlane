@@ -180,6 +180,27 @@ async def test_keys_are_scoped_exactly(client: Client) -> None:
     assert not any(result.replayed for result in results)
 
 
+async def test_each_tenant_finds_its_own_job_by_the_key(client: Client) -> None:
+    acme = await client.enqueue(reply, Message("a"), tenant="acme", idempotency_key="key")
+    globex = await client.enqueue(reply, Message("b"), tenant="globex", idempotency_key="key")
+    nobody = await client.enqueue(reply, Message("c"), idempotency_key="key")
+    other_kind = await client.enqueue(export, Message("d"), tenant="acme", idempotency_key="key")
+
+    async def found(kind: str = "reply", key: str = "key", tenant: str | None = None) -> str | None:
+        job = await client.find(kind, idempotency_key=key, tenant=tenant)
+        return None if job is None else job.id
+
+    assert await found(tenant="acme") == acme.job_id
+    assert await found(tenant="globex") == globex.job_id
+    assert await found() == nobody.job_id
+    assert await found(kind="export", tenant="acme") == other_kind.job_id
+    assert await found(kind="export", tenant="globex") is None
+    assert await found(key="KEY", tenant="acme") is None
+    for lost in ("", "key "):
+        with pytest.raises(InvalidJobError):
+            await found(key=lost, tenant="acme")
+
+
 async def test_migrating_from_two_processes_at_once_is_safe(database: Database) -> None:
     async with Client.connect(database.url) as first, Client.connect(database.url) as second:
         await asyncio.gather(first.migrate(), second.migrate())

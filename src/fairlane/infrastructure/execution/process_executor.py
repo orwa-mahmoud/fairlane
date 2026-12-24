@@ -92,6 +92,7 @@ class ProcessExecutor:
             tenant=submission.tenant,
             owner=submission.owner,
             attempt=job.attempts,
+            idempotency_key=submission.idempotency_key,
             kind=definition.options.kind,
             version=definition.options.version,
             payload=submission.payload,

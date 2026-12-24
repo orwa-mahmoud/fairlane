@@ -24,6 +24,7 @@ class Run:
     tenant: str | None
     owner: str | None
     attempt: int
+    idempotency_key: str | None
     kind: str
     version: int
     payload: str

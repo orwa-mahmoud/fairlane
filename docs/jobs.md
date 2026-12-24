@@ -45,6 +45,9 @@ await client.enqueue(
 - **`idempotency_key`** makes the request repeatable. The same tenant, kind and key return the
   original job, and so do the same kind and key without a tenant. A different payload or
   owner raises `IdempotencyConflictError`, which names that job. Use a new key for new work.
+  `client.find("send-invoice", idempotency_key="invoice-7", tenant="acme")` returns the job of a key,
+  or `None` when the key was never used or was cleaned up. The handler has the key as
+  `context.idempotency_key`, also in a compute job.
 - **`ordering_key`** runs the tenant's jobs with that key one at a time, in order. A retry keeps its
   place. A failed or cancelled job lets the next one go, and an uncertain one blocks until it is
   resolved. A job for later joins the order when it becomes due.

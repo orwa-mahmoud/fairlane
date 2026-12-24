@@ -152,3 +152,25 @@ async def test_key_of_a_failed_job_lasts_until_the_job_is_gone(
     assert (await store.clean_up(short_keys, tenant=ALL)).keys == 0
     await store.retry(submitted.job_id, tenant="acme", generation=failed.generation, action=ORLA)
     assert (await add(store, "k")).job_id == submitted.job_id
+
+
+async def test_key_that_was_cleaned_up_finds_nothing(store: JobStore, clock: ManualClock) -> None:
+    kept = await add(store, "k")
+    await end(store, kept, JobState.SUCCEEDED)
+    clock.advance(2 * DAY)
+
+    async def found() -> str | None:
+        job = await store.find("reply", "k", tenant="acme")
+        return None if job is None else job.id
+
+    assert await found() == kept.job_id
+    assert (await store.clean_up(Retention(key_days=1), tenant=ALL)).keys == 1
+    assert await exists(store, kept)
+    assert await found() is None
+
+    gone = await add(store, "k")
+    await end(store, gone, JobState.SUCCEEDED)
+    clock.advance(2 * DAY)
+    assert (await store.clean_up(Retention(succeeded_days=1), tenant=ALL)).keys == 0
+    assert not await exists(store, gone)
+    assert await found() is None

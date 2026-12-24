@@ -215,6 +215,19 @@ class SqlStore(
             jobs = await self._as_jobs(session, rows)
         return jobs[0] if jobs else None
 
+    async def find(self, kind: str, idempotency_key: str, *, tenant: str | None) -> Job | None:
+        async with self._read() as session:
+            rows = await session.rows(
+                "SELECT j.* FROM fairlane_idempotency_keys k"
+                " JOIN fairlane_jobs j ON j.id = k.job_id"
+                " WHERE k.tenant = ? AND k.kind = ? AND k.idempotency_key = ?",
+                tenant_value(tenant),
+                kind,
+                idempotency_key,
+            )
+            jobs = await self._as_jobs(session, rows)
+        return jobs[0] if jobs else None
+
     async def ready(self, work: WorkFilter, *, room: int = 1) -> ReadyWork:
         async with self._read_queue() as session:
             now, running, next_due = await self._overview(session)

@@ -34,6 +34,7 @@ from support.compute_jobs import (
     identify,
     inspect,
     jobs,
+    keyed,
     record_and_finish,
     refuse,
     spin,
@@ -83,6 +84,14 @@ async def test_child_reads_through_the_worker(client: Client) -> None:
     assert (
         total.results.decode(job.outcome.result or "") == "9.99 at 2026-01-01 00:00:00+00:00 for 7"
     )
+
+
+async def test_child_sees_the_key_its_job_was_submitted_with(client: Client) -> None:
+    async with running(client, jobs, role=ONE_CHILD):
+        for key, result in (("order-1", '"order-1"'), (None, "null")):
+            submitted = await client.enqueue(keyed, Order(1), tenant="acme", idempotency_key=key)
+            job = await finished(client, submitted.job_id)
+            assert job.outcome.result == result
 
 
 async def test_child_reports_progress_between_its_other_messages(client: Client) -> None:

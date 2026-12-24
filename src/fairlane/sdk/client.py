@@ -15,12 +15,14 @@ from fairlane.configuration.settings import Settings
 from fairlane.domain.jobs.activity import Activity
 from fairlane.domain.jobs.changes import JobChange
 from fairlane.domain.jobs.entities import (
+    MAX_KEY_LENGTH,
     All,
     HistoryEntry,
     Job,
     JobState,
     JobSubmission,
     Resolution,
+    validate_name,
     validate_owner,
 )
 from fairlane.domain.jobs.policies import SETTLED
@@ -149,6 +151,18 @@ class Client:
     async def get(self, job_id: str, *, tenant: str | None = None) -> Job | None:
         """Read one job, or None when there is no such job for this tenant."""
         return await self.store.get(job_id, tenant=tenant)
+
+    async def find(
+        self, kind: str, *, idempotency_key: str, tenant: str | None = None
+    ) -> Job | None:
+        """Read the job that was submitted with this kind and key, or None.
+
+        It is the job that ``enqueue`` returns when the request is repeated. None means that this
+        tenant never used the key, or that a clean-up has removed the key or its job.
+        """
+        validate_name("kind", kind)
+        validate_name("idempotency_key", idempotency_key, limit=MAX_KEY_LENGTH)
+        return await self.store.find(kind, idempotency_key, tenant=tenant)
 
     async def jobs(
         self,

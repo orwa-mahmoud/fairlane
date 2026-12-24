@@ -62,6 +62,8 @@ class JobContext:
         """The user the job was started for, or None."""
         self.attempt = job.attempts
         """This attempt's number, counted from 1."""
+        self.idempotency_key = job.submission.idempotency_key
+        """The key the job was submitted with, or None. A schedule gives one to each run."""
         self.correlation_id = job.submission.correlation_id
         """What the submission passed as ``correlation_id``."""
         self.scheduled_for = job.submission.due_at
@@ -188,6 +190,7 @@ class ComputeContext:
         tenant: str | None,
         owner: str | None,
         attempt: int,
+        idempotency_key: str | None,
         operate: Callable[[Operation[..., Any], Sequence[object], Mapping[str, object], bool], Any],
         report: Callable[[Progress], None],
     ) -> None:
@@ -199,6 +202,8 @@ class ComputeContext:
         """The user the job was started for, or None."""
         self.attempt = attempt
         """This attempt's number, counted from 1."""
+        self.idempotency_key = idempotency_key
+        """The key the job was submitted with, or None. A schedule gives one to each run."""
         self._operate = operate
         self._report = report
         self._reported: Progress | None = None

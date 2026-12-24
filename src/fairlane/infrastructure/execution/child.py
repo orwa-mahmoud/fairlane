@@ -99,6 +99,7 @@ def _run(connection: Pipe, definition: JobDefinition[Any, Any], job: Run, max_by
         tenant=job.tenant,
         owner=job.owner,
         attempt=job.attempt,
+        idempotency_key=job.idempotency_key,
         operate=operate,
         report=partial(send, connection, max_bytes=max_bytes),
     )
