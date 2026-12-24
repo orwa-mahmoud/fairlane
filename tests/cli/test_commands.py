@@ -5,8 +5,11 @@ import json
 import os
 import signal
 import sys
+from asyncio import StreamReader, StreamWriter
+from asyncio.subprocess import Process
 from base64 import b64encode
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -220,34 +223,61 @@ async def test_worker_is_listed_and_stops_on_a_signal(
     assert (await operator.ok("workers"))["workers"] == []
 
 
-async def test_served_page_ends_its_open_connections_on_a_signal(
-    operator: Operator, database: Database
-) -> None:
+@asynccontextmanager
+async def served_page(operator: Operator, *options: str) -> AsyncIterator[tuple[Process, str]]:
+    """Run the admin page on a free port, and return its process with its host and port."""
     pytest.importorskip("uvicorn")
-    password = uuid4().hex
-    serving = Operator(database.url, FAIRLANE_UI_PASSWORD=password)
-    server = await serving.start("ui", "--port", "0", "--live", "sse")
+    server = await operator.start("ui", "--port", "0", *options)
     assert server.stderr is not None
     try:
         async with asyncio.timeout(DEADLINE_SECONDS):
-            address = urlsplit((await server.stderr.readline()).decode().split()[-1])
-            answer, request = await asyncio.open_connection(address.hostname, address.port)
-            login = b64encode(f"admin:{password}".encode()).decode()
-            request.write(
-                f"GET /api/changes?all_tenants=true HTTP/1.1\r\nHost: {address.netloc}\r\n"
-                f"Authorization: Basic {login}\r\n\r\n".encode()
-            )
-            await answer.readuntil(b"data: changed")
-            server.send_signal(STOP_SIGNAL)
-            rest = await answer.read()
-            await server.communicate()
-            request.close()
+            address = (await server.stderr.readline()).decode().split()[-1]
+            yield server, urlsplit(address).netloc
     finally:
         if server.returncode is None:
             server.kill()
             await server.communicate()
+
+
+async def ask_page(address: str, path: str, password: str) -> tuple[StreamReader, StreamWriter]:
+    """Send a request as the admin, and return the open connection."""
+    host, _, port = address.partition(":")
+    answer, request = await asyncio.open_connection(host, int(port))
+    login = b64encode(f"admin:{password}".encode()).decode()
+    request.write(
+        f"GET {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Basic {login}\r\n\r\n".encode()
+    )
+    return answer, request
+
+
+async def test_served_page_ends_its_open_connections_on_a_signal(
+    operator: Operator, database: Database
+) -> None:
+    password = uuid4().hex
+    serving = Operator(database.url, FAIRLANE_UI_PASSWORD=password)
+    async with served_page(serving, "--live", "sse") as (server, address):
+        answer, request = await ask_page(address, "/api/changes?all_tenants=true", password)
+        await answer.readuntil(b"data: changed")
+        server.send_signal(STOP_SIGNAL)
+        rest = await answer.read()
+        await server.communicate()
+        request.close()
     assert server.returncode == 0
     assert rest.endswith(b"0\r\n\r\n")  # The stream has its end, so nothing cut it off.
+
+
+async def test_served_page_leaves_out_what_the_operator_switched_off(
+    operator: Operator, database: Database
+) -> None:
+    password = uuid4().hex
+    limits = {"FAIRLANE_UI_PASSWORD": password, "FAIRLANE_UI_DISABLED": "cancel, clean_up"}
+    async with served_page(Operator(database.url, **limits), "--hide-data") as (_, address):
+        answer, request = await ask_page(address, "/api/actions?all_tenants=true", password)
+        await answer.readuntil(b"\r\n\r\n")
+        actions = json.loads(await answer.readuntil(b"}"))["actions"]
+        request.close()
+    assert "retry" in actions
+    assert not {"view_data", "cancel", "clean_up"} & set(actions)
 
 
 async def test_options_of_a_worker_fit_the_lanes_of_its_environment(
