@@ -2,10 +2,10 @@
 
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Container, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from itertools import islice
+from itertools import islice, product
 from typing import Final
 
 from fairlane import _jitter
@@ -249,22 +249,30 @@ class Intake:
         if outlook.usable >= room or not (hidden and lanes):
             return outlook.usable, None
         limited = [t for t, rule in rules.items() if rule is None or rule.has_limits]
-        held: dict[Scope, frozenset[tuple[str, int]]] = {}
-        done = dict.fromkeys(tenant for tenant, _ in read_out)
-        for tenant in islice(stuck | dict.fromkeys(limited) | done, MOST_HELD):
-            for lane in lanes:
-                waits = [
-                    size
-                    for size in self._kinds_by_size
-                    if (tenant, lane) in read_out or not outlook.may_start(tenant, lane, size)
-                ]
-                if waits:
-                    held[tenant, lane] = frozenset().union(
-                        *(self._kinds_by_size[size] for size in waits)
-                    )
+        held_back = dict.fromkeys([*stuck, *limited, *(tenant for tenant, _ in read_out)])
+        held = self._held(islice(held_back, MOST_HELD), lanes, outlook, read_out)
         further = replace(self._work, lanes=lanes, held=held)
         others = view.cut or any(further.kinds_of(*scope) for scope in held)
         return outlook.usable, further if others else None
+
+    def _held(
+        self,
+        tenants: Iterable[str | None],
+        lanes: Sequence[str],
+        outlook: Outlook,
+        read_out: Collection[Scope],
+    ) -> dict[Scope, frozenset[tuple[str, int]]]:
+        """Name the kinds that a further read may leave out, because none of them could start."""
+        held = {}
+        for tenant, lane in product(tenants, lanes):
+            waiting = [
+                kinds
+                for size, kinds in self._kinds_by_size.items()
+                if (tenant, lane) in read_out or not outlook.may_start(tenant, lane, size)
+            ]
+            if waiting:
+                held[tenant, lane] = frozenset().union(*waiting)
+        return held
 
     def _free_room(self, now: datetime) -> Room | None:
         """Return what is free here. Every job fits every place of a worker that counts jobs."""
