@@ -112,11 +112,17 @@ async def failed_job(
 ) -> Job:
     """Store a job whose only attempt failed, or ended in another state."""
     submitted = await client.enqueue(reply, Message(PRIVATE), **submission)
-    job = await claim_one(client.store, submitted.job_id, owner="worker", lease_seconds=60)
+    return await fail(client, submitted.job_id, submission.get("tenant"), state=state)
+
+
+async def fail(
+    client: Client, job_id: str, tenant: str | None, *, state: JobState = JobState.FAILED
+) -> Job:
+    """Let the next attempt of a waiting job fail, or end in another state."""
+    job = await claim_one(client.store, job_id, owner="worker", lease_seconds=60)
     assert job is not None
     await settle_one(client.store, job, Settlement(state=state, error="Broken", message=PRIVATE))
-    tenant = submission.get("tenant")
-    failed = await client.get(submitted.job_id, tenant=tenant)
+    failed = await client.get(job_id, tenant=tenant)
     assert failed is not None
     return failed
 
@@ -155,6 +161,7 @@ async def test_many_jobs_are_retried_together_and_each_one_says_how_it_ended(
     failed = [await failed_job(client, tenant="acme") for _ in range(3)]
     changed = await failed_job(client, tenant="acme")
     await client.retry(changed, actor="ada")
+    await fail(client, changed.id, "acme")
     waiting = await client.enqueue(reply, Message("a"), tenant="acme")
     refused = await failed_job(client, tenant="other")
     chosen = [
@@ -249,6 +256,16 @@ async def test_failed_job_is_found_by_exactly_its_error_code(client: Client, pat
     (found,) = (await browser.get(path, tenant="acme", error_code="CARD_EXPIRED")).document["jobs"]
     assert (found["error"], found["error_code"]) == ("JobFailedError: old", "CARD_EXPIRED")
     assert (await browser.get(path, tenant="acme", error_code="CARD")).document["jobs"] == []
+
+
+async def test_whole_list_is_read_in_steps_without_a_gap_or_a_repeated_job(client: Client) -> None:
+    submitted = [(await client.enqueue(reply, Message("a"))).job_id for _ in range(5)]
+    browser = Browser(client, Rules(everything))
+    first = (await browser.get("/api/jobs", limit=2)).document
+    second = (await browser.get("/api/jobs", limit=2, before=first["next_before"])).document
+    last = (await browser.get("/api/jobs", limit=2, before=second["next_before"])).document
+    read = [job["id"] for page in (first, second, last) for job in page["jobs"]]
+    assert (read, last["next_before"]) == (submitted[::-1], None)
 
 
 async def test_rare_job_in_a_long_queue_is_found_step_by_step(
@@ -542,6 +559,25 @@ async def test_request_that_another_website_sends_is_refused(
     assert job.state is (JobState.CANCELLED if accepted else JobState.WAITING)
     # Behind a proxy that changes the Host header, the operator finds both addresses in the log.
     assert ("jobs.example.com" in caplog.text) is not accepted
+
+
+@pytest.mark.parametrize(
+    "options", [{"origins": ["app.example.com"]}, {"origins": ["https://a.com/"]}, {"live": "yes"}]
+)
+async def test_option_that_would_never_work_is_refused_at_once(
+    client: Client, options: dict[str, Any]
+) -> None:
+    with pytest.raises(ConfigurationError):
+        fairlane_ui(client, guard=Rules(everything), **options)
+
+
+async def test_schedule_that_somebody_deleted_is_not_found(client: Client) -> None:
+    browser = Browser(client, Rules(everything))
+    for answer in (
+        await browser.get("/api/schedule", name="gone"),
+        await browser.post("/api/schedule/pause", name="gone"),
+    ):
+        assert (answer.status, "gone" in answer.document["error"]) == (404, True)
 
 
 async def test_schedule_is_changed_added_and_run_as_the_guard_allows(client: Client) -> None:
