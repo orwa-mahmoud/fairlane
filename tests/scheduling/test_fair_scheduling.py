@@ -352,9 +352,10 @@ def test_held_large_job_does_not_starve_small_jobs_of_waiting_tenants() -> None:
     assert worker.run_until_started(small, lambda: None, limit=60) <= 5 + 3 + 3
 
 
-def test_job_that_waits_for_its_lane_keeps_no_room_from_other_lanes() -> None:
+@pytest.mark.parametrize("other", [LaneRoom(), LaneRoom(most=units(5))])
+def test_job_that_waits_for_its_lane_keeps_no_room_from_other_lanes(other: LaneRoom) -> None:
     """Only a report that ends can let the next one start, so a free core would stay idle."""
-    lanes: dict[str, LaneRoom] = {Lane.STANDARD: LaneRoom(), Lane.HEAVY: LaneRoom(most=units(5))}
+    lanes: dict[str, LaneRoom] = {Lane.STANDARD: other, Lane.HEAVY: LaneRoom(most=units(5))}
     capacity = Capacity(mode=Mode.WEIGHTED, total=units(10), lanes=lanes)
     worker = Simulation(capacity, SchedulingPolicy(hold_after_seconds=5))
     for _ in range(2):
