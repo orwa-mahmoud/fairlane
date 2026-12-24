@@ -65,6 +65,15 @@ def _numbered(queries: Sequence[str]) -> str:
     )
 
 
+def _in(state: JobState) -> str:
+    """Compare a state by its name in the statement, not as a value.
+
+    A database keeps one plan for all values, and that plan cannot know which states are rare.
+    To find the few jobs of one it would then pass every other job.
+    """
+    return f" WHERE state = '{state}'"
+
+
 class ListQueries(SqlBase):
     """Reads many jobs without passing all the others on the way."""
 
@@ -281,27 +290,27 @@ class ListQueries(SqlBase):
                 hint = self.owned_jobs_hint
             elif query.kind is None or after is not None:
                 hint = self.newest_jobs_hint
-        one_state = "".join(
-            (
-                "SELECT ",
-                columns,
-                " FROM (SELECT ",
-                columns,
-                " FROM fairlane_jobs",
-                hint,
-                " WHERE state = ?",
-                bounds,
-                condition,
-                " ORDER BY sequence ",
-                direction,
-                " LIMIT ?) bounded",
-            )
-        )
-        values: list[object] = []
         states = query.states or tuple(JobState)
-        for state in states:
-            values += [state.value, *limits, *chosen, limit]
-        return _UNION.join([one_state] * len(states)), values
+        each_state = [
+            "".join(
+                (
+                    "SELECT ",
+                    columns,
+                    " FROM (SELECT ",
+                    columns,
+                    " FROM fairlane_jobs",
+                    hint,
+                    _in(state),
+                    bounds,
+                    condition,
+                    " ORDER BY sequence ",
+                    direction,
+                    " LIMIT ?) bounded",
+                )
+            )
+            for state in states
+        ]
+        return _UNION.join(each_state), [*limits, *chosen, limit] * len(states)
 
     async def _span(
         self, session: Session, since: datetime | None, until: datetime | None
@@ -373,11 +382,11 @@ class ListQueries(SqlBase):
             counts: list[str] = []
             values: list[object] = []
             for state in states:
-                found = ("SELECT sequence FROM fairlane_jobs", hint, " WHERE state = ?", bounds)
+                found = ("SELECT sequence FROM fairlane_jobs", hint, _in(state), bounds)
                 counts.append(
                     "".join(("COUNT(*) AS jobs FROM (", *found, condition, limit, ") found"))
                 )
-                values += [state.value, *limits, *chosen, *(() if stop_at is None else (stop_at,))]
+                values += [*limits, *chosen, *(() if stop_at is None else (stop_at,))]
             return await session.rows(_numbered(counts), *values)
 
         return {states[row["place"]]: row["jobs"] for row in await self._look(work)}
@@ -389,15 +398,19 @@ class ListQueries(SqlBase):
         condition, chosen = only(tenant=tenant, owner=owner)
         length = PERIOD // timedelta(microseconds=1)
         states = (JobState.SUCCEEDED, JobState.FAILED)
-        count_one = "".join(
-            (
-                "COUNT(*) AS jobs FROM (SELECT finished_at FROM fairlane_jobs"
-                " WHERE state = ? AND finished_at >= ? AND finished_at < ?",
-                condition,
-                " ORDER BY finished_at LIMIT ?) ended",
+        count_each = [
+            "".join(
+                (
+                    "COUNT(*) AS jobs FROM (SELECT finished_at FROM fairlane_jobs",
+                    _in(state),
+                    " AND finished_at >= ? AND finished_at < ?",
+                    condition,
+                    " ORDER BY finished_at LIMIT ?) ended",
+                )
             )
-        )
-        counts = _numbered([count_one] * (PERIODS * len(states)))
+            for state in states
+        ]
+        counts = _numbered(count_each * PERIODS)
 
         async def count(session: Session) -> tuple[int, list[Row]]:
             # Whole periods, so that a number stays the same until its period is over.
@@ -406,8 +419,7 @@ class ListQueries(SqlBase):
             values: list[object] = []
             for period in range(PERIODS):
                 start = first + period * length
-                for state in states:
-                    values += [state.value, start, start + length, *chosen, stop_at]
+                values += [start, start + length, *chosen, stop_at] * len(states)
             return first, await session.rows(counts, *values)
 
         first, rows = await self._look(count)

@@ -12,7 +12,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from fairlane import Client, JobContext, JobRegistry, JobState, Settings
+from fairlane import ALL, Client, JobContext, JobRegistry, JobState, Settings
 from fairlane.errors import ConfigurationError, StoreError
 from support.jobs import Message, registry, reply
 from support.postgres import PostgresDatabase
@@ -177,6 +177,44 @@ async def test_claiming_reads_through_indexes(
     text = "\n".join(row[0] for row in plan)
     assert "fairlane_jobs_urgent" in text
     assert "Sort" not in text
+
+
+async def test_page_stays_fast_when_it_is_read_again_and_again(
+    worker_client: Client, database: PostgresDatabase, pool: Any
+) -> None:
+    """After a few runs PostgreSQL keeps one plan for all values that a statement is given."""
+    jobs = 20_000
+    await worker_client.enqueue(reply, Message("a"), tenant="acme")
+    columns = ", ".join(
+        row[0]
+        for row in await database.rows(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'fairlane_jobs'"
+            " AND table_schema = current_schema() AND column_name NOT IN ('id', 'sequence')"
+        )
+    )
+    copied = ("SELECT md5(number::text), ", columns, " FROM fairlane_jobs, generate_series(1, $1)")
+    insert = "".join(("INSERT INTO fairlane_jobs (id, ", columns, ") ", *copied, " number"))
+    await pool.execute(insert, jobs)
+    await pool.execute("UPDATE fairlane_jobs SET state = 'succeeded'")
+    await pool.execute("VACUUM ANALYZE fairlane_jobs")
+
+    async def entries_read() -> int:
+        async with pool.acquire() as one, pool.acquire() as other:
+            for connection in (one, other):
+                await connection.execute("SELECT pg_stat_force_next_flush()")
+        read: int = await pool.fetchval(
+            "SELECT SUM(idx_tup_read) FROM pg_stat_user_indexes WHERE relname = 'fairlane_jobs'"
+            " AND schemaname = current_schema()"
+        )
+        return read
+
+    for _ in range(10):
+        await worker_client.page(tenant=ALL, limit=10)
+    before = await entries_read()
+    page = await worker_client.page(tenant=ALL, limit=10)
+    assert len(page.jobs) == 10
+    # It counts no more than 10,000 jobs, and passes none twice.
+    assert await entries_read() - before < jobs
 
 
 async def test_session_that_an_operation_changed_is_clean_for_the_next(
