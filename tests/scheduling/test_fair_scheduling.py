@@ -3,6 +3,7 @@
 import random
 from collections import Counter
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import count
 from typing import Any
@@ -349,6 +350,51 @@ def test_held_large_job_does_not_starve_small_jobs_of_waiting_tenants() -> None:
         worker.tick()
     small = worker.add(Lane.STANDARD, tenant="small", demand=units(5))
     assert worker.run_until_started(small, lambda: None, limit=60) <= 5 + 3 + 3
+
+
+def test_job_that_waits_for_its_lane_keeps_no_room_from_other_lanes() -> None:
+    """Only a report that ends can let the next one start, so a free core would stay idle."""
+    lanes = {Lane.STANDARD: LaneRoom(), Lane.HEAVY: LaneRoom(most=units(5))}
+    capacity = Capacity(mode=Mode.WEIGHTED, total=units(10), lanes=lanes)
+    worker = Simulation(capacity, SchedulingPolicy(hold_after_seconds=5))
+    for _ in range(2):
+        report = worker.add(Lane.HEAVY, demand=EXPORT)
+        worker.fill(seconds=100)
+    for _ in range(40):  # Now the second one has waited for longer than any hold time.
+        worker.tick()
+    exports = [worker.add(Lane.STANDARD) for _ in range(5)]
+    decision = worker.fill(seconds=10)
+    assert decision.waits[report.job_id].reason is WaitReason.LANE_LIMIT
+    assert decision.starts == exports
+
+
+def test_calculation_that_waits_for_its_limit_keeps_no_room_from_other_work() -> None:
+    lanes = {Lane.STANDARD: LaneRoom()}
+    capacity = Capacity(mode=Mode.WEIGHTED, total=units(10), lanes=lanes, compute_most=units(5))
+    worker = Simulation(capacity, SchedulingPolicy(hold_after_seconds=5))
+    calculation = replace(EXPORT, processes=1)
+    for _ in range(2):
+        second = worker.add(Lane.STANDARD, demand=calculation)
+        worker.fill(seconds=100)
+    for _ in range(40):
+        worker.tick()
+    others = [worker.add(Lane.STANDARD) for _ in range(5)]
+    decision = worker.fill(seconds=10)
+    assert decision.waits[second.job_id].reason is WaitReason.COMPUTE_LIMIT
+    assert decision.starts == others
+
+
+def test_small_jobs_cannot_keep_a_large_one_of_their_lane_below_its_limit_forever() -> None:
+    lanes = {Lane.STANDARD: LaneRoom(), Lane.HEAVY: LaneRoom(most=units(6))}
+    capacity = Capacity(mode=Mode.WEIGHTED, total=units(20), lanes=lanes)
+    worker = Simulation(capacity, SchedulingPolicy(hold_after_seconds=10))
+    flood = repeat(3, lambda: worker.add(Lane.HEAVY, tenant="small", priority=100))
+    for _ in range(3):
+        flood()
+        worker.fill(seconds=3)
+        worker.tick()
+    export = worker.add(Lane.HEAVY, tenant="large", demand=EXPORT)
+    assert worker.run_until_started(export, flood, limit=60) <= 10 + 3
 
 
 def test_tenant_limit_counts_running_jobs_and_frees_the_lane_for_others() -> None:

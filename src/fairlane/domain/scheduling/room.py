@@ -10,12 +10,25 @@ from fairlane.domain.scheduling.resources import Dimension, Resources
 
 @dataclass(frozen=True, slots=True)
 class _Claim:
-    """What a job that collects room will take."""
+    """What a job that collects room will take, and what it waits for."""
 
     job_id: str
     lane: str
     cost: Resources
     compute: bool
+    waits_for: WaitReason
+
+    def concerns(self, lane: str, *, compute: bool) -> bool:
+        """Tell whether a job in ``lane`` could take what this one waits for.
+
+        A job that a limit holds back needs what others under the same limit give up. Room of the
+        whole worker would stay empty while it waits for them.
+        """
+        if self.waits_for is WaitReason.LANE_LIMIT:
+            return lane == self.lane
+        if self.waits_for is WaitReason.COMPUTE_LIMIT:
+            return compute
+        return True
 
 
 class Room:
@@ -31,7 +44,7 @@ class Room:
         self._used = {lane: load.used.get(lane, Resources()) for lane in capacity.lanes}
         self._compute = load.used_by_compute
         self._memory_paused = load.memory_paused
-        self._collecting: _Claim | None = None
+        self._claims: list[_Claim] = []
         self._divide()
 
     def wait(self, candidate: Candidate) -> Wait | None:
@@ -56,29 +69,36 @@ class Room:
             yield WaitReason.COMPUTE_LIMIT, most - self._compute
         yield WaitReason.BUSY, self._free
         yield WaitReason.PROTECTED, self._open_to(lane)
-        claim = self._collecting
-        if claim is not None and claim.job_id != candidate.job_id:
-            yield WaitReason.HELD, self._beside(claim, lane, compute=compute)
+        for claim in self._claims:
+            if claim.job_id != candidate.job_id and claim.concerns(lane, compute=compute):
+                yield WaitReason.HELD, self._beside(claim, lane, compute=compute)
 
-    @property
-    def collecting(self) -> bool:
-        """Whether room is being collected for a job."""
-        return self._collecting is not None
+    def may_collect(self, candidate: Candidate, wait: Wait) -> bool:
+        """Tell whether room can be collected for a job that waits for this reason.
 
-    def collect_for(self, candidate: Candidate) -> None:
-        """Keep what the job needs from every job that is asked about after it.
-
-        The first one asked for keeps its claim. One at a time, or two large jobs would each hold
-        half of what the other needs. Nothing is kept while the memory in use stops every job.
+        One job at a time collects under each limit and one in the whole worker, or two large
+        jobs would each hold half of what the other needs. Nothing is kept while the memory in
+        use stops every job.
         """
-        if self._collecting is None and not self._memory_paused:
-            cost = self._capacity.cost(candidate.demand)
-            self._collecting = _Claim(
-                candidate.job_id, candidate.lane, cost, candidate.demand.processes > 0
-            )
+        if self._memory_paused or wait.reason is WaitReason.HELD:
+            return False
+        lane, compute = candidate.lane, candidate.demand.processes > 0
+        same = _limit(wait.reason)
+        return not any(
+            _limit(claim.waits_for) is same and claim.concerns(lane, compute=compute)
+            for claim in self._claims
+        )
+
+    def collect_for(self, candidate: Candidate, wait: Wait) -> None:
+        """Keep what the job needs from every job that is asked about after it."""
+        cost = self._capacity.cost(candidate.demand)
+        compute = candidate.demand.processes > 0
+        self._claims.append(
+            _Claim(candidate.job_id, candidate.lane, cost, compute, waits_for=wait.reason)
+        )
 
     def collect_for_nobody(self) -> None:
-        self._collecting = None
+        self._claims.clear()
 
     def take(self, candidate: Candidate) -> None:
         cost = self._capacity.cost(candidate.demand)
@@ -90,15 +110,22 @@ class Room:
 
     def _beside(self, claim: _Claim, lane: str, *, compute: bool) -> Resources:
         """What a job in ``lane`` may take without delaying the job that collects room."""
+        if claim.waits_for is WaitReason.LANE_LIMIT:
+            return self._limited(lane, self._open_to(lane), claimed=claim.cost)
+        if claim.waits_for is WaitReason.COMPUTE_LIMIT:
+            return self._compute_beside(claim)
         if claim.lane == lane:
             room = self._limited(lane, self._open_to(lane) - claim.cost, claimed=claim.cost)
         else:
             beyond_kept = claim.cost - self._unused[claim.lane]
             room = self._limited(lane, self._unused[lane] + (self._shared - beyond_kept))
-        most = self._capacity.compute_most
-        if compute and claim.compute and most is not None:
-            room = room.least(most - self._compute - claim.cost)
+        if compute and claim.compute and self._capacity.compute_most is not None:
+            room = room.least(self._compute_beside(claim))
         return room
+
+    def _compute_beside(self, claim: _Claim) -> Resources:
+        most = self._capacity.compute_most or self._capacity.total
+        return most - self._compute - claim.cost
 
     def _limited(
         self, lane: str, room: Resources, *, claimed: Resources | None = None
@@ -120,3 +147,9 @@ class Room:
         self._shared = self._free
         for unused in self._unused.values():
             self._shared -= unused
+
+
+def _limit(reason: WaitReason) -> WaitReason | None:
+    """Return the limit that a reason names, or None for the room of the whole worker."""
+    limits = WaitReason.LANE_LIMIT, WaitReason.COMPUTE_LIMIT
+    return reason if reason in limits else None
