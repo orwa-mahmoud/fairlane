@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -307,6 +308,19 @@ async def test_a_new_plan_counts_from_the_next_start(client: Client) -> None:
         await stays(lambda: site.running["acme"] == 2 and len(site.started) == 5)
         plan["acme"] = TenantRule(jobs=6)
         await stays(lambda: site.running["acme"] == 6)
+
+
+async def test_a_plan_that_cannot_be_changed_is_reported(client: Client) -> None:
+    site = Site()
+    plan = TenantRule(lanes=MappingProxyType({"replies": 1}))
+
+    async def is_reported() -> bool:
+        workers = await client.workers()
+        return any(worker.report.tenant_rules.get("acme") == plan for worker in workers)
+
+    async with two_workers(client, site, lambda _: plan, **BY_NUMBER):
+        await submit(client, "reply", "acme", 2)
+        await until(is_reported)
 
 
 @pytest.mark.parametrize("mode", [BY_NUMBER, BY_SIZE])
