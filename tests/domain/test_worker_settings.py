@@ -50,6 +50,7 @@ def test_lanes_keep_their_order_and_those_without_room_are_not_served(
         ({"cpu_millicores": 1000}, "Set memory_mib too"),
         ({"memory_mib": 1000}, "Set cpu_millicores too"),
         ({"jobs_at_once": 0}, "greater than zero"),
+        ({"keep_error_messages": "false"}, "must be True or False"),
         ({"lanes": "replies:10"}, "the most it may use"),
         ({"lanes": "replies:many-few"}, "the most it may use"),
         ({"lanes": "replies:10%-20%"}, "numbers of jobs"),
@@ -69,3 +70,14 @@ def test_settings_that_cannot_work_are_refused_with_what_to_change(
 ) -> None:
     with pytest.raises(ConfigurationError, match=message):
         Settings.load({}, **settings)
+
+
+@pytest.mark.parametrize(("text", "kept"), [("true", True), ("False", False)])
+def test_error_messages_are_kept_when_the_environment_says_so(text: str, kept: bool) -> None:
+    assert Settings.load({}).keep_error_messages is False
+    assert Settings.load({"FAIRLANE_KEEP_ERROR_MESSAGES": text}).keep_error_messages is kept
+
+
+def test_unclear_switch_is_refused() -> None:
+    with pytest.raises(ConfigurationError, match="FAIRLANE_KEEP_ERROR_MESSAGES must be true or"):
+        Settings.load({"FAIRLANE_KEEP_ERROR_MESSAGES": "maybe"})

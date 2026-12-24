@@ -190,7 +190,11 @@ def _add_jobs(group: "Group") -> None:
     enqueue.add_argument("--owner", help="your id of the user it is started for")
 
     show = _job(group, "show", commands.show, "show a job and its history")
-    show.add_argument("--content", action="store_true", help="include the payload and the result")
+    show.add_argument(
+        "--content",
+        action="store_true",
+        help="include the payload, the result and the messages of errors",
+    )
 
     _job(group, "explain", commands.explain, "say why a job has not started")
 
@@ -295,7 +299,9 @@ def _add_ui(group: "Group") -> None:
     )
     page.add_argument("--port", type=int, default=8000, help="the port to listen on")
     page.add_argument(
-        "--hide-data", action="store_true", help="never send the payload or the result of a job"
+        "--hide-data",
+        action="store_true",
+        help="never send the payload, the result or the error messages of a job",
     )
     page.add_argument(
         "--live",

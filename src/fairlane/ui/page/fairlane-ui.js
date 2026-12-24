@@ -148,7 +148,7 @@ export class FairlaneUi extends Element {
   _history;
   /** @type {{ summary: string } | null} */
   _explanation = null;
-  /** @type {{ payload: unknown, result: unknown } | undefined} */
+  /** @type {import("./api.js").Content | undefined} */
   _content;
   /** @type {Question | undefined} */
   _question;
@@ -418,8 +418,10 @@ export class FairlaneUi extends Element {
   async _loadJob({ id, tenant }, signal) {
     const answer = await this._request("job", { query: { id, tenant }, signal });
     if (this._job?.id !== id) return;
+    const { state, generation } = this._job;
+    const changed = state !== answer.job.state || generation !== answer.job.generation;
     const content =
-      this._content && this._job.state !== answer.job.state && answer.actions.includes("view_data")
+      this._content && changed && answer.actions.includes("view_data")
         ? await this._request("job/data", { query: { id, tenant }, signal })
         : this._content;
     if (this._job?.id !== id) return;

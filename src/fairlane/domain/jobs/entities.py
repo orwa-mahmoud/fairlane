@@ -280,6 +280,9 @@ class HistoryEntry:
     """The worker that ran the attempt, or whoever took the action."""
     note: str | None = None
     """The error or the reason that was given."""
+    message: str | None = field(default=None, repr=False)
+    """The text of the error, which may hold private data. Workers store it only with
+    ``Settings.keep_error_messages``, and it is None when ``note`` already has the text."""
     started_at: datetime | None = None
     """When the attempt started. None for an operator's action."""
 

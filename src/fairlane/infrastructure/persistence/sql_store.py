@@ -128,14 +128,14 @@ STARTED: Final = (
 """What a claim changes in a waiting job: its owner, the end of its lease and its start."""
 HISTORY: Final = (
     "INSERT INTO fairlane_history"
-    " (job_id, tenant, at, event, generation, attempt, actor, note, started_at) "
+    " (job_id, tenant, at, event, generation, attempt, actor, note, message, started_at) "
 )
 _RUNNING_OF_TENANTS: Final = (
     "SELECT tenant, lane, COUNT(*) AS jobs FROM fairlane_jobs"
     " WHERE state = 'running' AND lane IN (?) AND tenant IN (?)"
 )
 _NOT_OVER: Final = " AND NOT (lease_owner = ? AND id IN (?))"
-_HISTORY_ROW: Final = "".join((HISTORY, "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"))
+_HISTORY_ROW: Final = "".join((HISTORY, "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))
 
 
 def claimable_jobs(*, hint: str = "", state: str = "j.state", lock: str = "") -> str:
@@ -515,6 +515,7 @@ class SqlStore(
                 attempt=row["attempt"],
                 actor=row["actor"],
                 note=row["note"],
+                message=row["message"],
                 started_at=instant(row["started_at"]),
             )
             for row in rows
@@ -1062,7 +1063,15 @@ class SqlStore(
         for job, ended in endings:
             owner = job.lease.owner if job.lease else ""
             started_at = None if job.started_at is None else to_micros(job.started_at)
-            entry = _entry(job, ended.event, now, owner, note=ended.note, started_at=started_at)
+            entry = _entry(
+                job,
+                ended.event,
+                now,
+                owner,
+                note=ended.note,
+                message=ended.message,
+                started_at=started_at,
+            )
             entries.append(entry)
         await session.run_each(_HISTORY_ROW, entries)
 
@@ -1089,7 +1098,7 @@ class SqlStore(
     async def _record(
         self, session: Session, job: Job, event: JobEvent, now: int, actor: str, *, note: str | None
     ) -> None:
-        await session.run(_HISTORY_ROW, *_entry(job, event, now, actor, note=note, started_at=None))
+        await session.run(_HISTORY_ROW, *_entry(job, event, now, actor, note=note))
 
     async def _load(self, session: Session, job_id: str) -> Job:
         rows = await session.rows("SELECT * FROM fairlane_jobs WHERE id = ?", job_id)
@@ -1164,6 +1173,7 @@ class _Ended:
     attempts: int
     due_at: int
     note: str | None = None
+    message: str | None = None
     result: str | None = None
     progress: Progress | None = None
 
@@ -1256,6 +1266,7 @@ def _ended(job: Job, settlement: Settlement, now: int, *, cancelled: bool) -> _E
         state=state,
         event=event,
         note=settlement.error,
+        message=settlement.message,
         result=settlement.result,
         progress=settlement.progress,
         due_at=now + micros(settlement.retry_after_seconds),
@@ -1265,7 +1276,14 @@ def _ended(job: Job, settlement: Settlement, now: int, *, cancelled: bool) -> _E
 
 
 def _entry(
-    job: Job, event: JobEvent, now: int, actor: str, *, note: str | None, started_at: int | None
+    job: Job,
+    event: JobEvent,
+    now: int,
+    actor: str,
+    *,
+    note: str | None,
+    message: str | None = None,
+    started_at: int | None = None,
 ) -> tuple[object, ...]:
     """Return one row of the history."""
     return (
@@ -1277,6 +1295,7 @@ def _entry(
         job.attempts,
         actor,
         note,
+        message,
         started_at,
     )
 

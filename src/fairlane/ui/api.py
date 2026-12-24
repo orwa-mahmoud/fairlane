@@ -203,10 +203,10 @@ async def show_job(call: Call) -> Document:
 
 
 async def show_data(call: Call) -> Document:
-    """Send what a job was given and what it returned. No other address does."""
+    """Send what a job was given, what it returned and what its errors said. No other does."""
     job = await _visible_job(call)
     await call.access.require(Action.VIEW_DATA, Whose.stored(job.submission))
-    return data_document(job)
+    return data_document(job, await call.client.history(job.id, tenant=job.submission.tenant))
 
 
 async def retry_job(call: Call) -> Document:

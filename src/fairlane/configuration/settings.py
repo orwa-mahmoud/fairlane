@@ -21,6 +21,9 @@ ENVIRONMENT_PREFIX = "FAIRLANE_"
 
 _TEXT = {"text": True}
 """Marks a setting whose variable is not a plain number."""
+_SWITCH = {"switch": True}
+"""Marks a setting that is on or off."""
+_SWITCH_WORDS = {"true": True, "false": False}
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -72,10 +75,21 @@ class Settings:
     They start the moment a slot is free, which helps with many short jobs. Until then no other
     worker can run them, and more urgent work submitted meanwhile starts after them.
     """
+    keep_error_messages: bool = field(default=False, metadata=_SWITCH)
+    """Whether workers store the text of every error, up to 1,000 characters for each attempt.
+
+    It may hold private data, so it is shown like payloads and results: with ``--content``, and on
+    the admin page to those who may ``view_data``. Without it only the type of an error is stored,
+    and the text of the errors that are meant for operators, such as ``JobFailedError``.
+    """
 
     def __post_init__(self) -> None:
         for each in fields(self):
             value = getattr(self, each.name)
+            if each.metadata == _SWITCH:
+                if type(value) is not bool:
+                    raise ConfigurationError(f"{each.name} must be True or False.")
+                continue
             optional = value is None or (type(value) is int and value == each.default == 0)
             if each.metadata == _TEXT or optional:
                 continue
@@ -101,10 +115,25 @@ class Settings:
         source = os.environ if environment is None else environment
         values: dict[str, Any] = {}
         for each in fields(cls):
-            text = source.get(ENVIRONMENT_PREFIX + each.name.upper())
+            text = source.get(_variable(each))
             if text is not None:
-                values[each.name] = text if each.metadata == _TEXT else _number(each, text)
+                values[each.name] = _read(each, text)
         return cls(**(values | overrides))
+
+
+def _read(setting: Field[Any], text: str) -> str | float | bool:
+    """Turn the text of a variable into the value of its setting."""
+    if setting.metadata == _TEXT:
+        return text
+    if setting.metadata == _SWITCH:
+        if text.lower() not in _SWITCH_WORDS:
+            raise ConfigurationError(f"{_variable(setting)} must be true or false.")
+        return _SWITCH_WORDS[text.lower()]
+    return _number(setting, text)
+
+
+def _variable(setting: Field[Any]) -> str:
+    return ENVIRONMENT_PREFIX + setting.name.upper()
 
 
 def _is_whole(setting: Field[Any]) -> bool:
@@ -119,5 +148,4 @@ def _number(setting: Field[Any], text: str) -> float:
     try:
         return int(text) if _is_whole(setting) else float(text)
     except ValueError as exc:
-        name = ENVIRONMENT_PREFIX + setting.name.upper()
-        raise ConfigurationError(f"{name} must be {_kind(setting)}.") from exc
+        raise ConfigurationError(f"{_variable(setting)} must be {_kind(setting)}.") from exc

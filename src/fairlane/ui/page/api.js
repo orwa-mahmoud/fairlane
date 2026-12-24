@@ -38,6 +38,13 @@
  */
 
 /**
+ * @typedef {object} Content
+ * @property {unknown} payload
+ * @property {unknown} result
+ * @property {{ attempt: number, at: string, message: string }[]} error_messages
+ */
+
+/**
  * @typedef {object} Schedule
  * @property {string} name
  * @property {string | null} tenant
