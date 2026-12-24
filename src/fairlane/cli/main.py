@@ -86,6 +86,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _print(text: str) -> None:
     """Print an answer. Its reader may leave early, as ``head`` does."""
+    if sys.stdout is None:  # The command was started with its output closed.
+        return
     try:
         print(writable(text, sys.stdout.encoding), flush=True)
     except BrokenPipeError:

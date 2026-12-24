@@ -451,6 +451,14 @@ async def test_module_that_starts_the_program_on_import_is_named(
     assert (result.code, "If started_on_import starts" in result.err) == (1, True)
 
 
+@pytest.mark.engine("sqlite")
+def test_command_with_closed_output_still_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sys.stdout", None)
+    assert main(["--database", f"sqlite:///{tmp_path}/jobs.sqlite3", "migrate"]) == 0
+
+
 async def test_malformed_setting_is_named(
     database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
