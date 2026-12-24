@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from enum import Enum, auto
+from typing import Any
 
 from fairlane import _jitter
 from fairlane.application.claim import Intake
@@ -50,6 +51,8 @@ logger = logging.getLogger("fairlane.worker")
 OUTAGE_PAUSE_SECONDS = 0.5
 LONGEST_OUTAGE_PAUSE_SECONDS = 5.0
 SCHEDULES_PER_ROUND = 50
+SCHEDULES_HEAD_START_SECONDS = 0.5
+"""How long a look at the queue waits for due schedules, whose jobs it could then start."""
 UPKEEP_PAUSE_SECONDS = 0.05
 """The shortest time between two upkeeps, however often something new is reported."""
 
@@ -112,6 +115,8 @@ class WorkerRunner:
         self._upkeep_at = 0.0
         self._last_upkeep = 0.0
         self._failed_rounds = 0
+        self._scheduling: asyncio.Task[float | None] | None = None
+        """Submits due schedules, for longer than one round when one of them has to wait."""
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._stop_reasons: dict[str, StopReason] = {}
         self._ended: set[str] = set()
@@ -162,7 +167,7 @@ class WorkerRunner:
         await self._store.check_schema()
         self._events.start()
         await self._report()
-        background = [
+        background: list[asyncio.Task[Any]] = [
             asyncio.create_task(self._keep_reporting()),
             asyncio.create_task(self._leases.run()),
             asyncio.create_task(self._progress.run()),
@@ -176,6 +181,8 @@ class WorkerRunner:
             await self._drain()
         finally:
             self.stopping = True  # Also when it is cancelled: a job that ends lets no other start.
+            if self._scheduling is not None:
+                background.append(self._scheduling)
             for task in (*self._tasks.values(), *background):
                 _cancel(task)
             await asyncio.gather(*self._tasks.values(), *background, return_exceptions=True)
@@ -282,9 +289,27 @@ class WorkerRunner:
                 if job := self._intake.drop_ahead(job_id):
                     await self._end_unstarted([job], JobState.CANCELLED)
                 self._stop_job(job_id, StopReason.CANCELLED)
-        run_in = await self._store.run_schedules(limit=SCHEDULES_PER_ROUND)
+        run_in = await self._run_schedules()
         pause = self._options.poll_seconds * _jitter.between(0.8, 1.2)
         self._upkeep_at = time.monotonic() + (pause if run_in is None else min(pause, run_in))
+
+    async def _run_schedules(self) -> float | None:
+        """Submit the jobs of due schedules and return the seconds until the next one is due.
+
+        A schedule may have to wait for a transaction of the application. This then goes on in the
+        background, so that other jobs start in the meantime, and returns None.
+        """
+        if self._scheduling is None:
+            self._scheduling = asyncio.create_task(
+                self._store.run_schedules(limit=SCHEDULES_PER_ROUND), name="fairlane-schedules"
+            )
+            await asyncio.wait([self._scheduling], timeout=SCHEDULES_HEAD_START_SECONDS)
+            if not self._scheduling.done():
+                self._scheduling.add_done_callback(lambda _: self._signal.wake())
+        if not self._scheduling.done():
+            return None
+        ended, self._scheduling = self._scheduling, None
+        return ended.result()
 
     def _report_lost(self, job: Job, state: JobState) -> None:
         """Tell of a job that will not run again because the worker that ran it is gone."""
@@ -551,7 +576,7 @@ def _settlement_when_stopped(reason: StopReason, context: JobContext) -> Settlem
     return Settlement(state=JobState.WAITING)
 
 
-def _cancel(task: asyncio.Task[None]) -> None:
+def _cancel(task: asyncio.Task[Any]) -> None:
     """Cancel a task once it has taken its first step. Before that it could not clean up."""
     asyncio.get_running_loop().call_soon(task.cancel)
 

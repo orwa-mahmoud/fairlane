@@ -16,6 +16,7 @@ from fairlane.errors import (
     IdempotencyConflictError,
     ScheduleConflictError,
     ScheduleNotFoundError,
+    StoreBusyError,
     StoreConflictError,
 )
 from fairlane.infrastructure.persistence.schema import from_micros, to_micros
@@ -221,6 +222,13 @@ class ScheduleQueries(SqlBase):
                 except ConfigurationError:
                     # For example a zone that this host has no data for. The others still run.
                     logger.exception("Schedule %s cannot run on this host.", row["name"])
+                except StoreBusyError:
+                    # For example an open transaction that submitted a job with its ordering key.
+                    logger.warning(
+                        "Schedule %s waits for another transaction to end. Trying again.",
+                        row["name"],
+                        exc_info=True,
+                    )
             last = due[-1]
         async with self._read() as session:
             upcoming = await session.rows(
