@@ -81,7 +81,8 @@ async def work(client: Client, arguments: Namespace) -> Answer:
         worker.stop()
 
     _on_stop_signal(stop)
-    print(f"Worker {worker.name} is running.", file=sys.stderr, flush=True)
+    room, lanes = output.room_text(settings.capacity), output.lanes_text(settings.capacity)
+    print(f"Worker {worker.name} is running: {room}, lanes {lanes}.", file=sys.stderr, flush=True)
     await asyncio.wait([running])
     if not running.cancelled():
         running.result()
@@ -291,11 +292,12 @@ async def list_workers(client: Client, _: Namespace) -> Answer:
     rows = [
         {
             **document,
-            "load": output.load_text(worker.report.total_used, worker.report.capacity.total),
+            "load": output.load_text(worker.report.total_used, worker.report.capacity),
+            "lanes": output.lanes_text(worker.report.capacity),
         }
         for document, worker in zip(documents, workers, strict=True)
     ]
-    columns = ("name", "mode", "health", "running", "load", "seen_at")
+    columns = ("name", "mode", "health", "running", "load", "lanes", "seen_at")
     return Answer({"workers": documents}, output.table(rows, columns))
 
 

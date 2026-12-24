@@ -86,7 +86,9 @@ async def operator(database: Database) -> Operator:
 
 @pytest_asyncio.fixture
 async def worker(operator: Operator) -> AsyncIterator[asyncio.subprocess.Process]:
-    process = await operator.start("worker", JOBS, "--name", "worker-1")
+    process = await operator.start(
+        "worker", JOBS, "--name", "worker-1", "--lanes", "replies:10-20,heavy:0-0"
+    )
     assert process.stderr is not None
     async with asyncio.timeout(DEADLINE_SECONDS):
         assert b"worker-1 is running" in await process.stderr.readline()
@@ -192,6 +194,15 @@ async def test_worker_is_listed_and_stops_on_a_signal(
     await until(is_listed)
     (shown,) = listed
     assert (shown["name"], shown["mode"], shown["health"]) == ("worker-1", "fifo", "running")
+    assert (shown["used"], shown["usable"]) == ({"tasks": 0}, {"tasks": 50})
+    replies = {
+        "name": "replies",
+        "used": {"tasks": 0},
+        "kept": {"tasks": 10},
+        "most": {"tasks": 20},
+    }
+    assert [lane["name"] for lane in shown["lanes"]] == ["interactive", "replies", "standard"]
+    assert replies in shown["lanes"]
     worker.send_signal(STOP_SIGNAL)
     async with asyncio.timeout(DEADLINE_SECONDS):
         out, _ = await worker.communicate()

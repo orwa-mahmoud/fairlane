@@ -92,7 +92,7 @@ def _document(report: WorkerReport) -> dict[str, Any]:
         "used": {lane: asdict(amount) for lane, amount in report.used.items()},
         "used_by_compute": asdict(report.used_by_compute),
         "tenant_limits": dict(report.tenant_limits),
-        "kinds": [list(kind) for kind in report.kinds],
+        "kinds": [[*kind, asdict(demand)] for kind, demand in report.demands.items()],
     }
 
 
@@ -105,7 +105,11 @@ def _report(name: str, document: dict[str, Any]) -> WorkerReport:
         used={lane: Resources(**amount) for lane, amount in document["used"].items()},
         used_by_compute=Resources(**document.get("used_by_compute", {})),
         tenant_limits=document["tenant_limits"],
-        kinds=[(kind, version) for kind, version in document["kinds"]],
+        demands={
+            # Release 0.1 left the kind and the version alone.
+            (kind, version): Resources(**(demand[0] if demand else {}))
+            for kind, version, *demand in document["kinds"]
+        },
     )
 
 

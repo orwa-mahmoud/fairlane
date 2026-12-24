@@ -43,8 +43,9 @@ worker of its own made replies faster on PostgreSQL, and on SQL Server with Redi
 on SQLite, where processes take turns on the single write lock, and on MySQL and SQL Server without
 Redis, where it waits for the next poll.
 
-`Deployment(host=..., workers=[(role, 2)])` checks that planned workers fit their host, and
-`require_room_for(jobs.demands)` that every job has a role that could run it.
+`Deployment(host=..., workers=[(settings.capacity, 2)])` checks that the CPU and memory of planned
+workers fit their host. `require_room_for(jobs.demands)` checks that a worker could run every job, and
+says why when none could.
 
 ## Fairness
 
@@ -192,6 +193,11 @@ metrics = Metrics()
 worker = Worker(client, jobs, observers=[metrics])
 text = metrics.prometheus()
 ```
+
+`fairlane_worker_info` names each worker's mode. `fairlane_capacity` and `fairlane_reserved` say how
+full it is, `fairlane_lane_kept` and `fairlane_lane_most` what each lane gets, and
+`fairlane_compute_most` and `fairlane_compute_reserved` the same for calculation jobs. The label
+`resource` is `tasks` for a worker that counts jobs, or `cpu_millicores` and `memory_mib`.
 
 Serve the text from your own endpoint. Labels are kinds, lanes, outcomes, reasons and workers, never
 tenants or ids. An observer can also be your own function that receives typed events, with the

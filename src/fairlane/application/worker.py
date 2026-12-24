@@ -103,7 +103,7 @@ class WorkerRunner:
         self._events = EventStream(observers)
         self._policy = policy
         runnable = registry.runnable(capacity, executors)
-        self._kinds = tuple(sorted((options.kind, options.version) for options in runnable))
+        self._demands = {(each.kind, each.version): each.demand for each in registry.options}
         self._ledger = ResourceLedger(
             capacity, smallest=least(options.demand for options in runnable)
         )
@@ -197,13 +197,14 @@ class WorkerRunner:
             used=self._ledger.used_by_lane,
             used_by_compute=self._ledger.used_by_compute,
             tenant_limits=self._policy.tenant_limits,
-            kinds=self._kinds,
+            demands=self._demands,
         )
         self._events.emit(
             WorkerSampled(
                 worker=self.name,
                 running=report.running,
                 used=report.used,
+                used_by_compute=report.used_by_compute,
                 capacity=report.capacity,
                 pool=self._store.pool_usage(),
                 waiting=self._intake.waiting,

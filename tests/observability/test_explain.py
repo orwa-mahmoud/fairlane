@@ -39,9 +39,13 @@ def weighted(*, memory: int = 100, heavy: LaneRoom | None = None, **lanes: LaneR
     )
 
 
-def of_jobs(most: int) -> Capacity:
-    lanes = {"standard": LaneRoom(most=Resources(tasks=most))}
-    return Capacity(mode=Mode.FIFO, total=Resources(tasks=2), lanes=lanes)
+def of_jobs(most: int, *, compute: int | None = None) -> Capacity:
+    return Capacity(
+        mode=Mode.FIFO,
+        total=Resources(tasks=2),
+        lanes={"standard": LaneRoom(most=Resources(tasks=most)), "heavy": LaneRoom()},
+        compute_most=None if compute is None else Resources(tasks=compute),
+    )
 
 
 IDLE = WorkerReport(
@@ -52,13 +56,24 @@ IDLE = WorkerReport(
     used={},
     used_by_compute=Resources(),
     tenant_limits={},
-    kinds=[("reply", 1)],
+    demands={("reply", 1): STATED},
 )
 KEPT_FOR_HEAVY: Mapping[str, Any] = {
     "capacity": weighted(heavy=LaneRoom(kept=Resources(cpu_millicores=40, memory_mib=10))),
     "used": {Lane.STANDARD: Resources(cpu_millicores=40, memory_mib=10)},
 }
 ONE_RUNS: Mapping[str, Any] = {"used": {Lane.STANDARD: Resources(tasks=1)}}
+LANE_AND_WORKER_FULL: Mapping[str, Any] = {
+    "capacity": of_jobs(1),
+    "used": {Lane.STANDARD: Resources(tasks=1), Lane.HEAVY: Resources(tasks=1)},
+}
+NO_CALCULATIONS: Mapping[str, Any] = {
+    "capacity": of_jobs(2, compute=0),
+    "demands": {("reply", 1): Resources(processes=1)},
+}
+LARGER_THAN_SAVED: Mapping[str, Any] = {
+    "demands": {("reply", 1): Resources(cpu_millicores=50, memory_mib=200)}
+}
 
 
 @pytest.mark.parametrize(
@@ -71,9 +86,13 @@ ONE_RUNS: Mapping[str, Any] = {"used": {Lane.STANDARD: Resources(tasks=1)}}
         ([{"used": {Lane.HEAVY: FULL}}, {}], WaitReason.QUEUED, ()),
         ([KEPT_FOR_HEAVY], WaitReason.PROTECTED, (Dimension.CPU,)),
         ([ONE_RUNS | {"capacity": of_jobs(1)}], WaitReason.LANE_LIMIT, (Dimension.TASKS,)),
+        ([LANE_AND_WORKER_FULL], WaitReason.LANE_LIMIT, (Dimension.TASKS,)),
         ([ONE_RUNS | {"capacity": of_jobs(2)}], WaitReason.QUEUED, ()),
+        ([NO_CALCULATIONS], WaitReason.UNSCHEDULABLE, (Dimension.TASKS,)),
+        ([LARGER_THAN_SAVED], WaitReason.UNSCHEDULABLE, (Dimension.MEMORY,)),
+        ([LARGER_THAN_SAVED | {"capacity": of_jobs(0)}], WaitReason.UNSERVED_LANE, ()),
         ([{"capacity": of_jobs(0)}], WaitReason.UNSERVED_LANE, ()),
-        ([{"kinds": [("reply", 2)]}], WaitReason.NO_HANDLER, ()),
+        ([{"demands": {("reply", 2): STATED}}], WaitReason.NO_HANDLER, ()),
         (
             [{"capacity": weighted(memory=8)}],
             WaitReason.UNSCHEDULABLE,

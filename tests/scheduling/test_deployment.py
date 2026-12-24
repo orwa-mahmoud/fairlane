@@ -19,5 +19,15 @@ def test_job_that_no_worker_can_run_is_named() -> None:
     deployment = Deployment(host=HOST, workers=[(WORKER.capacity, 1)])
     small, large = (Resources(cpu_millicores=cpu, memory_mib=64) for cpu in (100, 300))
     deployment.require_room_for([("reply", "replies", small), ("export", "heavy", large)])
-    with pytest.raises(ConfigurationError, match=r"reply \(replies\), mail \(mails\)"):
-        deployment.require_room_for([("reply", "replies", large), ("mail", "mails", small)])
+    jobs = [
+        ("reply", "replies", large),
+        ("mail", "mails", small),
+        ("export", "heavy", Resources()),
+    ]
+    with pytest.raises(ConfigurationError) as refused:
+        deployment.require_room_for(jobs)
+    for named in ("reply (replies): it needs more", "mail (mails): none serves its lane"):
+        assert named in str(refused.value)
+    assert "export (heavy): it does not say its cpu_millicores" in str(refused.value)
+    beside = Deployment(host=HOST, workers=[(WORKER.capacity, 1), (Settings().capacity, 1)])
+    beside.require_room_for([("export", "heavy", Resources())])

@@ -35,13 +35,15 @@ _MEANING: Final = {
     WaitReason.QUEUED: "Nothing prevents it. Work whose turn comes first starts before it.",
     WaitReason.TENANT_LIMIT: "The limit of running jobs for each tenant in this lane is reached.",
     WaitReason.BUSY: "Every worker that could run it is full.",
-    WaitReason.PROTECTED: "The room that is free is kept for other lanes.",
-    WaitReason.LANE_LIMIT: "Its lane already uses the most it may.",
+    WaitReason.PROTECTED: "The room that is free is kept for other lanes than {lane}.",
+    WaitReason.LANE_LIMIT: "The lane {lane} already uses the most it may.",
     WaitReason.COMPUTE_LIMIT: "Calculation jobs already use the most they may.",
-    WaitReason.UNSCHEDULABLE: "It needs more than any running worker can give its lane. "
-    "Start a larger worker or cancel it.",
-    WaitReason.NO_HANDLER: "No running worker has a handler for its kind and payload version.",
-    WaitReason.UNSERVED_LANE: "No running worker serves its lane.",
+    WaitReason.UNSCHEDULABLE: "It needs more than any running worker may give it, by its size, "
+    "the most for the lane {lane} or the most for calculation jobs. "
+    "Start a worker with more room or cancel the job.",
+    WaitReason.NO_HANDLER: "No running worker that serves the lane {lane} has a handler "
+    "for its kind and payload version.",
+    WaitReason.UNSERVED_LANE: "No running worker serves the lane {lane}.",
     WaitReason.NO_WORKER: "No worker is running.",
     WaitReason.DELAYED: "Its time has not come.",
     WaitReason.WORKER_LOST: "Its worker stopped responding. "
@@ -89,8 +91,13 @@ def explain(
 
 
 def _ask(job: Job, worker: WorkerReport, tenant_running: int) -> Wait:
-    """Ask one worker's scheduler about this job alone."""
+    """Ask one worker's scheduler about this job alone, with the size its handler states."""
     submission = job.submission
+    if submission.lane not in worker.capacity.served:
+        return Wait(reason=WaitReason.UNSERVED_LANE)
+    demand = worker.demands.get((submission.kind, submission.payload_version))
+    if demand is None:
+        return Wait(reason=WaitReason.NO_HANDLER)
     policy = SchedulingPolicy(tenant_limits=worker.tenant_limits)
     candidate = Candidate(
         job_id=job.id,
@@ -99,7 +106,7 @@ def _ask(job: Job, worker: WorkerReport, tenant_running: int) -> Wait:
         kind=submission.kind,
         payload_version=submission.payload_version,
         lane=submission.lane,
-        demand=submission.demand,
+        demand=demand,
         ready_at=job.due_at,
     )
     load = WorkerLoad(
@@ -109,12 +116,8 @@ def _ask(job: Job, worker: WorkerReport, tenant_running: int) -> Wait:
         used_by_compute=worker.used_by_compute,
         running={(submission.tenant, submission.lane): tenant_running},
     )
-    wait = Picker(worker.capacity, policy).pick([candidate], load).waits.get(job.id)
-    if wait is not None and wait.reason in (WaitReason.UNSERVED_LANE, WaitReason.UNSCHEDULABLE):
-        return wait
-    if (submission.kind, submission.payload_version) not in worker.kinds:
-        return Wait(reason=WaitReason.NO_HANDLER)
-    return wait or Wait(reason=WaitReason.QUEUED)
+    waits = Picker(worker.capacity, policy).pick([candidate], load).waits
+    return waits.get(job.id) or Wait(reason=WaitReason.QUEUED)
 
 
 def _because(
@@ -128,7 +131,7 @@ def _because(
     return Explanation(
         state=job.state,
         reason=reason,
-        summary=_MEANING[reason],
+        summary=_MEANING[reason].format(lane=job.submission.lane),
         short_of=short_of,
         starts_after=starts_after,
         blocked_by=blocked_by,
