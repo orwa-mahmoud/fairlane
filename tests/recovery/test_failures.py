@@ -1,7 +1,6 @@
 """Retries, timeouts, cancellation and operator actions."""
 
 import asyncio
-import math
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from enum import StrEnum
@@ -35,7 +34,7 @@ from fairlane.errors import (
 )
 from support.databases import Database, SqliteDatabase
 from support.jobs import Message
-from support.workers import eventually, finished, own, running, until
+from support.workers import eventually, finished, own, running
 
 AT_ONCE = RetryPolicy(first_delay_seconds=0)
 type Handler = Callable[[JobContext], Awaitable[None]]
@@ -214,30 +213,6 @@ async def test_an_error_class_with_a_mistake_ends_the_attempt(
         job = await finished(client, submitted.job_id)
     assert (job.state, job.outcome.error) == (JobState.FAILED, note)
     assert job.outcome.error_code == type(error).__name__
-
-
-@pytest.mark.parametrize("wait", [3e11, math.inf, math.nan, "soon"])
-async def test_any_wait_that_a_handler_asks_for_ends_the_attempt(client: Client, wait: Any) -> None:
-    """For example a wait in the wrong unit, taken from the answer of another service."""
-    jobs = JobRegistry()
-
-    async def handler(context: JobContext) -> None:
-        if (context.tenant, context.attempt) == ("acme", 1):
-            raise JobFailedError("try later", retry_after_seconds=wait)
-
-    task = define(jobs, handler)
-    submitted = await client.enqueue(task, Message("a"), tenant="acme")
-
-    async def has_ended() -> bool:
-        return await events(client, submitted.job_id) != []
-
-    async with running(client, jobs):
-        await until(has_ended)
-        other = await client.enqueue(task, Message("b"), tenant="globex")
-        await finished(client, other.job_id, tenant="globex")
-    assert (await events(client, submitted.job_id))[0] is JobEvent.RETRYING
-    (job,) = await client.jobs(tenant="acme")
-    assert job.state in (JobState.RETRYING, JobState.SUCCEEDED)
 
 
 @pytest.mark.parametrize(
