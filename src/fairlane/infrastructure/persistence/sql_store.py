@@ -121,6 +121,13 @@ TENANTS_PER_ROUND: Final = 50
 """Tenants considered per lane and round, longest without a start first."""
 DUE_PER_ROUND: Final = 500
 """Delayed jobs made ready per round."""
+_FIRST_DUE: Final = (
+    "SELECT * FROM (SELECT due_at, sequence FROM fairlane_jobs WHERE state = 'scheduled'"
+    " AND due_at <= ? ORDER BY due_at, sequence LIMIT ?) bounded"
+    " UNION ALL "
+    "SELECT * FROM (SELECT due_at, sequence FROM fairlane_jobs WHERE state = 'retrying'"
+    " AND due_at <= ? ORDER BY due_at, sequence LIMIT ?) bounded"
+)
 LOCKED_PAUSE_SECONDS: Final = 0.1
 """The wait before looking again at delayed jobs that another transaction had locked."""
 
@@ -300,13 +307,8 @@ class SqlStore(
             if next_due is None or next_due > now:
                 found = await self._waiting(session, work, room)
                 return _view(now, found, running, next_due)
-            due = await session.rows(
-                "SELECT sequence FROM fairlane_jobs WHERE state IN ('scheduled', 'retrying')"
-                " AND due_at <= ? ORDER BY due_at, sequence LIMIT ?",
-                now,
-                DUE_PER_ROUND,
-            )
-        made = await self._make_ready(sorted(row["sequence"] for row in due), now) if due else 0
+            due = await self._first_due(session, now)
+        made = await self._make_ready(due, now) if due else 0
         async with self._read_queue() as session:
             _, running, next_due = await self._overview(session)
             if made < len(due) and next_due is not None and next_due <= now:
@@ -844,6 +846,16 @@ class SqlStore(
             return len(rows)
 
         return await self._transact(work)
+
+    async def _first_due(self, session: Session, now: int) -> list[int]:
+        """Find the delayed jobs that have been due for longest.
+
+        Each state is read in the order of its index. Read together, the database would sort all
+        jobs that are due, in every round.
+        """
+        rows = await session.rows(_FIRST_DUE, now, DUE_PER_ROUND, now, DUE_PER_ROUND)
+        oldest = sorted((row["due_at"], row["sequence"]) for row in rows)[:DUE_PER_ROUND]
+        return sorted(sequence for _, sequence in oldest)
 
     async def _waiting_tenants(self, session: Session, work: WorkFilter) -> list[Row]:
         tenants = []

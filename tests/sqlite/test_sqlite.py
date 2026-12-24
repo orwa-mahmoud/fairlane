@@ -2,6 +2,8 @@
 
 import asyncio
 import sqlite3
+from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -98,7 +100,7 @@ async def test_relative_path_is_resolved_from_the_working_directory(
 async def test_queue_operations_never_scan_the_backlog(
     database: SqliteDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A scan would make every round slower as the backlog grows."""
+    """A scan or a sort of it would make every round slower as the backlog grows."""
     statements: set[str] = set()
     connect = sqlite3.connect
 
@@ -115,8 +117,11 @@ async def test_queue_operations_never_scan_the_backlog(
     store = open_store(database.url, Settings(), clock=clock)
     submission = JobSubmission(tenant="acme", kind="reply", payload="{}", ordering_key="chat")
     submitted = await store.enqueue(submission)
+    later = replace(submission, due_at=clock.now + timedelta(seconds=1), ordering_key=None)
+    await store.enqueue(later)
+    clock.advance(seconds=1)
     work = WorkFilter(lanes=[Lane.STANDARD], kinds=[[("reply", 1)]])
-    await store.ready(work)
+    assert len((await store.ready(work, room=2)).candidates) == 2
     job = await claim_one(store, submitted.job_id, rules={"acme": TenantRule(jobs=1)})
     assert job is not None
     assert await settle_one(store, job, Settlement(state=JobState.SUCCEEDED))
@@ -125,16 +130,20 @@ async def test_queue_operations_never_scan_the_backlog(
     monkeypatch.undo()
 
     connection = sqlite3.connect(database.path)
-    scans = [
+    plans = [
         (detail, sql)
         for sql in statements
         if sql.startswith(("SELECT", "UPDATE"))
         for *_, detail in connection.execute("EXPLAIN QUERY PLAN " + sql)
-        if detail.startswith("SCAN") and detail != "SCAN bounded"
     ]
     connection.close()
     assert len(statements) > 8
-    assert scans == []
+    assert [
+        plan for plan in plans if plan[0].startswith("SCAN") and plan[0] != "SCAN bounded"
+    ] == []
+    # There are never many running jobs, so those may be sorted.
+    sorts = [sql for detail, sql in plans if detail == "USE TEMP B-TREE FOR ORDER BY"]
+    assert [sql for sql in sorts if "state = 'running'" not in sql] == []
 
 
 async def test_handler_stops_when_its_lease_ends_during_a_slow_renewal(
