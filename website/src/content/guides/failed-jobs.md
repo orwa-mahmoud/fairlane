@@ -53,9 +53,12 @@ and why.
 from fairlane import JobState
 
 failed = [JobState.FAILED]
-for job in await client.jobs(tenant="acme", states=failed, error_code="CARD_EXPIRED"):
+for job in await client.jobs(tenant="acme", states=failed, error_code="CARD_EXPIRED", limit=500):
     await client.retry(job, actor="orla", reason="server repaired")
 ```
+
+One call lists up to 500 jobs, and 50 without `limit`. Repeat it until the list is empty, or let the
+[admin page](/features/admin-page/#repair-many-jobs-at-once) work through a list of any length.
 
 ## Hear about them
 
