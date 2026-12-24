@@ -24,6 +24,7 @@ def open_store(
 
     A ``pool`` that is passed in belongs to the caller, who closes it.
     """
+    url = url.strip()  # A variable may bring the space or the line end after it along.
     backend = _backend_of(url)
     BACKEND_DRIVERS[backend].load()
     match backend:
@@ -39,12 +40,13 @@ def open_store(
 
 def file_of(url: str) -> Path | None:
     """Return the whole path of the file that ``url`` opens, or None for a server."""
+    url = url.strip()
     return _sqlite_path(url).absolute() if _backend_of(url) is Backend.SQLITE else None
 
 
 def _backend_of(url: str) -> Backend:
     """Return the backend a URL names, once its parts can be told from each other."""
-    scheme, separator, rest = url.strip().partition(":")
+    scheme, separator, rest = url.partition(":")
     if not separator or not scheme:
         raise ConfigurationError("A database URL starts with its backend, as in sqlite:///jobs.db.")
     backend = parse_backend(URL_ALIASES.get(scheme.lower(), scheme.lower()))

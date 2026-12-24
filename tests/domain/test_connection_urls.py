@@ -1,10 +1,12 @@
 """Credentials in a database URL reach the driver unchanged and cannot add options."""
 
+import asyncio
 import ssl
+from pathlib import Path
 
 import pytest
 
-from fairlane import Settings
+from fairlane import Client, Settings
 from fairlane.bootstrap.stores import open_store
 from fairlane.bootstrap.wakeups import open_redis
 from fairlane.errors import ConfigurationError
@@ -79,3 +81,17 @@ def test_bad_redis_url_is_refused_without_repeating_the_password(url: str) -> No
     with pytest.raises(ConfigurationError, match="redis://") as caught:
         open_redis(url, namespace="default")
     assert "sec" not in str(caught.value)
+
+
+@pytest.mark.parametrize("around", ["{} ", " {}", "{}\r\n"])
+def test_spaces_around_a_url_do_not_belong_to_it(tmp_path: Path, around: str) -> None:
+    pytest.importorskip("redis")
+    open_redis(around.format("redis://localhost:6379"), namespace="default")
+    file = tmp_path / "jobs.sqlite3"
+
+    async def migrate() -> None:
+        async with Client.connect(around.format(f"sqlite:///{file}")) as client:
+            await client.migrate()
+
+    asyncio.run(migrate())
+    assert file.exists()

@@ -17,7 +17,7 @@ def open_redis(url: str, *, namespace: str) -> "WakeTransport":
 
     validate_name("redis_namespace", namespace)
     try:
-        return RedisWakeups(url, namespace=namespace)
+        return RedisWakeups(url.strip(), namespace=namespace)
     except ValueError:  # Its text may repeat a part of the password.
         raise ConfigurationError(
             "The Redis URL cannot be read. Write it like redis://user:password@host:6379/0, with "
