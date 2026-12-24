@@ -287,13 +287,19 @@ class WorkerRunner:
         self._last_upkeep = time.monotonic()
         await self._store.reclaim(limit=RECLAIMED_PER_ROUND, report=self._report_lost)
         if self._tasks or self._intake.ahead:
-            for job_id in await self._store.cancel_requests(self.name):
-                if job := self._intake.drop_ahead(job_id):
-                    await self._end_unstarted([job], JobState.CANCELLED)
-                self._stop_job(job_id, StopReason.CANCELLED)
+            await self._stop_cancelled()
         run_in = await self._run_schedules()
-        pause = self._options.poll_seconds * _jitter.between(0.8, 1.2)
+        pause = self._poll_pause()
         self._upkeep_at = time.monotonic() + (pause if run_in is None else min(pause, run_in))
+
+    async def _stop_cancelled(self) -> None:
+        for job_id in await self._store.cancel_requests(self.name):
+            if job := self._intake.drop_ahead(job_id):
+                await self._end_unstarted([job], JobState.CANCELLED)
+            self._stop_job(job_id, StopReason.CANCELLED)
+
+    def _poll_pause(self) -> float:
+        return self._options.poll_seconds * _jitter.between(0.8, 1.2)
 
     async def _run_schedules(self) -> float | None:
         """Submit the jobs of due schedules and return the seconds until the next one is due.
@@ -468,8 +474,26 @@ class WorkerRunner:
 
     async def _drain(self) -> None:
         await self._give_back_ahead()
-        if self._tasks:
+        if not self._tasks:
+            return
+        cancelling = asyncio.create_task(self._keep_stopping_cancelled())
+        try:
             await asyncio.wait(self._tasks.values(), timeout=self._options.drain_seconds)
+        finally:
+            cancelling.cancel()
+            await asyncio.gather(cancelling, return_exceptions=True)
+
+    async def _keep_stopping_cancelled(self) -> None:
+        while True:
+            try:
+                await self._stop_cancelled()
+            except StoreError:
+                logger.warning(
+                    "Worker %s cannot read which jobs were cancelled. Trying again.",
+                    self.name,
+                    exc_info=True,
+                )
+            await asyncio.sleep(self._poll_pause())
 
     # What handlers may ask for, through their context.
 

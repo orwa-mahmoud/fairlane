@@ -344,6 +344,25 @@ async def test_cancelled_worker_returns_jobs_and_connections(
     assert pool.in_use == 0
 
 
+async def test_job_can_be_cancelled_while_its_worker_waits_for_it_to_end(shared: Client) -> None:
+    """Workers with long jobs are given a long time to stop in."""
+    jobs = JobRegistry()
+    started = asyncio.Event()
+
+    @jobs.job("hang", Message)
+    async def hang(context: JobContext, payload: Message) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    submitted = await shared.enqueue(hang, Message("a"), tenant="acme")
+    async with running(shared, jobs, poll_seconds=0.05, drain_seconds=60) as worker:
+        await started.wait()
+        worker.stop()
+        await shared.cancel(submitted.job_id, tenant="acme", actor="orla")
+        job = await finished(shared, submitted.job_id)
+    assert job.state is JobState.CANCELLED
+
+
 async def test_worker_cancelled_during_a_claim_returns_the_job_uncounted(
     shared: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
