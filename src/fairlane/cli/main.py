@@ -74,6 +74,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if "jobs" not in arguments:  # An application that is loaded may set up a log of its own.
         commands.write_log()
     try:
+        _require_text(arguments)
         answer = _run(arguments)
     except (FairlaneError, TimeoutError) as exc:
         return _report(exc, json=arguments.json)
@@ -82,6 +83,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_INTERRUPTED
     _print(as_json(answer.document) if arguments.json else answer.text)
     return EXIT_OK if answer.succeeded else EXIT_NOT_SUCCEEDED
+
+
+def _require_text(arguments: Namespace) -> None:
+    """Refuse a name whose bytes are no UTF-8, as a terminal with another encoding sends them."""
+    for name, value in vars(arguments).items():
+        try:
+            # The path of a database file may have any bytes.
+            if isinstance(value, str) and name != "database":
+                value.encode()
+        except UnicodeEncodeError as exc:
+            raise ConfigurationError(
+                f"{name} is not valid UTF-8 text. Check the encoding of the terminal."
+            ) from exc
 
 
 def _print(text: str) -> None:

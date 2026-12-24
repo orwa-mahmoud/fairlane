@@ -480,6 +480,17 @@ async def test_worker_writes_the_log_as_the_application_has_set_it_up(
         await process.communicate()
 
 
+@pytest.mark.engine("sqlite")
+def test_name_that_is_no_text_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    database = ("--database", f"sqlite:///{tmp_path}/jobs.sqlite3")
+    name = "M\udcfcller"  # How Python passes on a byte that is no UTF-8.
+    assert main([*database, "migrate"]) == 0
+    assert main([*database, "list", "--tenant", name]) == 2
+    assert "tenant is not valid" in capsys.readouterr().err
+
+
 async def test_malformed_setting_is_named(
     database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
