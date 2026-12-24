@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from fairlane.domain.idempotency.entities import fingerprint
 from fairlane.domain.jobs.entities import (
+    ErrorCode,
     HistoryEntry,
     Job,
     JobEvent,
@@ -993,10 +994,13 @@ class SqlStore(
         """
         unconfirmed = await self._unfinished_steps(session, job_id)
         job = await self._load(session, job_id)
+        state = state_after_lost_lease(job, effect_unconfirmed=bool(unconfirmed))
+        unknown = state is JobState.UNCERTAIN
         ended = _Ended(
-            state=state_after_lost_lease(job, effect_unconfirmed=bool(unconfirmed)),
+            state=state,
             event=JobEvent.LEASE_LOST,
             note="The worker stopped responding.",
+            error_code=(ErrorCode.UNKNOWN_OUTCOME if unknown else ErrorCode.WORKER_LOST).value,
             due_at=now,
             attempts=job.attempts,
         )
@@ -1095,15 +1099,16 @@ class SqlStore(
         if not endings:
             return
         await session.run_each(
-            "UPDATE fairlane_jobs SET state = ?, result = ?, error = ?, due_at = ?, attempts = ?,"
-            " finished_at = ?, active_key = ?, lease_owner = NULL, lease_expires_at = NULL,"
-            " progress = COALESCE(?, progress)"
+            "UPDATE fairlane_jobs SET state = ?, result = ?, error = ?, error_code = ?,"
+            " due_at = ?, attempts = ?, finished_at = ?, active_key = ?,"
+            " lease_owner = NULL, lease_expires_at = NULL, progress = COALESCE(?, progress)"
             " WHERE id = ?",
             [
                 (
                     ended.state.value,
                     ended.result,
                     ended.note,
+                    ended.error_code,
                     ended.due_at if ended.state is JobState.RETRYING else to_micros(job.due_at),
                     ended.attempts,
                     now if ended.state in FINISHED else None,
@@ -1228,6 +1233,7 @@ class _Ended:
     attempts: int
     due_at: int
     note: str | None = None
+    error_code: str | None = None
     message: str | None = None
     result: str | None = None
     progress: Progress | None = None
@@ -1356,6 +1362,7 @@ def _ended(job: Job, settlement: Settlement, now: int, *, cancelled: bool) -> _E
         state=state,
         event=event,
         note=settlement.error,
+        error_code=settlement.error_code,
         message=settlement.message,
         result=settlement.result,
         progress=settlement.progress,

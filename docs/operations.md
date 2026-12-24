@@ -57,10 +57,12 @@ The job of a lost worker counts as `running` until another worker takes it over.
 
 ```sh
 fairlane list --state failed --tenant acme
+fairlane list --error-code CARD_EXPIRED --tenant acme
 fairlane show JOB_ID --tenant acme
 fairlane retry JOB_ID --tenant acme --generation 3 --actor orla --reason "server repaired"
 ```
 
+`--error-code` finds jobs whose latest error has exactly that [code](jobs.md#error-codes).
 `show` prints the history and the `generation`. Passing it back makes sure that you act on what you
 saw: if someone was faster, the command is refused. The history records who retried the job and why.
 A complete program: [recovery.py](../examples/recovery.py).

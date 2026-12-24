@@ -3,12 +3,15 @@
 import asyncio
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
+from enum import StrEnum
+from typing import Any
 
 import pytest
 import pytest_asyncio
 
 from fairlane import (
     Client,
+    ErrorCode,
     Job,
     JobContext,
     JobEvent,
@@ -25,6 +28,7 @@ from fairlane.errors import (
     InvalidTransitionError,
     JobFailedError,
     StaleJobError,
+    UncertainOutcomeError,
 )
 from support.databases import Database, SqliteDatabase
 from support.jobs import Message
@@ -99,6 +103,76 @@ async def test_error_that_a_retry_cannot_fix_fails_at_once(client: Client) -> No
         submitted = await client.enqueue(task, Message("a"), tenant="acme")
         job = await finished(client, submitted.job_id)
     assert (job.state, job.attempts) == (JobState.FAILED, 1)
+
+
+NOT_TEXT: Any = 429
+
+
+class Reason(StrEnum):
+    CARD_EXPIRED = "CARD_EXPIRED"
+
+
+class CardError(JobFailedError):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (JobFailedError("paid by a card of 2019", code="CARD_EXPIRED"), "CARD_EXPIRED"),
+        (JobFailedError("paid by a card of 2019", code=Reason.CARD_EXPIRED), "CARD_EXPIRED"),
+        (CardError("declined"), "CardError"),
+        (ValueError("private"), "ValueError"),
+        (JobFailedError("too long", code="x" * 201), "JobFailedError"),
+        (JobFailedError("not a text", code=NOT_TEXT), "JobFailedError"),
+        (UncertainOutcomeError("no answer"), ErrorCode.UNKNOWN_OUTCOME),
+    ],
+)
+async def test_every_error_gives_its_job_a_code(
+    client: Client, error: Exception, code: str
+) -> None:
+    jobs = JobRegistry()
+
+    async def handler(context: JobContext) -> None:
+        raise error
+
+    task = define(jobs, handler, attempts=2)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert job.outcome.error_code == code
+    if isinstance(error, JobFailedError):
+        assert job.outcome.error == f"{type(error).__name__}: {error}"
+    assert job.attempts == (1 if job.state is JobState.UNCERTAIN else 2)
+
+
+async def test_job_that_succeeds_after_an_error_has_no_code(client: Client) -> None:
+    jobs = JobRegistry()
+
+    async def handler(context: JobContext) -> None:
+        if context.attempt == 1:
+            raise JobFailedError("busy", code="BUSY")
+
+    task = define(jobs, handler)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 2)
+    assert (job.outcome.error, job.outcome.error_code) == (None, None)
+
+
+async def test_last_attempt_that_reaches_the_time_limit_has_its_code(client: Client) -> None:
+    jobs = JobRegistry()
+
+    async def handler(context: JobContext) -> None:
+        await asyncio.Event().wait()
+
+    task = define(jobs, handler, attempts=2, timeout=0.05)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.FAILED, 2)
+    assert job.outcome.error_code == ErrorCode.TIMED_OUT
 
 
 class UnreadableError(Exception):

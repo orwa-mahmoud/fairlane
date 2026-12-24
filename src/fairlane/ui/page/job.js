@@ -23,6 +23,7 @@ export function jobView({ job, history, explanation, content, actions, now, mess
       ${explanation && html`<p class="explains">${explanation.summary}</p>`}
       ${buttons(job, actions)} ${course(job)}
       <dl>
+        ${fact("Error code", job.error_code && html`<code>${job.error_code}</code>`)}
         ${fact("Id", html`<code>${job.id}</code> ${copy("Copy id", job.id)}`)}
         ${fact("Tenant", job.tenant)} ${fact("Owner", job.owner)} ${fact("Lane", job.lane)}
         ${fact("Priority", job.priority)}

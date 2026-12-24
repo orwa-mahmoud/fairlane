@@ -5,6 +5,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Final
 
+from fairlane.domain.jobs.entities import MAX_KEY_LENGTH, ErrorCode, validate_name
 from fairlane.errors import (
     AttemptTimeoutError,
     ConfigurationError,
@@ -27,6 +28,11 @@ _SAFE_TEXT: Final = (
     UncertainOutcomeError,
 )
 
+_OWN_CODES: Final[dict[type[BaseException], ErrorCode]] = {
+    AttemptTimeoutError: ErrorCode.TIMED_OUT,
+    HandlerProcessLostError: ErrorCode.PROCESS_LOST,
+}
+
 MAX_MESSAGE_LENGTH: Final = 1000
 """The most characters that are kept of an error's message."""
 _CUT: Final = "…"
@@ -40,6 +46,8 @@ class Failure:
 
     note: str
     """The type of the error, with its text when that is safe for everyone who sees the job."""
+    code: str
+    """What operators find such errors by."""
     message: str | None = field(default=None, repr=False)
     """The text that the note leaves out because it may hold private data."""
     final: bool = False
@@ -57,11 +65,28 @@ def describe(error: BaseException) -> Failure:
     safe = isinstance(error, _SAFE_TEXT)
     return Failure(
         note=f"{name}: {_storable(str(error))}" if safe else name,
+        code=_code(error),
         message=None if safe else _message(error),
         final=isinstance(error, _PERMANENT) or (asked is not None and not asked.retry),
         uncertain=isinstance(error, UncertainOutcomeError),
         retry_after_seconds=None if asked is None else asked.retry_after_seconds,
     )
+
+
+def _code(error: BaseException) -> str:
+    """Return the code the error was given, Fairlane's own, or the name of the error's class."""
+    if own := _OWN_CODES.get(type(error)):
+        return own.value
+    given = error.code if isinstance(error, JobFailedError) else None
+    if given is not None:
+        try:
+            validate_name("The code of an error", given, limit=MAX_KEY_LENGTH)
+        except InvalidJobError:
+            # The attempt still ends as its handler decided.
+            logger.exception("The code %r cannot be stored. The class name is used.", given)
+        else:
+            return str.__str__(given)  # Plain text, also when it is a member of an enum.
+    return _storable(type(error).__name__)[:MAX_KEY_LENGTH]
 
 
 def _message(error: BaseException) -> str | None:

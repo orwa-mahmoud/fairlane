@@ -200,6 +200,32 @@ the first 1,000 characters of the message for each failed attempt. They are show
 results: in `fairlane show JOB_ID --content`, and on the admin page to those who may `view_data`. In
 your own code, read `message` in `client.history()`.
 
+### Error codes
+
+Give an error a code to find such jobs later, whatever the text says:
+
+```python
+raise JobFailedError("the card ended in March", code="CARD_EXPIRED", retry=False)
+```
+
+The job keeps the code of its latest error in `job.outcome.error_code`, apart from the text. Without a
+code of your own it is the name of the error's class, such as `ValueError`. A code has up to 200
+characters. One that cannot be stored is written to the worker's log, and the name of the class takes
+its place.
+
+Fairlane has codes of its own, in `fairlane.ErrorCode`:
+
+| Code | Meaning |
+| --- | --- |
+| `TIMED_OUT` | The attempt reached its time limit |
+| `WORKER_LOST` | The worker stopped responding |
+| `PROCESS_LOST` | The process of a calculation job ended without an answer |
+| `UNKNOWN_OUTCOME` | The job is `uncertain`, whatever interrupted it |
+
+[Find jobs by their code](operations.md#repair-failed-work) with `client.jobs(error_code="CARD_EXPIRED")`,
+the commands or the admin page. Only jobs with exactly that code are found. Jobs that failed before
+release 0.2.0 have none.
+
 ## Show how far a job is
 
 ```python

@@ -19,7 +19,7 @@ class Delivery:
 @jobs.job("deliver", Delivery, max_attempts=1, retry=RetryPolicy(first_delay_seconds=0))
 async def deliver(context: JobContext, payload: Delivery) -> str:
     if not await asyncio.to_thread(Path(payload.flag).exists):
-        raise JobFailedError("the courier is closed")
+        raise JobFailedError("the courier is closed", code="COURIER_CLOSED")
     return f"delivered {payload.note}"
 
 

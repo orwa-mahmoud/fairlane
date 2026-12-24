@@ -93,6 +93,20 @@ class JobEvent(StrEnum):
     """An operator moved the time of a delayed job to now."""
 
 
+class ErrorCode(StrEnum):
+    """The codes of the errors that Fairlane itself gives a job."""
+
+    TIMED_OUT = "TIMED_OUT"
+    """The attempt ran longer than its time limit."""
+    WORKER_LOST = "WORKER_LOST"
+    """The worker stopped responding during the attempt."""
+    PROCESS_LOST = "PROCESS_LOST"
+    """The child process of a calculation job ended without an answer."""
+    UNKNOWN_OUTCOME = "UNKNOWN_OUTCOME"
+    """The attempt was interrupted in a step that must not repeat, or its handler said that the
+    outcome is unknown. Every uncertain job has this code, whatever interrupted it."""
+
+
 class Resolution(StrEnum):
     """What an operator found out about an uncertain job."""
 
@@ -219,6 +233,9 @@ class Outcome:
     """What the handler returned, as JSON."""
     error: str | None = None
     """The type of the latest error, with its message when that is safe to store."""
+    error_code: str | None = None
+    """The code of the latest error: the one its ``JobFailedError`` was given, an ``ErrorCode`` of
+    Fairlane, or the name of the error's class. None for errors stored by a release before 0.2.0."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

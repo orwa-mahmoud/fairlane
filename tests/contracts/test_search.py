@@ -9,13 +9,15 @@ from support.claims import claim_one, settle_one
 from support.jobs import Message, reply
 
 
-async def ended(client: Client, error: str | None, *, tenant: str = "acme") -> Job:
+async def ended(
+    client: Client, error: str | None, *, code: str | None = None, tenant: str = "acme"
+) -> Job:
     """Submit a job and let its only attempt end."""
     submitted = await client.enqueue(reply, Message("hi"), tenant=tenant)
     job = await claim_one(client.store, submitted.job_id, owner="worker-1", lease_seconds=30)
     assert job is not None
     state = JobState.SUCCEEDED if error is None else JobState.FAILED
-    await settle_one(client.store, job, Settlement(state=state, error=error))
+    await settle_one(client.store, job, Settlement(state=state, error=error, error_code=code))
     return job
 
 
@@ -30,6 +32,23 @@ async def test_jobs_are_found_by_the_beginning_of_their_error(client: Client) ->
     assert len(await found("CardError")) == 2
     assert await found("CardError: 100%") == [declined.id]
     assert await found("declined") == []
+
+
+async def test_jobs_are_found_by_exactly_their_error_code(client: Client) -> None:
+    expired = await ended(client, "JobFailedError: too old", code="CARD_EXPIRED")
+    card = await ended(client, "JobFailedError: no card", code="CARD")
+    await ended(client, "CARD")
+
+    async def found(code: str) -> list[str]:
+        listed = [job.id for job in await client.jobs(tenant=ALL, error_code=code)]
+        page = await client.page(tenant=ALL, error_code=code)
+        assert ([job.id for job in page.jobs], page.total) == (listed, len(listed))
+        return listed
+
+    assert await found("CARD") == [card.id]
+    assert await found("CARD_EXPIRED") == [expired.id]
+    assert await found("card") == []
+    assert await found("CARD%") == []
 
 
 async def test_search_can_be_limited_to_a_part_of_the_queue(client: Client) -> None:

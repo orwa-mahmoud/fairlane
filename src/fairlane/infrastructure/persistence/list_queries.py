@@ -106,7 +106,7 @@ class ListQueries(SqlBase):
         query = wanted.jobs
         after, before = await self.span(query.since, query.until)
         reached = None
-        if query.job_id is None and (query.kind is not None or query.error is not None):
+        if query.job_id is None and query.without_index:
             found, after, before, reached = await self._search(wanted, after, before)
         else:
             found = await self._count(query, after, before)
@@ -247,7 +247,11 @@ class ListQueries(SqlBase):
     ) -> tuple[str, list[object]]:
         """Return a statement that reads the first jobs of every wanted state, and its values."""
         condition, chosen = only(
-            tenant=query.tenant, owner=query.owner, kind=query.kind, id=query.job_id
+            tenant=query.tenant,
+            owner=query.owner,
+            kind=query.kind,
+            id=query.job_id,
+            error_code=query.error_code,
         )
         if query.error is not None:
             condition += " AND error LIKE ? ESCAPE '!'"

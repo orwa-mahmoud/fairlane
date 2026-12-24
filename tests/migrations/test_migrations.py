@@ -78,6 +78,28 @@ async def test_jobs_stored_before_owners_existed_still_run_and_replay(
     assert (job.state, job.submission.owner) == (JobState.SUCCEEDED, None)
 
 
+async def test_job_that_failed_before_errors_had_codes_is_still_shown(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with Client.connect(database.url) as client:
+        with monkeypatch.context() as earlier:
+            earlier.setattr(sql_store, "SCHEMA_VERSION", 2)
+            await client.migrate()
+        stored = await database.begin()
+        await stored.run(
+            "INSERT INTO fairlane_jobs (id, tenant, kind, payload_version, payload, lane, priority,"
+            " cpu_millicores, memory_mib, processes, max_attempts, state, due_at, created_at,"
+            " attempts, attempt_limit, finished_at, error) VALUES ('old', 'acme', 'reply', 1,"
+            " '{\"text\":\"a\"}', 'standard', 0, 50, 32, 0, 1, 'failed', 1, 1, 1, 1, 2,"
+            " 'ValueError')"
+        )
+        await stored.commit()
+        await stored.close()
+        await client.migrate()
+        (job,) = await client.jobs(tenant="acme", states=[JobState.FAILED])
+    assert (job.id, job.outcome.error, job.outcome.error_code) == ("old", "ValueError", None)
+
+
 async def test_failed_upgrade_can_be_repeated(
     client: Client, database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:

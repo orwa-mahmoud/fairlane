@@ -10,6 +10,7 @@ const TEXTS = /** @type {const} */ ([
   "id",
   "kind",
   "error",
+  "error_code",
   "tenant",
   "owner",
   "time",
@@ -22,6 +23,7 @@ export const NO_FILTERS = {
   id: "",
   kind: "",
   error: "",
+  error_code: "",
   tenant: "",
   owner: "",
   /** A period such as "today", or nothing. */

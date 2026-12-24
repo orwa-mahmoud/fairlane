@@ -208,6 +208,9 @@ def _add_jobs(group: "Group") -> None:
     )
     jobs.add_argument("--kind", help="only jobs of this kind")
     jobs.add_argument(
+        "--error-code", metavar="CODE", help="only jobs whose latest error has exactly this code"
+    )
+    jobs.add_argument(
         "--before", type=int, metavar="SEQUENCE", help="only jobs submitted before this one"
     )
     jobs.add_argument("--limit", type=int, default=50, help=f"at most {LARGEST_PAGE}")
