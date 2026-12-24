@@ -1,6 +1,7 @@
 """What each command does, through the same client an application uses."""
 
 import asyncio
+import logging
 import os
 import signal
 import sys
@@ -395,8 +396,13 @@ def preview_schedule(arguments: Namespace) -> Answer:
     return Answer({"runs": runs}, "\n".join(runs))
 
 
+def write_log() -> None:
+    """Send the log to standard error, unless the application has set up its log already."""
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
 def load_registry(path: str) -> JobRegistry:
-    """Import the registry an operator named as ``module:attribute``."""
+    """Import the registry an operator named as ``module:attribute``, and begin the log."""
     module, _, attribute = path.partition(":")
     if not module or not attribute or module.startswith("."):
         raise ConfigurationError(f"{path!r} does not look like module:attribute.")
@@ -413,6 +419,7 @@ def load_registry(path: str) -> JobRegistry:
             "if __name__ == '__main__': so that the command can import the module."
         )
         raise
+    write_log()
     if not isinstance(found, JobRegistry):
         raise ConfigurationError(f"{path!r} is not a JobRegistry.")
     return found

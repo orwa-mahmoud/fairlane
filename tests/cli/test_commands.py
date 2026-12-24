@@ -459,6 +459,27 @@ def test_command_with_closed_output_still_succeeds(
     assert main(["--database", f"sqlite:///{tmp_path}/jobs.sqlite3", "migrate"]) == 0
 
 
+async def test_worker_writes_the_log_as_the_application_has_set_it_up(
+    database: Database, tmp_path: Path
+) -> None:
+    (tmp_path / "with_a_log.py").write_text(
+        "import logging\n"
+        "from support.operated_jobs import jobs\n"
+        "logging.basicConfig(level=logging.INFO, format='app: %(message)s')\n"
+    )
+    paths = os.pathsep.join((str(tmp_path), str(TESTS)))
+    operator = Operator(database.url, PYTHONPATH=paths)
+    await operator.ok("migrate")
+    process = await operator.start("worker", "with_a_log:jobs", "--name", "worker-1")
+    assert process.stderr is not None
+    try:
+        async with asyncio.timeout(DEADLINE_SECONDS):
+            await process.stderr.readuntil(b"app: Worker worker-1 serves")
+    finally:
+        process.kill()
+        await process.communicate()
+
+
 async def test_malformed_setting_is_named(
     database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:

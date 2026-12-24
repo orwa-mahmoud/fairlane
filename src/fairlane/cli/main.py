@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import logging
 import os
 import platform
 import sys
@@ -72,7 +71,8 @@ _EXIT_CODES: Final[tuple[tuple[type[Exception], int], ...]] = (
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one command and return its exit code."""
     arguments = command_parser().parse_args(argv)
-    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if "jobs" not in arguments:  # An application that is loaded may set up a log of its own.
+        commands.write_log()
     try:
         answer = _run(arguments)
     except (FairlaneError, TimeoutError) as exc:

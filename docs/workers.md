@@ -9,6 +9,9 @@ await worker.run()
 
 A worker checks the tables first and stops with an error when they do not match its release.
 
+The command writes warnings and errors to standard error. To see more, or to write them elsewhere, set up
+Python's `logging` in the module that you name, for example with `logging.basicConfig(level=logging.INFO)`.
+
 With only the database set, a worker runs 50 jobs at once, first in, first out. No lane has room of its
 own, no tenant has a limit, and nothing else needs a setting.
 
