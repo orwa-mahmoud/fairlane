@@ -20,6 +20,7 @@ from fairlane import (
     Settings,
     Worker,
 )
+from fairlane.domain.events import AttemptEnded, WorkerEvent
 from fairlane.errors import ConfigurationError
 from support.compute_jobs import (
     Order,
@@ -249,3 +250,29 @@ async def test_child_ends_its_job_with_its_change(client: Client, database: Sqli
         ended = await finished(client, submitted.job_id)
     assert (ended.state, ended.attempts, ended.outcome.result) == (JobState.SUCCEEDED, 1, "7")
     assert await database.rows("SELECT number FROM orders") == [(7,)]
+
+
+async def test_worker_whose_run_was_cancelled_can_run_again(client: Client) -> None:
+    events: list[WorkerEvent] = []
+    worker = Worker(client, jobs, observers=[events.append])
+    for number in (1, 2):
+        run = asyncio.create_task(worker.run())
+        submitted = await client.enqueue(double, Order(number), tenant="acme")
+        job = await finished(client, submitted.job_id)
+        run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+        assert (job.state, job.outcome.result) == (JobState.SUCCEEDED, str(2 * number))
+        assert submitted.job_id in {
+            event.job.job_id for event in events if isinstance(event, AttemptEnded)
+        }
+
+
+async def test_worker_that_runs_already_is_not_started_twice(client: Client) -> None:
+    worker = Worker(client, jobs)
+    run = asyncio.create_task(worker.run())
+    submitted = await client.enqueue(double, Order(1), tenant="acme")
+    with pytest.raises(ConfigurationError, match="runs already"):
+        await asyncio.wait_for(worker.run(), 5)
+    assert (await finished(client, submitted.job_id)).state is JobState.SUCCEEDED
+    worker.stop()
+    await run

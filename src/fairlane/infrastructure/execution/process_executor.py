@@ -55,8 +55,8 @@ class ProcessExecutor:
             key: _path(registry.resolve(*key)) for key in registry.kinds_for((Profile.COMPUTE,))
         }
         self._spawn = multiprocessing.get_context("spawn")
-        # One thread per child waits on its pipe. Stopping a child needs a thread of its own.
-        self._threads = ThreadPoolExecutor(2 * slots, thread_name_prefix="fairlane-child")
+        self._slots = slots
+        self._threads = self._new_threads()
         self._idle: list[_Child] = []
 
     async def run(self, job: Job, definition: JobDefinition[Any, Any], context: JobContext) -> str:
@@ -79,9 +79,15 @@ class ProcessExecutor:
         return done.result
 
     async def close(self) -> None:
+        """End every child and thread. A worker that runs again starts new ones."""
         while self._idle:
             await self._stop(self._idle.pop())
         self._threads.shutdown()
+        self._threads = self._new_threads()
+
+    def _new_threads(self) -> ThreadPoolExecutor:
+        # One thread per child waits on its pipe. Stopping a child needs a thread of its own.
+        return ThreadPoolExecutor(2 * self._slots, thread_name_prefix="fairlane-child")
 
     async def _converse(
         self, child: _Child, job: Job, definition: JobDefinition[Any, Any], context: JobContext

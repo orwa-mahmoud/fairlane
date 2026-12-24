@@ -107,6 +107,7 @@ class Worker:
             executors=executors,
         )
         self._warn_of_jobs_too_large(registry)
+        self._running = False
 
     @property
     def capacity(self) -> Capacity:
@@ -120,8 +121,21 @@ class Worker:
 
     async def run(self) -> None:
         """Run jobs until ``stop`` is called. Cancelling it returns unfinished jobs at once."""
-        with self._server_to_itself():
-            await self._run()
+        if self._running:
+            raise ConfigurationError(
+                f"Worker {self.name} runs already. Create another Worker to run a second one."
+            )
+        if self.stopping:
+            logger.warning(
+                "Worker %s was stopped, so it takes no jobs. Create a new Worker to run jobs.",
+                self.name,
+            )
+        self._running = True
+        try:
+            with self._server_to_itself():
+                await self._run()
+        finally:
+            self._running = False
 
     @contextmanager
     def _server_to_itself(self) -> Iterator[None]:
