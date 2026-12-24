@@ -19,12 +19,14 @@ from asyncmy import errors as mysql_errors
 from asyncmy.connection import Connection
 from asyncmy.pool import Pool
 
+from fairlane.domain.jobs.entities import Job
 from fairlane.domain.jobs.operations import Access, Operation
 from fairlane.domain.jobs.ports import Clock
 from fairlane.errors import (
     ConfigurationError,
     DuplicateRowError,
     IdempotencyKeyBusyError,
+    JobNotFoundError,
     StoreBusyError,
     StoreConflictError,
     StoreError,
@@ -35,6 +37,7 @@ from fairlane.infrastructure.persistence.sql_base import Row, Session, Then, exp
 from fairlane.infrastructure.persistence.sql_store import (
     SqlStore,
     claimable_jobs,
+    due_jobs,
     held_jobs,
     limited_tenants,
     waiting_tenants,
@@ -82,7 +85,7 @@ class MysqlPool:
         self, url: str, *, size: int, wait_seconds: float, pool: Pool | None = None
     ) -> None:
         self._options = connection_options(url)
-        self._wait_seconds = wait_seconds
+        self.wait_seconds = wait_seconds
         self._given = pool
         self._pool = pool
         self.gate = ConnectionGate(size if pool is None else pool.maxsize)
@@ -93,7 +96,7 @@ class MysqlPool:
         """Lend a connection. The pool discards one that comes back inside a transaction."""
         async with self.gate.enter(urgent=urgent):
             pool = await self._open()
-            async with asyncio.timeout(self._wait_seconds):
+            async with asyncio.timeout(self.wait_seconds):
                 connection = await pool.acquire()
             try:
                 yield connection
@@ -104,17 +107,11 @@ class MysqlPool:
     async def transaction(
         self, *, urgent: bool = False, read_only: bool = False
     ) -> AsyncIterator[Connection]:
-        async with self.lend(urgent=urgent) as connection:
-            await _execute(connection, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            access = "READ ONLY" if read_only else "READ WRITE"
-            await _execute(connection, f"START TRANSACTION {access}")
-            try:
-                yield connection
-                await connection.commit()
-            except BaseException:
-                if connection.connected:
-                    await connection.rollback()
-                raise
+        async with (
+            self.lend(urgent=urgent) as connection,
+            _transaction(connection, read_only=read_only),
+        ):
+            yield connection
 
     @property
     def has_room(self) -> bool:
@@ -131,13 +128,13 @@ class MysqlPool:
     async def _open(self) -> Pool:
         async with self._opening:
             if self._pool is None:
-                lock_wait = max(1, int(self._wait_seconds))  # MySQL accepts whole seconds only.
+                lock_wait = max(1, int(self.wait_seconds))  # MySQL accepts whole seconds only.
                 self._pool = await asyncmy.create_pool(
                     minsize=0,
                     maxsize=self.gate.size,
                     autocommit=True,
                     charset="utf8mb4",
-                    connect_timeout=self._wait_seconds,
+                    connect_timeout=self.wait_seconds,
                     init_command=f"SET innodb_lock_wait_timeout = {lock_wait}",
                     **self._options,
                 )
@@ -214,6 +211,7 @@ class MysqlStore(SqlStore):
     given_time = "?"
     claimable_jobs = claimable_jobs(hint=_BY_ID, lock=" FOR UPDATE OF j SKIP LOCKED")
     held_jobs = held_jobs(hint=_BY_ID, lock=" FOR UPDATE")
+    due_jobs = due_jobs(lock=" FOR UPDATE SKIP LOCKED")
     limited_tenants = limited_tenants(lock=" FOR UPDATE")
     # Otherwise MySQL may read the table by age and pass every finished job that is still kept.
     oldest_job_hint = " FORCE INDEX (fairlane_jobs_oldest)"
@@ -289,10 +287,48 @@ class MysqlStore(SqlStore):
             )
         if not _in_transaction(connection):
             raise ConfigurationError(
-                "This connection commits every statement on its own. "
-                "Call connection.begin() before enqueueing."
+                "This connection commits every statement on its own. Call connection.begin() first."
             )
         return _CallerSession(connection)
+
+    @override
+    async def _lock_for_caller(
+        self, session: Session, job_id: str, tenant: str | None, check: Callable[[Job], None]
+    ) -> tuple[int, Job]:
+        """Check the job on a connection of the store, and hand its lock over to the caller.
+
+        The caller may read from an older snapshot, and InnoDB keeps a row locked even after a
+        return to a savepoint. So a shared lock of the store keeps workers away from the job from
+        the check on, until the caller has a shared lock of its own.
+        """
+        mine = await self._job_rows(session, job_id, tenant)
+        with _store_errors():
+            async with self._pool.lend() as connection:
+                own = _Session(connection)
+                async with _transaction(connection, read_only=True):
+                    stored = await self._job_rows(own, job_id, tenant)
+                changed_here = mine and (not stored or mine[0]["revision"] > stored[0]["revision"])
+                if stored and not changed_here:
+                    # Two callers with a shared lock each would wait for each other.
+                    async with _named_lock(own, f"fairlane:{job_id}", self._pool.wait_seconds):
+                        async with _transaction(connection):
+                            rows = await self._job_rows(own, job_id, tenant, lock=" FOR SHARE")
+                            if not rows:
+                                raise JobNotFoundError(job_id, tenant=tenant)
+                            check((await self._as_jobs(own, rows))[0])
+                            await self._job_rows(session, job_id, tenant, lock=" FOR SHARE")
+                        return await self._lock_job(session, job_id, tenant, check)
+        # The caller's transaction submitted or changed the job, so it has the lock already.
+        return await super()._lock_for_caller(session, job_id, tenant, check)
+
+    @override
+    async def _unfinished_steps(self, session: Session, job_id: str) -> list[str]:
+        if not isinstance(session, _CallerSession):
+            return await super()._unfinished_steps(session, job_id)
+        # The caller's snapshot may be older than the steps, and a locking read would also keep
+        # other jobs from recording theirs.
+        async with self._read() as own:
+            return await super()._unfinished_steps(own, job_id)
 
     @override
     async def _prepare_database(self) -> None:
@@ -433,6 +469,10 @@ class _Session:
     def __init__(self, connection: Connection) -> None:
         self._connection = connection
 
+    @property
+    def connected(self) -> bool:
+        return bool(self._connection.connected)
+
     async def run(self, sql: str, *values: object) -> int:
         with _store_errors():
             async with self._connection.cursor() as cursor:
@@ -455,7 +495,34 @@ class _Session:
 
 
 class _CallerSession(_Session):
-    """A caller's connection, whose transaction may have any isolation level."""
+    """A caller's connection, whose isolation the caller chose."""
+
+
+@asynccontextmanager
+async def _transaction(connection: Connection, *, read_only: bool = False) -> AsyncIterator[None]:
+    await _execute(connection, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+    access = "READ ONLY" if read_only else "READ WRITE"
+    await _execute(connection, f"START TRANSACTION {access}")
+    try:
+        yield
+        await connection.commit()
+    except BaseException:
+        if connection.connected:
+            await connection.rollback()
+        raise
+
+
+@asynccontextmanager
+async def _named_lock(session: _Session, name: str, wait_seconds: float) -> AsyncIterator[None]:
+    """Hold a lock that belongs to the connection and not to its transactions."""
+    rows = await session.rows("SELECT GET_LOCK(?, ?) AS locked", name, wait_seconds)
+    if not rows[0]["locked"]:
+        raise StoreBusyError("Another transaction is changing the same job.")
+    try:
+        yield
+    finally:
+        if session.connected:
+            await session.rows("SELECT RELEASE_LOCK(?) AS released", name)
 
 
 def _formatted(sql: str, values: Sequence[object]) -> tuple[str, list[object] | None]:

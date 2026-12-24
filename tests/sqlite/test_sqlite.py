@@ -11,7 +11,13 @@ from fairlane import Client, JobContext, JobRegistry, JobState, Lane, Settings
 from fairlane.bootstrap.stores import open_store
 from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.ports import Settlement, WorkFilter
-from fairlane.errors import ConfigurationError, SchemaError, StoreBusyError, StoreError
+from fairlane.errors import (
+    ConfigurationError,
+    JobRunningError,
+    SchemaError,
+    StoreBusyError,
+    StoreError,
+)
 from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import SqliteDatabase
@@ -164,3 +170,24 @@ async def test_handler_stops_when_its_lease_ends_during_a_slow_renewal(
                 blocker.close()
             job = await finished(client, submitted.job_id)
             assert (job.state, job.attempts) == (JobState.SUCCEEDED, 2)
+
+
+async def test_refused_action_leaves_no_transaction_open(
+    client: Client, database: SqliteDatabase
+) -> None:
+    job = await client.enqueue(reply, Message("hi"), tenant="acme")
+    await client.store.claim([job.job_id], owner="w", lease_seconds=60)
+    connection = sqlite3.connect(database.path)
+    with pytest.raises(JobRunningError):
+        await client.cancel(job.job_id, tenant="acme", actor="orla", connection=connection)
+    assert not connection.in_transaction
+    connection.close()
+
+
+async def test_connection_that_commits_by_itself_is_refused(
+    client: Client, database: SqliteDatabase
+) -> None:
+    connection = sqlite3.connect(database.path, autocommit=True)
+    with pytest.raises(ConfigurationError, match="BEGIN"):
+        await client.enqueue(reply, Message("hi"), tenant="acme", connection=connection)
+    connection.close()

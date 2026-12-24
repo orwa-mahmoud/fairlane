@@ -208,6 +208,17 @@ class StaleJobError(FairlaneError):
         self.job_id = job_id
 
 
+class JobRunningError(FairlaneError):
+    """A running job cannot be cancelled inside the caller's own transaction."""
+
+    def __init__(self, job_id: str) -> None:
+        super().__init__(
+            f"Job {job_id} is running, and an open transaction that changes it would keep its "
+            "worker from renewing its jobs. Cancel it after the commit, without connection."
+        )
+        self.job_id = job_id
+
+
 class StoreError(FairlaneError):
     """The database could not complete an operation."""
 

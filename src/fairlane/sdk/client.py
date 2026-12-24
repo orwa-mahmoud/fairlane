@@ -1,7 +1,6 @@
 """Submits jobs and reads them back."""
 
 import asyncio
-import logging
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from datetime import datetime
 from types import TracebackType
@@ -43,11 +42,9 @@ from fairlane.domain.schedules.recurrence import Recurrence
 from fairlane.domain.scheduling.explain import Explanation, explain
 from fairlane.domain.workers import StoredWorker, WorkerHealth
 from fairlane.errors import InvalidJobError, JobNotFoundError
+from fairlane.sdk.audit import AuditLog
 
 FIRST_PAUSE_SECONDS = 0.01
-
-audit_logger = logging.getLogger("fairlane.audit")
-"""Receives one record for every operator action, besides the job's own history."""
 
 
 class Client:
@@ -67,6 +64,7 @@ class Client:
         self.signals: set[WakeSignal] = set()
         self.watch = ChangeWatch(store)
         """Notices changed jobs for the open pages and for ``changes()``."""
+        self._audit = AuditLog(store)
 
     @classmethod
     def connect(
@@ -150,9 +148,11 @@ class Client:
     def wake(self) -> None:
         """Tell workers to look at the queue now.
 
-        Call it after committing a transaction you passed to ``enqueue``. Without it the job
-        starts at the next poll.
+        Call it after committing a transaction whose ``connection`` you passed to a method of the
+        client. Without it the job starts at the next poll. It also lets the audit log record what
+        you did to a job in that transaction, once the database confirms the commit.
         """
+        self._audit.confirm()
         for signal in self.signals:
             signal.wake()
         if self.transport is not None:
@@ -337,7 +337,13 @@ class Client:
         return await self.store.history(job_id, tenant=tenant)
 
     async def cancel(
-        self, job_id: str, *, tenant: str | None = None, actor: str, reason: str | None = None
+        self,
+        job_id: str,
+        *,
+        tenant: str | None = None,
+        actor: str,
+        reason: str | None = None,
+        connection: object | None = None,
     ) -> Job:
         """Cancel a job, or ask its worker to stop it.
 
@@ -345,30 +351,60 @@ class Client:
         it was not in a step that must not repeat. While it is still
         ``running``, its ``cancel_requested`` is true and it becomes ``cancelled`` only once the
         handler has really stopped. A handler that finishes first keeps its result.
+
+        Pass ``connection`` to cancel the job together with your own writes: nothing happens to it
+        if you roll back, and no worker starts it before you commit. Call ``wake`` after the
+        commit. A job that is running raises ``JobRunningError``: cancel it after the commit,
+        without ``connection``.
         """
         action = OperatorAction(actor=actor, reason=reason)
-        job = await self.store.cancel(job_id, tenant=tenant, action=action)
-        _audit("cancel", job, action)
+        job = await self.store.cancel(job_id, tenant=tenant, action=action, connection=connection)
+        await self._audit.record("cancel", job, action, connection=connection)
         return job
 
-    async def retry(self, job: Job, *, actor: str, reason: str | None = None) -> Job:
+    async def retry(
+        self,
+        job: Job,
+        *,
+        actor: str,
+        reason: str | None = None,
+        connection: object | None = None,
+    ) -> Job:
         """Give a failed job new attempts.
 
         Pass the job as you read it. If it has changed since, ``StaleJobError`` is raised and
         nothing happens, so two operators cannot both retry one failure.
+
+        Pass ``connection`` to retry it together with your own writes, and call ``wake`` after the
+        commit.
         """
         action = OperatorAction(actor=actor, reason=reason)
         retried = await self.store.retry(
-            job.id, tenant=job.submission.tenant, generation=job.generation, action=action
+            job.id,
+            tenant=job.submission.tenant,
+            generation=job.generation,
+            action=action,
+            connection=connection,
         )
-        _audit("retry", retried, action)
-        self.wake()
+        await self._audit.record("retry", retried, action, connection=connection)
+        if connection is None:
+            self.wake()
         return retried
 
     async def resolve(
-        self, job: Job, resolution: Resolution, *, actor: str, reason: str | None = None
+        self,
+        job: Job,
+        resolution: Resolution,
+        *,
+        actor: str,
+        reason: str | None = None,
+        connection: object | None = None,
     ) -> Job:
-        """Say what really happened to an uncertain job, after checking with the other side."""
+        """Say what really happened to an uncertain job, after checking with the other side.
+
+        Pass ``connection`` to do it together with your own writes, and call ``wake`` after the
+        commit.
+        """
         action = OperatorAction(actor=actor, reason=reason)
         resolved = await self.store.resolve(
             job.id,
@@ -376,9 +412,13 @@ class Client:
             generation=job.generation,
             resolution=resolution,
             action=action,
+            connection=connection,
         )
-        _audit(f"resolve as {resolution}", resolved, action)
-        self.wake()
+        await self._audit.record(
+            f"resolve as {resolution}", resolved, action, connection=connection
+        )
+        if connection is None:
+            self.wake()
         return resolved
 
     async def schedule[PayloadT](
@@ -475,12 +515,25 @@ class Client:
         return added
 
     async def run_schedule(
-        self, name: str, *, tenant: str | None = None, actor: str, reason: str | None = None
+        self,
+        name: str,
+        *,
+        tenant: str | None = None,
+        actor: str,
+        reason: str | None = None,
+        connection: object | None = None,
     ) -> Submitted:
-        """Run a schedule's job once, now. The schedule itself goes on as before."""
+        """Run a schedule's job once, now. The schedule itself goes on as before.
+
+        Pass ``connection`` to do it together with your own writes, and call ``wake`` after the
+        commit.
+        """
         action = OperatorAction(actor=actor, reason=reason)
-        submitted = await self.store.run_schedule(name, tenant=tenant, action=action)
-        self.wake()
+        submitted = await self.store.run_schedule(
+            name, tenant=tenant, action=action, connection=connection
+        )
+        if connection is None:
+            self.wake()
         return submitted
 
     async def delete_schedule(self, name: str, *, tenant: str | None = None) -> None:
@@ -556,6 +609,7 @@ class Client:
     async def close(self) -> None:
         """Close the connections the client opened. Leaving ``async with`` does the same."""
         await self.watch.close()
+        await self._audit.close()
         if self.transport is not None:
             await self.transport.close()
         await self.store.close()
@@ -570,21 +624,3 @@ class Client:
         _traceback: TracebackType | None,
     ) -> None:
         await self.close()
-
-
-def _audit(what: str, job: Job, action: OperatorAction) -> None:
-    audit_logger.info(
-        "%s by %s: job %s %s, correlation %s",
-        what,
-        action.actor,
-        job.id,
-        whose_work(job.submission.tenant),
-        job.submission.correlation_id,
-    )
-
-
-def whose_work(tenant: str | All | None) -> str:
-    """Name a tenant, no tenant or every tenant for the audit log."""
-    if tenant is None:
-        return "without a tenant"
-    return "of every tenant" if isinstance(tenant, All) else f"of tenant {tenant}"

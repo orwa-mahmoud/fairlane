@@ -25,7 +25,8 @@ from fairlane.errors import (
     ScheduleNotFoundError,
     StaleJobError,
 )
-from fairlane.sdk.client import Client, audit_logger, whose_work
+from fairlane.sdk.audit import audit_logger, whose_work
+from fairlane.sdk.client import Client
 from fairlane.sdk.documents import (
     Document,
     data_document,

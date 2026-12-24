@@ -336,8 +336,21 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         """
         ...
 
-    async def cancel(self, job_id: str, *, tenant: str | None, action: OperatorAction) -> Job:
-        """Cancel a job that no worker holds, or ask the worker that runs it to stop."""
+    async def cancel(
+        self,
+        job_id: str,
+        *,
+        tenant: str | None,
+        action: OperatorAction,
+        connection: object | None = None,
+    ) -> Job:
+        """Cancel a job that no worker holds, or ask the worker that runs it to stop.
+
+        With ``connection`` this and the other operator actions join the caller's open
+        transaction, as ``enqueue`` does. None of them then locks the row of a running job, not
+        even to refuse it, because that would keep its worker from renewing its leases.
+        Cancelling one raises ``JobRunningError``.
+        """
         ...
 
     async def cancel_requests(self, owner: str) -> Sequence[str]:
@@ -345,13 +358,24 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         ...
 
     async def run_schedule(
-        self, name: str, *, tenant: str | None, action: OperatorAction
+        self,
+        name: str,
+        *,
+        tenant: str | None,
+        action: OperatorAction,
+        connection: object | None = None,
     ) -> Submitted:
         """Submit a schedule's job once, now. Its next run stays, and a paused one runs too."""
         ...
 
     async def retry(
-        self, job_id: str, *, tenant: str | None, generation: int, action: OperatorAction
+        self,
+        job_id: str,
+        *,
+        tenant: str | None,
+        generation: int,
+        action: OperatorAction,
+        connection: object | None = None,
     ) -> Job:
         """Give a failed job new attempts, unless it changed since ``generation`` was read."""
         ...
@@ -364,12 +388,18 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         generation: int,
         resolution: Resolution,
         action: OperatorAction,
+        connection: object | None = None,
     ) -> Job:
         """Settle an uncertain job, unless it changed since ``generation`` was read."""
         ...
 
-    async def history(self, job_id: str, *, tenant: str | None) -> Sequence[HistoryEntry]:
-        """Ended attempts and operator actions, oldest first."""
+    async def history(
+        self, job_id: str, *, tenant: str | None, connection: object | None = None
+    ) -> Sequence[HistoryEntry]:
+        """Ended attempts and operator actions, oldest first.
+
+        With ``connection`` it includes what the caller's transaction has not committed yet.
+        """
         ...
 
     def change_finder(self) -> ChangeFinder:
