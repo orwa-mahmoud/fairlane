@@ -3,13 +3,13 @@
 import { RequestError, connect } from "./api.js";
 import { FIRST_PAGE, NO_FILTERS, read, write } from "./address.js";
 import { dialogView } from "./dialogs.js";
-import { at, number, tick } from "./format.js";
+import { number, tick } from "./format.js";
+import { frame } from "./frame.js";
 import { html, update } from "./html.js";
 import { jobView } from "./job.js";
-import { jobsView } from "./jobs.js";
 import { Live } from "./live.js";
 import { CHANGEABLE, Many, every, these } from "./many.js";
-import { scheduleKey, schedulesView, workersView } from "./others.js";
+import { scheduleKey } from "./others.js";
 import { readTimes, toRule, toTimes } from "./recurrence.js";
 import { inForce, oldestFirst } from "./pages.js";
 import { STATES, TROUBLE } from "./states.js";
@@ -125,6 +125,8 @@ export class FairlaneUi extends Element {
   /** @type {import("./activity.js").Period[] | undefined} */
   _activity;
   _activityAt = 0;
+  /** The tenant and the owner that ``_activity`` is about. @type {string | undefined} */
+  _activityOf;
   /** On a narrow screen the filters are folded until they are wanted. */
   _showsFilters = false;
   _known = nothingKnown();
@@ -343,6 +345,8 @@ export class FairlaneUi extends Element {
       this._draw();
     };
     if (!this._isTrouble()) this._reasons = undefined;
+    const about = JSON.stringify(scope);
+    const isOld = this._activityOf !== about || Date.now() - this._activityAt > ACTIVITY_PAUSE;
     await Promise.all([
       show(
         this._request("jobs/page", { query: { ...query, ...this._paging() }, signal }),
@@ -365,12 +369,13 @@ export class FairlaneUi extends Element {
           this._reasons = { found: reasons, looked_at, more };
           for (const { error } of reasons) this._remember("error", error);
         }),
-      Date.now() - this._activityAt > ACTIVITY_PAUSE &&
+      isOld &&
         show(
           this._request("activity", { query: { ...scope, stop_at: COUNTS_STOP_AT }, signal }),
           ({ periods }) => {
             this._activity = periods;
             this._activityAt = Date.now();
+            this._activityOf = about;
           },
         ),
       this._job && this._refresh(this._loadJob(this._job, signal)),
@@ -660,17 +665,12 @@ export class FairlaneUi extends Element {
     this._filters = { ...this._filters, ...change };
     this._place = { ...this._place, page: 1 };
     this._reasons = undefined;
-    this._activityAt = this._scopeOf === JSON.stringify(this._scope()) ? this._activityAt : 0;
-    this._scopeOf = JSON.stringify(this._scope());
     this._filtering = true;
     this._chooseNone();
     this._keepAddress(false);
     this._draw();
     return this.reload();
   }
-
-  /** The tenant and the owner that the picture of the last hour is about. @type {string | undefined} */
-  _scopeOf;
 
   /** Show another page, or the same list in another order. @param {Partial<import("./address.js").Place>} change */
   async _turn(change) {
@@ -852,7 +852,6 @@ export class FairlaneUi extends Element {
     if (!job || this._wantedJob) this._job = this._content = undefined;
     if (!schedule || this._wantedSchedule) this._schedule = undefined;
     this._reasons = this._message = undefined;
-    this._activityAt = 0;
     this._filtering = true;
     this._chooseNone();
   }
@@ -1333,98 +1332,6 @@ export class FairlaneUi extends Element {
     return true;
   }
 }
-
-/**
- * A button of the head. A narrow page has room for its picture only.
- * @param {string} does @param {string} action @param {string} label @param {string} look @param {string} path
- */
-const tool = (does, action, label, look, path) => html`
-  <button
-    type="button"
-    class="tool ${look}"
-    data-do="${does}"
-    data-action="${action}"
-    aria-label="${label}"
-  >
-    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="${path}" /></svg>
-    <span>${label}</span>
-  </button>
-`;
-
-/** @param {View} view */
-const frame = (view) => html`
-  <header class="top">
-    <slot name="brand"></slot>
-    <nav class="tabs" aria-label="Fairlane">
-      ${view.sections.map(
-        (section) => html`
-          <button
-            type="button"
-            data-do="openSection"
-            data-section="${section}"
-            ${view.section === section ? html`aria-current="page"` : ""}
-          >
-            ${section.charAt(0).toUpperCase() + section.slice(1)}
-          </button>
-        `,
-      )}
-    </nav>
-    <p class="fresh">
-      ${
-        view.loadedAt &&
-        html`<span class="age ${view.live ? "live" : ""}"
-          >Updated ${at(new Date(view.loadedAt).toISOString(), "ago")}</span
-        >`
-      }
-      <button
-        type="button"
-        class="icon keys-help"
-        data-do="ask"
-        data-action="keys"
-        aria-label="Keys"
-      >
-        ?
-      </button>
-      <button type="button" class="icon" data-do="reload" aria-label="Reload">
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5V5h-2.5" />
-        </svg>
-      </button>
-      ${
-        view.section === "jobs" &&
-        view.canRun &&
-        tool("askAboutSchedules", "run_schedule", "Run a job…", "", "M5 3.5v9l7.5-4.5Z")
-      }
-      ${
-        view.section === "schedules" &&
-        view.canAdd &&
-        tool("askAboutSchedules", "add_schedule", "Add times…", "", "M8 3.5v9M3.5 8h9")
-      }
-      ${
-        view.section === "jobs" &&
-        view.canCleanUp &&
-        tool(
-          "ask",
-          "clean_up",
-          "Clean up…",
-          "quiet",
-          "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5",
-        )
-      }
-    </p>
-  </header>
-  ${view.error && html`<p class="notice bad" role="alert">${view.error}</p>`}
-  ${
-    view.message &&
-    !(view.job || view.schedule) &&
-    html`<p class="notice" role="status">${view.message}</p>`
-  }
-  <div class="content" data-key="${view.section}">
-    ${view.section === "jobs" && jobsView(view)}
-    ${view.section === "schedules" && schedulesView(view)}
-    ${view.section === "workers" && workersView(view)}
-  </div>
-`;
 
 if (globalThis.customElements && !customElements.get("fairlane-ui")) {
   customElements.define("fairlane-ui", FairlaneUi);
