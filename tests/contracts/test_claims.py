@@ -334,6 +334,26 @@ async def test_reclaimed_job_is_reported_even_when_the_next_one_fails(
     assert reports == [(first, JobState.FAILED), (second, JobState.FAILED)]
 
 
+@pytest.mark.engine("postgres", "mysql", "sqlserver")
+async def test_lost_job_in_a_transaction_that_hangs_holds_up_no_other_work(
+    store: JobStore, database: Database, clock: ManualClock
+) -> None:
+    """A worker may freeze while it renews its leases. SQLite has one writer at a time."""
+    held, free = [await add(store) for _ in range(2)]
+    for job_id in (held, free):
+        await claim(store, job_id)
+    clock.advance(LEASE)
+    frozen = await database.begin()
+    try:
+        renewal = ("UPDATE fairlane_jobs SET revision = revision + 1 WHERE id = '", held, "'")
+        await frozen.run("".join(renewal))
+        assert await store.reclaim(limit=10) == [free]
+        await frozen.rollback()
+    finally:
+        await frozen.close()
+    assert await store.reclaim(limit=10) == [held]
+
+
 async def test_tenant_limit_holds_across_workers(store: JobStore, other_store: JobStore) -> None:
     jobs = [await add(store) for _ in range(6)]
     claims = await asyncio.gather(

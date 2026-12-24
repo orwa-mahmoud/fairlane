@@ -206,6 +206,22 @@ def due_jobs(*, hint: str = "", lock: str = "") -> str:
     return "".join(parts)
 
 
+def lost_job(*, hint: str = "", lock: str = "") -> str:
+    """Build the query that locks one attempt whose lease has expired.
+
+    Databases with row locks pass over a job that another transaction holds. Its worker may hang in
+    the middle of a renewal, and whoever waited for that could start no other job meanwhile.
+    """
+    parts = (
+        "SELECT sequence FROM fairlane_jobs",
+        hint,
+        " WHERE id = ? AND state = 'running' AND lease_owner = ? AND generation = ?"
+        " AND lease_expires_at <= ?",
+        lock,
+    )
+    return "".join(parts)
+
+
 def limited_tenants(*, hint: str = "", lock: str = "") -> str:
     """Build the query that locks tenants, so that claims count their running jobs in turn.
 
@@ -254,6 +270,7 @@ class SqlStore(
     """Finds jobs to claim. Databases with row locks skip a job another worker is claiming."""
     held_jobs: ClassVar[str] = held_jobs()
     due_jobs: ClassVar[str] = due_jobs()
+    lost_job: ClassVar[str] = lost_job()
     limited_tenants: ClassVar[str] = limited_tenants()
     waiting_tenants: ClassVar[str] = waiting_tenants()
     sqlalchemy_driver: ClassVar[SharedDriver | None] = None
@@ -1017,18 +1034,12 @@ class SqlStore(
         return now, [(job, valid[fence(job)]) for job in jobs if fence(job) in valid]
 
     async def _reclaim(self, job: Job) -> JobState | None:
-        """Take a job back and return its new state, or None when someone else was faster."""
+        """Take a job back and return its new state, or None when someone else has it."""
 
         async def work(session: Session) -> JobState | None:
             now = await self._now(session)
             # Locking the row first keeps a worker that is settling late out of the decision.
-            expired = await session.run(
-                "UPDATE fairlane_jobs SET revision = revision + 1 WHERE id = ?"
-                " AND state = 'running' AND lease_owner = ? AND generation = ?"
-                " AND lease_expires_at <= ?",
-                *fence(job),
-                now,
-            )
+            expired = await session.rows(self.lost_job, *fence(job), now)
             return await self._end_lost(session, job.id, now) if expired else None
 
         return await self._transact(work)

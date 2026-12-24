@@ -60,6 +60,7 @@ from fairlane.infrastructure.persistence.sql_store import (
     group,
     held_jobs,
     limited_tenants,
+    lost_job,
 )
 from fairlane.infrastructure.persistence.sqlalchemy_connection import SharedDriver
 
@@ -243,6 +244,7 @@ class PostgresStore(SqlStore):
     claimable_jobs = claimable_jobs(state="j.state || ''", lock=" FOR UPDATE OF j SKIP LOCKED")
     held_jobs = held_jobs(lock=" FOR UPDATE")
     due_jobs = due_jobs(lock=" FOR UPDATE SKIP LOCKED")
+    lost_job = lost_job(lock=" FOR UPDATE SKIP LOCKED")
     limited_tenants = limited_tenants(lock=" FOR UPDATE")
     # Adding zero keeps PostgreSQL from walking the whole table in order of its primary key, which
     # it prefers when it expects to meet a matching row soon.
