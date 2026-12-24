@@ -169,7 +169,7 @@ read it, pass the `generation` you read. `cancel` then raises `StaleJobError` an
 ```python
 job = await client.get(job_id, tenant="acme")
 ...
-await client.cancel(job.job_id, tenant="acme", generation=job.generation, actor="orla")
+await client.cancel(job.id, tenant="acme", generation=job.generation, actor="orla")
 ```
 
 ## Use the database in a handler
