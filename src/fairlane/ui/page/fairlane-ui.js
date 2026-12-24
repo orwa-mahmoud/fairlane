@@ -163,6 +163,8 @@ export class FairlaneUi extends Element {
   _content;
   /** @type {Question | undefined} */
   _question;
+  /** The job that a schedule has just run, to show it. @type {Pick<Job, "id" | "tenant"> | undefined} */
+  _ran;
   /** @type {string | undefined} */
   _message;
   /** Why something that was clicked did not work. @type {string | undefined} */
@@ -1210,10 +1212,7 @@ export class FairlaneUi extends Element {
     await this.reload();
   }
 
-  /**
-   * Do something that can fail, and say so on the page. Returns whether it failed.
-   * @param {() => Promise<unknown>} work
-   */
+  /** Do something that can fail, and say so on the page. @param {() => Promise<unknown>} work */
   async _try(work) {
     try {
       await work();
@@ -1223,7 +1222,6 @@ export class FairlaneUi extends Element {
       this._error = error.message;
     }
     this._draw();
-    return this._error !== undefined;
   }
 
   /** @param {Event} event */
