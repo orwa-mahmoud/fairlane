@@ -324,6 +324,7 @@ export class FairlaneUi extends Element {
       ]);
       this._schedules = schedules;
       this._see(schedules);
+      if (this._wantedSchedule) this._openWantedSchedule();
       return;
     }
     const query = this._query();
@@ -861,10 +862,15 @@ export class FairlaneUi extends Element {
   async _openWanted() {
     const id = this._wantedJob;
     const shown = this._jobs?.find((job) => job.id === id);
-    this._wantedJob = "";
-    if (shown) return this._open(shown);
+    if (shown) {
+      this._wantedJob = "";
+      return this._open(shown);
+    }
     await this._try(async () => {
       const { jobs } = await this._request("jobs", { query: { ...this._scope(), id } });
+      if (this._wantedJob !== id) return;
+      // Only an answer ends the search, so the next load tries again after a failure.
+      this._wantedJob = "";
       if (this._job) return;
       if (jobs.length === 0) {
         throw new RequestError(
@@ -874,6 +880,16 @@ export class FairlaneUi extends Element {
       }
       this._open(jobs[0]);
     });
+    this._keepAddress(false);
+  }
+
+  /** Open the schedule that the address names. The list has every schedule. */
+  _openWantedSchedule() {
+    const key = this._wantedSchedule;
+    this._wantedSchedule = "";
+    this._openSchedule(key);
+    if (this._schedule) return;
+    this._error = "The schedule in the address does not exist, or you may not see it.";
     this._keepAddress(false);
   }
 
