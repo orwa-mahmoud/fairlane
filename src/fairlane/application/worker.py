@@ -319,6 +319,7 @@ class WorkerRunner:
         context = JobContext(job, self)
         started = time.monotonic()
         outcome = JobEvent.LEASE_LOST
+        settlement = None
         try:
             definition = self._registry.resolve(submission.kind, submission.payload_version)
             executor = self._executors[definition.options.profile]
@@ -332,7 +333,8 @@ class WorkerRunner:
             reason = self._stop_reasons.get(job.id, StopReason.SHUTDOWN)
             self._make_room(job)
             if reason is not StopReason.LEASE_LOST:
-                settlement = _settlement_when_stopped(reason, context)
+                # Work that had ended is not repeated because its outcome is still being stored.
+                settlement = settlement or _settlement_when_stopped(reason, context)
                 if stored := await self._settle(job, settlement):
                     outcome = EVENT_OF_STATE[stored.state]
             raise

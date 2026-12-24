@@ -2,7 +2,7 @@
 
 import asyncio
 import sqlite3
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
 from enum import StrEnum
 from typing import Any
 
@@ -22,12 +22,14 @@ from fairlane import (
     Settings,
     Worker,
 )
+from fairlane.domain.jobs.ports import Settlement
 from fairlane.domain.jobs.registration import JobDefinition
 from fairlane.errors import (
     EffectNotAppliedError,
     InvalidTransitionError,
     JobFailedError,
     StaleJobError,
+    StoreError,
     UncertainOutcomeError,
 )
 from support.databases import Database, SqliteDatabase
@@ -455,6 +457,38 @@ async def test_outcome_survives_a_short_database_outage(
         blocker.rollback()
         blocker.close()
         job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
+
+
+async def test_work_that_ended_is_not_repeated_when_its_worker_stops_during_an_outage(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = JobRegistry()
+    settle = client.store.settle
+    refusals = 0
+    draining = True
+
+    async def handler(context: JobContext) -> None: ...
+
+    async def refuse(endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
+        nonlocal refusals
+        if draining:
+            refusals += 1
+            raise StoreError("The database cannot be reached.")
+        return await settle(endings)
+
+    monkeypatch.setattr(client.store, "settle", refuse)
+    submitted = await client.enqueue(define(jobs, handler), Message("a"), tenant="acme")
+    worker = Worker(client, jobs, settings=own(client, lease_seconds=30.0))
+    run = asyncio.create_task(worker.run())
+    await eventually(lambda: refusals > 1)
+    run.cancel()  # As the end of the drain time does.
+    await asyncio.sleep(0)
+    draining = False
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    job = await client.get(submitted.job_id, tenant="acme")
+    assert job is not None
     assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
 
 
