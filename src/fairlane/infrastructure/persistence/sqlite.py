@@ -68,6 +68,10 @@ class SqliteStore(SqlStore):
         self._owns_pool = owns_pool
 
     @override
+    def _begins_with(self, column: str, text: str) -> tuple[str, str]:
+        return f"INSTR({column}, ?) = 1", text  # LIKE takes a small letter for a capital one.
+
+    @override
     async def listen(self, wake: Callable[[], None]) -> None:
         """Return at once: SQLite has no notifications, so other processes poll."""
 

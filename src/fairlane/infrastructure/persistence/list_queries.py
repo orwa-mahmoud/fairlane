@@ -17,7 +17,6 @@ from fairlane.infrastructure.persistence.sql_base import (
     for_tenant,
     micros,
     only,
-    starting_with,
 )
 from fairlane.infrastructure.persistence.stored_jobs import stored_job
 
@@ -245,6 +244,11 @@ class ListQueries(SqlBase):
         found: int = rows[0]["jobs"]
         return found
 
+    def _begins_with(self, column: str, text: str) -> tuple[str, str]:
+        """Return the condition that a column begins with exactly this text, and its value."""
+        pattern = "".join(f"!{sign}" if sign in "!%_[" else sign for sign in text)
+        return f"{column} LIKE ? ESCAPE '!'", pattern + "%"
+
     def _each_state(
         self,
         query: JobQuery,
@@ -264,8 +268,9 @@ class ListQueries(SqlBase):
             error_code=query.error_code,
         )
         if query.error is not None:
-            condition += " AND error LIKE ? ESCAPE '!'"
-            chosen.append(starting_with(query.error))
+            begins, wanted = self._begins_with("error", query.error)
+            condition += f" AND {begins}"
+            chosen.append(wanted)
         submitted, moments = _submitted(query.since, query.until)
         bounds = "".join(
             (
