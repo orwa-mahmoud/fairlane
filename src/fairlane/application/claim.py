@@ -201,7 +201,14 @@ class Intake:
                 last_started |= view.last_started
             else:
                 cut = True
-        return replace(view, candidates=tuple(found.values()), last_started=last_started, cut=cut)
+        return ReadyWork(
+            now=view.now,
+            candidates=tuple(found.values()),
+            running=view.running,
+            last_started=last_started,
+            next_due_at=view.next_due_at,
+            cut=cut,
+        )
 
     def _held(
         self, found: Collection[Candidate], running: Mapping[Scope, Resources]
@@ -213,7 +220,8 @@ class Intake:
         tenants = {tenant for tenant, _ in running} | self._rules.failing
         rules = self._rules.of({candidate.tenant for candidate in found} | tenants)
         limits = TenantLimits(rules, running)
-        usable, stuck = 0, dict[str | None, None]()
+        usable = 0
+        stuck: dict[str | None, None] = {}
         for candidate in found:
             job = candidate.tenant, candidate.lane, candidate.demand
             if limits.wait(*job) is None:

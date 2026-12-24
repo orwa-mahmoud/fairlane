@@ -205,7 +205,7 @@ function inUse({ mode, running, used, usable, compute, memory_in_use: memory }) 
   const most = compute.most && share(compute.most, usable);
   if (mode === "fifo") {
     return html`
-      ${load("Jobs", used.tasks, usable.tasks, number, "jobs")}
+      ${load("Jobs", "jobs", number, used.tasks, usable.tasks)}
       ${
         compute.most &&
         html`<span class="aside">
@@ -216,8 +216,8 @@ function inUse({ mode, running, used, usable, compute, memory_in_use: memory }) 
   }
   return html`
     <span class="loads">
-      ${load("CPU", used.cpu_millicores, usable.cpu_millicores, cores, "cores")}
-      ${load("Memory", used.memory_mib, usable.memory_mib, gigabytes, "GB")}
+      ${load("CPU", "cores", cores, used.cpu_millicores, usable.cpu_millicores)}
+      ${load("Memory", "GB", gigabytes, used.memory_mib, usable.memory_mib)}
     </span>
     <span class="aside">
       ${number(running)} ${running === 1 ? "job" : "jobs"}${
@@ -277,10 +277,10 @@ const cores = (millicores) => number(Math.round(millicores / 100) / 10);
 const gigabytes = (mib) => number(Math.round((mib / 1024) * 10) / 10);
 
 /**
- * @param {string} name @param {number | undefined} used @param {number | undefined} usable
- * @param {(amount: number) => string} written @param {string} unit
+ * @param {string} name @param {string} unit @param {(amount: number) => string} written
+ * @param {number | undefined} used @param {number | undefined} usable
  */
-const load = (name, used = 0, usable = 0, written, unit) => html`
+const load = (name, unit, written, used = 0, usable = 0) => html`
   <span class="load">
     <progress max="${usable}" value="${used}" aria-label="${name} in use"></progress>
     <span>${written(used)} of ${written(usable)} ${unit}</span>

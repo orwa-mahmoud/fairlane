@@ -49,7 +49,7 @@ class LimitedMemory:
         """Return the bytes in use, without what the system frees by itself."""
         used = int((self.folder / self.files.in_use).read_text())
         lines = (self.folder / "memory.stat").read_text().splitlines()
-        amounts = dict(line.split() for line in lines)
+        amounts = dict(map(str.split, lines))
         for name in self.files.freed_when_needed:
             if name not in amounts:
                 raise ValueError(f"{self.folder / 'memory.stat'} has no line {name}")

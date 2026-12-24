@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from fairlane.application.own_order import Pick
 from fairlane.application.wakeup import WakeSignal
-from fairlane.application.worker import WorkerRunner, WorkerTiming
+from fairlane.application.worker import WorkerOptions, WorkerRunner
 from fairlane.bootstrap.server import fit_to_server, watch_memory
 from fairlane.configuration.settings import Settings
 from fairlane.domain.events import Observer
@@ -90,20 +90,20 @@ class Worker:
             capacity=self._capacity,
             policy=policy or SchedulingPolicy(),
             pick=pick,
-            timing=WorkerTiming(
+            options=WorkerOptions(
                 lease_seconds=chosen.lease_seconds,
                 poll_seconds=chosen.poll_seconds,
                 drain_seconds=chosen.drain_seconds,
                 report_seconds=chosen.report_seconds,
+                max_result_bytes=chosen.max_payload_bytes,
+                keep_error_messages=chosen.keep_error_messages,
+                jobs_ahead=chosen.jobs_ahead,
             ),
             signal=self._signal,
             transport=client.transport,
             observers=observers,
             name=self.name,
-            jobs_ahead=chosen.jobs_ahead,
             memory=watch_memory(chosen, worker=self.name),
-            max_result_bytes=chosen.max_payload_bytes,
-            keep_error_messages=chosen.keep_error_messages,
             executors=executors,
         )
         self._warn_of_jobs_too_large(registry)

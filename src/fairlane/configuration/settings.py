@@ -102,19 +102,7 @@ class Settings:
 
     def __post_init__(self) -> None:
         for each in fields(self):
-            value = getattr(self, each.name)
-            if each.metadata == _SWITCH:
-                if type(value) is not bool:
-                    raise ConfigurationError(f"{each.name} must be True or False.")
-                continue
-            optional = value is None or (type(value) is int and value == each.default == 0)
-            if each.metadata == _TEXT or optional or _is_auto(each, value):
-                continue
-            allowed = (int,) if _is_whole(each) else (int, float)
-            if type(value) not in allowed or not is_positive(value):
-                raise ConfigurationError(
-                    f"{each.name} must be {_kind(each)} greater than zero{_or_auto(each)}."
-                )
+            _require_usable(each, getattr(self, each.name))
         # Refuses amounts and lanes that do not fit together.
         capacity = self.for_server(_ANY_SERVER).capacity
         if self.pause_above_memory is not None:
@@ -179,6 +167,22 @@ class Settings:
             if text is not None:
                 values[each.name] = _read(each, text)
         return cls(**(values | overrides))
+
+
+def _require_usable(setting: Field[Any], value: Any) -> None:
+    """Refuse a value of the wrong type, and a number that is not greater than zero."""
+    if setting.metadata == _SWITCH:
+        if type(value) is not bool:
+            raise ConfigurationError(f"{setting.name} must be True or False.")
+        return
+    optional = value is None or (type(value) is int and value == setting.default == 0)
+    if setting.metadata == _TEXT or optional or _is_auto(setting, value):
+        return
+    allowed = (int,) if _is_whole(setting) else (int, float)
+    if type(value) not in allowed or not is_positive(value):
+        raise ConfigurationError(
+            f"{setting.name} must be {_kind(setting)} greater than zero{_or_auto(setting)}."
+        )
 
 
 def _read(setting: Field[Any], text: str) -> str | float | bool:

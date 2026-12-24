@@ -91,7 +91,7 @@ async def settings_to_name(session: Session) -> tuple[str, ...] | None:
     if not rows[0]["has_tables"]:
         return None
     options = [_stored(row) for row in rows if row["polname"] is not None]
-    return tuple({each["setting"] for each in options if not each["unset_means_all"]})
+    return tuple(dict.fromkeys(e["setting"] for e in options if not e["unset_means_all"]))
 
 
 async def _require_guardable(session: Session, user: str, tables: list[str]) -> None:

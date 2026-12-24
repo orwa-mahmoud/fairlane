@@ -2,7 +2,6 @@
 
 from abc import abstractmethod
 from collections.abc import Sequence
-from dataclasses import replace
 from itertools import groupby
 from typing import ClassVar, Final
 
@@ -81,14 +80,16 @@ class TenantQueries(SqlBase):
         jobs, steps = await self._delete_jobs(tenant)
         await self._stop_running(tenant, action)
         ended_jobs, ended_steps = await self._delete_jobs(tenant)
-        deleted = TenantDeletion(
+        history = await self._delete_history(tenant)
+        keys = await self._delete_keys(tenant)
+        return TenantDeletion(
             jobs=jobs + ended_jobs,
             steps=steps + ended_steps,
-            history=await self._delete_history(tenant),
-            keys=await self._delete_keys(tenant),
+            history=history,
+            keys=keys,
             schedules=schedules,
+            left=await self._forget_tenant(tenant),
         )
-        return replace(deleted, left=await self._forget_tenant(tenant))
 
     async def _delete_schedules(self, tenant: str) -> int:
         async def work(session: Session) -> int:

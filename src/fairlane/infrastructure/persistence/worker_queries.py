@@ -149,6 +149,7 @@ def _document(report: WorkerReport) -> dict[str, Any]:
 def _report(
     name: str, document: dict[str, Any], rules: Mapping[str | None, TenantRule | None]
 ) -> WorkerReport:
+    memory = document.get("memory")
     return WorkerReport(
         name=name,
         running=document["running"],
@@ -163,7 +164,7 @@ def _report(
             (kind, version): Resources(**(demand[0] if demand else {}))
             for kind, version, *demand in document["kinds"]
         },
-        memory=MemoryInUse(**memory) if (memory := document.get("memory")) else None,
+        memory=MemoryInUse(**memory) if memory else None,
     )
 
 
