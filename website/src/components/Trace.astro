@@ -23,7 +23,7 @@ const summary =
     {companies.map(({ tenant, name }) => <li><i class={tenant}></i>{name}</li>)}
   </ul>
 
-  <div class="plot live" data-trace role="img" aria-label={summary}>
+  <div class="plot live" style={`--length: ${seconds}s`} data-trace role="img" aria-label={summary}>
     {
       lanes.map((lane) => (
         <div class="lane">
@@ -195,11 +195,11 @@ const summary =
     }
 
     .live .jobs {
-      animation: reveal 8s linear var(--begin);
+      animation: reveal var(--length) linear var(--begin);
     }
 
     .live .now {
-      animation: move 8s linear var(--begin);
+      animation: move var(--length) linear var(--begin);
     }
 
     .live.again {
