@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from datetime import datetime
 from types import TracebackType
-from typing import Any, Self
+from typing import Self
 
 from fairlane.application.changes import ChangeWatch
 from fairlane.application.wakeup import WakeSignal, WakeTransport
@@ -35,7 +35,7 @@ from fairlane.domain.jobs.ports import (
     PageQuery,
     Submitted,
 )
-from fairlane.domain.jobs.registration import JobDefinition
+from fairlane.domain.jobs.registration import JobKind
 from fairlane.domain.jobs.retention import Cleanup, Retention
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
@@ -98,7 +98,7 @@ class Client:
 
     async def enqueue[PayloadT](
         self,
-        job: JobDefinition[PayloadT, Any],
+        job: JobKind[PayloadT],
         payload: PayloadT,
         *,
         tenant: str | None = None,
@@ -112,6 +112,8 @@ class Client:
         wait_for_key: bool = True,
     ) -> Submitted:
         """Store one job and return its identity.
+
+        ``job`` is a registered handler, or a kind that ``JobRegistry.describe`` returned.
 
         ``owner`` names the user the job is started for, so that ``jobs`` can list them. Use an
         id of yours, not a name or an address.
@@ -429,7 +431,7 @@ class Client:
 
     async def schedule[PayloadT](
         self,
-        job: JobDefinition[PayloadT, Any],
+        job: JobKind[PayloadT],
         payload: PayloadT,
         *,
         name: str,
@@ -584,7 +586,7 @@ class Client:
 
     def _submission[PayloadT](
         self,
-        job: JobDefinition[PayloadT, Any],
+        job: JobKind[PayloadT],
         payload: PayloadT,
         *,
         tenant: str | None,

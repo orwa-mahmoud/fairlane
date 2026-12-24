@@ -63,12 +63,18 @@ class JobOptions:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class JobDefinition[PayloadT, ResultT]:
-    """A registered job: its options, its handler and its payload and result types."""
+class JobKind[PayloadT]:
+    """What a process needs to submit a job: its options and its payload type."""
 
     options: JobOptions
-    handler: AsyncHandler[PayloadT, ResultT] | ComputeHandler[PayloadT, ResultT]
     payloads: Codec[PayloadT] = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class JobDefinition[PayloadT, ResultT](JobKind[PayloadT]):
+    """A kind of job with its handler and its result type."""
+
+    handler: AsyncHandler[PayloadT, ResultT] | ComputeHandler[PayloadT, ResultT]
     results: Codec[ResultT] = field(repr=False)
 
     @property
@@ -84,7 +90,7 @@ class JobRegistry:
     """
 
     def __init__(self) -> None:
-        self._definitions: dict[tuple[str, int], JobDefinition[Any, Any]] = {}
+        self._kinds: dict[tuple[str, int], JobKind[Any]] = {}
         self._operations: dict[str, Operation[..., Any]] = {}
 
     def job[PayloadT](
@@ -108,6 +114,42 @@ class JobRegistry:
         ``def handler(context, payload)`` and runs in a child process. Define compute jobs at
         the top level of an importable module, where the child can find them.
         """
+        described = self.describe(
+            kind,
+            payload,
+            version=version,
+            profile=profile,
+            lane=lane,
+            priority=priority,
+            cpu_millicores=cpu_millicores,
+            memory_mib=memory_mib,
+            max_attempts=max_attempts,
+            retry=retry,
+            timeout_seconds=timeout_seconds,
+        )
+        return self.handles(described)
+
+    def describe[PayloadT](
+        self,
+        kind: str,
+        payload: type[PayloadT],
+        *,
+        version: int = 1,
+        profile: Profile = Profile.IO,
+        lane: str = Lane.STANDARD.value,
+        priority: int = 0,
+        cpu_millicores: int | None = None,
+        memory_mib: int | None = None,
+        max_attempts: int = 3,
+        retry: RetryPolicy = DEFAULT_RETRY,
+        timeout_seconds: float | None = None,
+    ) -> JobKind[PayloadT]:
+        """Describe a kind of job without its handler.
+
+        A process can submit the result without loading the code that runs it. The worker adds
+        its handler with ``handles``, so what the job needs is written once. A worker that has no
+        handler for a described kind leaves its jobs to others.
+        """
         options = JobOptions(
             kind=kind,
             version=version,
@@ -120,30 +162,52 @@ class JobRegistry:
             retry=retry,
             timeout_seconds=timeout_seconds,
         )
-        return Registration(self, payload, options)
+        _require_valid(options)
+        if not is_dataclass(payload):
+            raise ConfigurationError(f"The payload of job {kind!r} must be a dataclass.")
+        if (kind, version) in self._kinds:
+            raise _already_registered(options)
+        described: JobKind[PayloadT] = JobKind(options=options, payloads=Codec(payload))
+        self._kinds[kind, version] = described
+        return described
+
+    def handles[PayloadT](self, kind: JobKind[PayloadT]) -> "Registration[PayloadT]":
+        """Register the decorated handler for a kind that ``describe`` returned.
+
+        The kind may come from another registry. This one then knows it too.
+        """
+        return Registration(self, kind)
+
+    def kind(self, name: str, version: int) -> JobKind[Any]:
+        """Return a kind that this process can submit, with or without a handler."""
+        found = self._kinds.get((name, version))
+        if found is None:
+            raise self._unknown(name, version)
+        return found
 
     def resolve(self, kind: str, version: int) -> JobDefinition[Any, Any]:
-        """Return the handler for a stored job, or say what this process can handle."""
-        definition = self._definitions.get((kind, version))
-        if definition is None:
-            versions = sorted(v for k, v in self._definitions if k == kind)
-            raise UnknownJobError(kind, version, tuple(versions))
-        return definition
+        """Return the handler for a stored job, or say what this process knows."""
+        found = self.kind(kind, version)
+        if not isinstance(found, JobDefinition):
+            raise self._unknown(kind, version)
+        return found
+
+    def _unknown(self, kind: str, version: int) -> UnknownJobError:
+        return UnknownJobError(kind, version, tuple(sorted(v for k, v in self._kinds if k == kind)))
 
     def kinds_for(self, profiles: Collection[Profile]) -> tuple[tuple[str, int], ...]:
         """Return the kinds and payload versions whose handlers use one of ``profiles``."""
-        return tuple(
-            sorted(
-                key
-                for key, definition in self._definitions.items()
-                if definition.options.profile in profiles
-            )
-        )
+        return tuple(sorted((o.kind, o.version) for o in self.options if o.profile in profiles))
 
     @property
     def options(self) -> tuple[JobOptions, ...]:
-        """The options of every registered job."""
-        return tuple(definition.options for definition in self._definitions.values())
+        """The options of every job that has a handler."""
+        return tuple(k.options for k in self._kinds.values() if isinstance(k, JobDefinition))
+
+    @property
+    def without_handler(self) -> tuple[JobOptions, ...]:
+        """The options of every job that is only described."""
+        return tuple(k.options for k in self._kinds.values() if not isinstance(k, JobDefinition))
 
     def runnable(self, capacity: Capacity, profiles: Collection[Profile]) -> tuple[JobOptions, ...]:
         """Return the jobs that a worker could run if it had nothing else to do."""
@@ -157,8 +221,9 @@ class JobRegistry:
 
     @property
     def demands(self) -> tuple[tuple[str, str, Resources], ...]:
-        """The kind, lane and resources of every registered job."""
-        return tuple((options.kind, options.lane, options.demand) for options in self.options)
+        """The kind, lane and resources of every registered job, with or without a handler."""
+        every = (kind.options for kind in self._kinds.values())
+        return tuple((options.kind, options.lane, options.demand) for options in every)
 
     def reads(self, name: str) -> "OperationRegistration":
         """Register a function that reads through a connection it is lent."""
@@ -180,41 +245,22 @@ class JobRegistry:
             raise ConfigurationError(f"No operation is registered as {name!r}.")
         return self._operations[name]
 
-    def add(self, definition: JobDefinition[Any, Any]) -> None:
-        """Accept a definition once its options make a valid submission."""
+    def add(self, definition: JobDefinition[Any, Any], *, to: JobKind[Any]) -> None:
+        """Accept the handler of a kind that has none in this registry."""
         options = definition.options
-        JobSubmission(
-            tenant="registration",
-            kind=options.kind,
-            payload="",
-            payload_version=options.version,
-            priority=options.priority,
-            lane=options.lane,
-            max_attempts=options.max_attempts,
-        )
-        stated = [a for a in (options.cpu_millicores, options.memory_mib) if a is not None]
-        if len(stated) == 1 or any(type(amount) is not int or amount < 1 for amount in stated):
-            raise ConfigurationError(
-                f"Job {options.kind!r} must state cpu_millicores and memory_mib together, "
-                "each as a whole number of at least 1."
-            )
-        if options.timeout_seconds is not None and not is_positive(options.timeout_seconds):
-            raise ConfigurationError(f"Job {options.kind!r} needs a timeout greater than zero.")
         key = (options.kind, options.version)
-        if key in self._definitions:
-            raise ConfigurationError(
-                f"Job {options.kind!r} version {options.version} is already registered."
-            )
-        self._definitions[key] = definition
+        known = self._kinds.get(key)
+        if known is not None and (known is not to or isinstance(known, JobDefinition)):
+            raise _already_registered(options)
+        self._kinds[key] = definition
 
 
 class Registration[PayloadT]:
-    """The decorator returned by ``JobRegistry.job``."""
+    """The decorator returned by ``JobRegistry.job`` and ``JobRegistry.handles``."""
 
-    def __init__(self, registry: JobRegistry, payload: type[PayloadT], options: JobOptions) -> None:
+    def __init__(self, registry: JobRegistry, kind: JobKind[PayloadT]) -> None:
         self._registry = registry
-        self._payload = payload
-        self._options = options
+        self._kind = kind
 
     @overload
     def __call__[ResultT](
@@ -227,14 +273,12 @@ class Registration[PayloadT]:
     ) -> JobDefinition[PayloadT, ResultT]: ...
 
     def __call__(self, handler: Callable[..., Any]) -> JobDefinition[PayloadT, Any]:
-        options = self._options
+        options = self._kind.options
         if inspect.iscoroutinefunction(handler) != (options.profile is Profile.IO):
             raise ConfigurationError(
                 f"Job {options.kind!r} needs an async handler for the io profile "
                 "and a plain function for the compute profile."
             )
-        if not is_dataclass(self._payload):
-            raise ConfigurationError(f"The payload of job {options.kind!r} must be a dataclass.")
         hints = get_type_hints(handler)
         if "return" not in hints:
             raise ConfigurationError(
@@ -243,10 +287,10 @@ class Registration[PayloadT]:
         definition: JobDefinition[PayloadT, Any] = JobDefinition(
             options=options,
             handler=handler,
-            payloads=Codec(self._payload),
+            payloads=self._kind.payloads,
             results=Codec(hints["return"]),
         )
-        self._registry.add(definition)
+        self._registry.add(definition, to=self._kind)
         return definition
 
 
@@ -274,3 +318,30 @@ class OperationRegistration:
         )
         self._registry.add_operation(operation)
         return operation
+
+
+def _require_valid(options: JobOptions) -> None:
+    """Refuse options that could not make a valid submission or that no worker could follow."""
+    JobSubmission(
+        tenant="registration",
+        kind=options.kind,
+        payload="",
+        payload_version=options.version,
+        priority=options.priority,
+        lane=options.lane,
+        max_attempts=options.max_attempts,
+    )
+    stated = [a for a in (options.cpu_millicores, options.memory_mib) if a is not None]
+    if len(stated) == 1 or any(type(amount) is not int or amount < 1 for amount in stated):
+        raise ConfigurationError(
+            f"Job {options.kind!r} must state cpu_millicores and memory_mib together, "
+            "each as a whole number of at least 1."
+        )
+    if options.timeout_seconds is not None and not is_positive(options.timeout_seconds):
+        raise ConfigurationError(f"Job {options.kind!r} needs a timeout greater than zero.")
+
+
+def _already_registered(options: JobOptions) -> ConfigurationError:
+    return ConfigurationError(
+        f"Job {options.kind!r} version {options.version} is already registered."
+    )

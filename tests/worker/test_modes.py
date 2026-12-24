@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 import pytest
 
-from fairlane import Client, JobContext, JobRegistry, Worker
+from fairlane import Client, JobContext, JobRegistry, Resources, Worker
 from fairlane.errors import ConfigurationError
 from support import compute_jobs
 from support.jobs import Message
@@ -110,6 +110,43 @@ async def test_plain_job_passes_calculation_jobs_that_wait_for_their_maximum(
         for job in await client.jobs(tenant="acme"):
             if job.finished_at is None:
                 await client.cancel(job.id, tenant="acme", actor="test")
+
+
+async def test_job_saved_without_its_handler_runs_as_described(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    shared, done = JobRegistry(), list[str]()
+    reply = shared.describe(
+        "reply", Message, lane="replies", priority=5, cpu_millicores=700, memory_mib=300
+    )
+    # A lane that the worker does not have is no concern of a worker without the handler.
+    other = shared.describe("other", Message, lane="elsewhere", version=2)
+    left = await client.enqueue(other, Message("left"), tenant="acme")
+    sent = await client.enqueue(reply, Message("hello"), tenant="acme")
+
+    @shared.handles(reply)
+    async def handle(context: JobContext, payload: Message) -> None:
+        done.append(payload.text)
+
+    with caplog.at_level(logging.WARNING, "fairlane.worker"):
+        async with running(
+            client,
+            shared,
+            lanes="replies",
+            jobs_at_once=None,
+            cpu_millicores=1000,
+            memory_mib=1000,
+        ):
+            job = await finished(client, sent.job_id)
+    waiting = await client.get(left.job_id, tenant="acme")
+
+    assert done == ["hello"]
+    submission = job.submission
+    assert (submission.lane, submission.priority) == ("replies", 5)
+    assert submission.demand == Resources(cpu_millicores=700, memory_mib=300)
+    assert waiting is not None
+    assert waiting.attempts == 0
+    assert len([line for line in caplog.messages if "no handler for other version 2" in line]) == 1
 
 
 def _silent(jobs: JobRegistry) -> None:

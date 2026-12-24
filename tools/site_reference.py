@@ -37,6 +37,7 @@ EXPLAINED_BY: dict[str, tuple[type, ...]] = {
     "Client.enqueue": (JobSubmission,),
     "Client.schedule": (Schedule, Recurrence, JobSubmission),
     "JobRegistry.job": (JobOptions,),
+    "JobRegistry.describe": (JobOptions,),
 }
 """Types whose fields describe the arguments that a method passes on to them."""
 WIDTH = 72

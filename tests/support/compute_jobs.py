@@ -74,6 +74,14 @@ def keyed(context: ComputeContext, order: Order) -> str | None:
     return context.idempotency_key
 
 
+doubled = jobs.describe("double", Order, profile=Profile.COMPUTE)
+
+
+@jobs.handles(doubled)
+def double(context: ComputeContext, order: Order) -> int:
+    return 2 * order.number
+
+
 class DriverUUID(UUID):
     """An id as a database driver returns it."""
 
