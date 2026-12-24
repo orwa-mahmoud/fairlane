@@ -1,10 +1,10 @@
 """Job submissions, payloads and lifecycle rules."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, make_dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from enum import Enum
-from typing import Any
+from enum import Enum, StrEnum
+from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -78,6 +78,23 @@ def test_submission_round_trip_keeps_every_value() -> None:
     assert submission.demand == demand
 
 
+def test_field_that_allows_one_member_of_an_enum_keeps_it() -> None:
+    class Shape(StrEnum):
+        ROUND = "round"
+
+    @dataclass
+    class Ball:
+        shape: Literal[Shape.ROUND]
+        sent_by: Literal[Channel.CHAT, None]
+
+    codec = Codec(Ball)
+    decoded = codec.decode(codec.encode(Ball(Shape.ROUND, Channel.CHAT), max_bytes=LIMIT))
+    assert (decoded.shape, decoded.sent_by) == (Shape.ROUND, Channel.CHAT)
+    assert isinstance(decoded.shape, Shape)
+    with pytest.raises(InvalidPayloadError, match=r"value\.sent_by"):
+        codec.decode('{"shape": "round", "sent_by": "email"}')
+
+
 def test_equal_payloads_encode_identically() -> None:
     """Replay detection compares encoded payloads."""
 
@@ -131,15 +148,14 @@ def test_id_as_text_is_refused() -> None:
         Codec(Attachment).encode(Attachment(text, 1.5), max_bytes=LIMIT)
 
 
-def test_unsupported_payload_type_fails_at_registration() -> None:
-    @dataclass
-    class Unsafe:
-        callback: object
+@pytest.mark.parametrize(("hint", "named"), [(object, "object"), (Literal[b"raw"], "raw")])
+def test_unsupported_payload_type_fails_at_registration(hint: Any, named: str) -> None:
+    unsafe = make_dataclass("Unsafe", [("content", hint)])
 
-    async def handle(context: JobContext, payload: Unsafe) -> None: ...
+    async def handle(context: JobContext, payload: Any) -> None: ...
 
-    with pytest.raises(ConfigurationError, match="object"):
-        JobRegistry().job("unsafe", Unsafe)(handle)
+    with pytest.raises(ConfigurationError, match=named):
+        JobRegistry().job("unsafe", unsafe)(handle)
 
 
 def test_unknown_kind_and_version_say_what_is_handled() -> None:

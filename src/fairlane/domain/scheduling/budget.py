@@ -106,10 +106,21 @@ class ResourceLedger:
         unheld = self.capacity.total.cpu_millicores - self.used.cpu_millicores
         if self._cpu_queue[0] != job_id or reservation.cost.cpu_millicores > unheld:
             return False
-        self._cpu_queue.remove(job_id)
-        self._used[reservation.lane] += _cpu(reservation)
-        reservation.cpu_held = True
+        self.retake_cpu(job_id)
         return True
+
+    def retake_cpu(self, job_id: str) -> None:
+        """Count a paused job's CPU again at once, though others may hold it by now.
+
+        A handler goes on without waiting for its turn when a time limit of its own ends the
+        pause. Nothing new starts until the jobs fit the worker again.
+        """
+        if job_id in self._cpu_queue:
+            self._cpu_queue.remove(job_id)
+        reservation = self._reservations[job_id]
+        if not reservation.cpu_held:
+            self._used[reservation.lane] += _cpu(reservation)
+            reservation.cpu_held = True
 
 
 def _held(reservation: _Reservation) -> Resources:

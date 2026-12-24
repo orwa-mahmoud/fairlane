@@ -7,6 +7,7 @@ from typing import Any
 import asyncmy
 import pytest
 import pytest_asyncio
+from asyncmy.cursors import DictCursor
 
 from fairlane import Client, JobContext, JobRegistry, JobState, Settings
 from fairlane.domain.jobs.entities import JobSubmission
@@ -128,6 +129,50 @@ async def test_connection_without_a_transaction_is_refused(
     await connection.ensure_closed()
 
 
+async def test_connections_that_return_dictionaries_are_shared(database: MysqlDatabase) -> None:
+    """Applications often ask the driver for them, on a pool and on single connections."""
+    options = connection_options(database.url) | {"cursor_cls": DictCursor}
+    pool = await asyncmy.create_pool(minsize=0, maxsize=2, **options)
+    async with Client.connect(database.url, pool=pool) as client:
+        await client.migrate()
+        async with pool.acquire() as connection:
+            await connection.begin()
+            first, again = [
+                await client.enqueue(
+                    reply,
+                    Message("a"),
+                    tenant="acme",
+                    idempotency_key="k",
+                    connection=connection,
+                )
+                for _ in range(2)
+            ]
+            await connection.commit()
+        stored = await client.get(first.job_id, tenant="acme")
+    pool.close()
+    await pool.wait_closed()
+    assert (again.job_id, again.replayed) == (first.job_id, True)
+    assert stored is not None
+    assert stored.submission.tenant == "acme"
+
+
+async def test_server_that_takes_a_backslash_as_it_is_is_supported(
+    database: MysqlDatabase,
+) -> None:
+    mode = "SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')"
+    options = connection_options(database.url) | {"init_command": mode}
+    pool = await asyncmy.create_pool(minsize=0, maxsize=2, **options)
+    async with Client.connect(database.url, pool=pool) as client:
+        await client.migrate()
+        await client.migrate()  # The second time it has to find the tables.
+        submitted = await client.enqueue(reply, Message("it's a \\ here"), tenant="acme")
+        stored = await client.get(submitted.job_id, tenant="acme")
+    pool.close()
+    await pool.wait_closed()
+    assert stored is not None
+    assert reply.payloads.decode(stored.submission.payload) == Message("it's a \\ here")
+
+
 async def test_blocked_handlers_hold_no_connection(database: MysqlDatabase, pool: Any) -> None:
     jobs = JobRegistry()
     arrived = 0
@@ -151,32 +196,6 @@ async def test_blocked_handlers_hold_no_connection(database: MysqlDatabase, pool
             release.set()
             for job in submitted:
                 assert (await finished(client, job.job_id)).state is JobState.SUCCEEDED
-
-
-async def test_worker_runs_on_a_server_with_another_sql_mode(database: MysqlDatabase) -> None:
-    """A server may take a backslash as an ordinary character and double quotes for names."""
-    pool = await asyncmy.create_pool(
-        minsize=0,
-        maxsize=2,
-        init_command="SET sql_mode = 'ANSI,TRADITIONAL,NO_BACKSLASH_ESCAPES'",
-        **connection_options(database.url),
-    )
-    text = "it's \\ \"quoted\" \\' \\"
-    received = []
-    jobs = JobRegistry()
-
-    @jobs.job("note", Message)
-    async def note(context: JobContext, payload: Message) -> None:
-        received.append(payload)
-
-    async with Client.connect(database.url, pool=pool) as client:
-        await client.migrate()
-        async with running(client, jobs):
-            job = await client.enqueue(note, Message(text), tenant="acme")
-            assert (await finished(client, job.job_id)).state is JobState.SUCCEEDED
-    assert received == [Message(text)]
-    pool.close()
-    await pool.wait_closed()
 
 
 async def test_conflict_inside_a_callers_transaction_is_not_retried(

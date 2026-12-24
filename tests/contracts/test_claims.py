@@ -1,6 +1,7 @@
 """Claiming, ordering and fencing, on every database."""
 
 import asyncio
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
@@ -30,9 +31,20 @@ LEASE = 30.0
 DONE = Settlement(state=JobState.SUCCEEDED, result="null")
 
 
-async def add(store: JobStore, **options: Any) -> str:
+async def add(store: JobStore, connection: object | None = None, **options: Any) -> str:
     submission = JobSubmission(**({"tenant": "acme", "kind": "reply", "payload": "{}"} | options))
-    return (await store.enqueue(submission)).job_id
+    return (await store.enqueue(submission, connection=connection)).job_id
+
+
+async def add_many(
+    store: JobStore, database: Database, options: Iterable[Mapping[str, Any]]
+) -> list[str]:
+    """Submit many jobs quickly, in one transaction."""
+    transaction = await database.begin()
+    jobs = [await add(store, transaction.connection, **each) for each in options]
+    await transaction.commit()
+    await transaction.close()
+    return jobs
 
 
 async def ready_ids(store: JobStore, work: WorkFilter = EVERYTHING) -> list[str]:
@@ -50,6 +62,19 @@ async def state(store: JobStore, job_id: str) -> JobState:
     job = await store.get(job_id, tenant="acme")
     assert job is not None
     return job.state
+
+
+async def test_jobs_of_very_many_tenants_with_keys_are_found_together(
+    store: JobStore, database: Database
+) -> None:
+    options = [
+        {"tenant": f"{lane}-{number}", "lane": lane, "ordering_key": "chat"}
+        for lane in Lane
+        for number in range(170)
+    ]
+    jobs = await add_many(store, database, options)
+    view = await store.ready(EVERYTHING, room=len(jobs))
+    assert {candidate.job_id for candidate in view.candidates} == set(jobs)
 
 
 async def test_competing_workers_claim_each_job_once(
@@ -406,6 +431,21 @@ async def test_long_and_blocked_conversations_hide_nothing(
     assert len(found) == 4
     assert elsewhere not in found
     assert elsewhere in await ready_ids(store)
+
+
+@pytest.mark.parametrize("work", [EVERYTHING, IN_TURNS])
+async def test_very_many_conversations_in_progress_hide_nothing(
+    store: JobStore, database: Database, work: WorkFilter
+) -> None:
+    keys = [{"ordering_key": f"chat-{number}"} for number in range(1200)]
+    busy = await add_many(store, database, keys)
+    for start in range(0, len(busy), 100):
+        await store.claim(busy[start : start + 100], owner="w", lease_seconds=LEASE)
+    await add_many(store, database, keys)
+    first = await add(store, ordering_key="new", priority=-10)
+    await add(store, ordering_key="new")
+    plain = await add(store)
+    assert await ready_ids(store, work) == [first, plain]
 
 
 async def test_one_job_that_cannot_start_does_not_keep_its_group_waiting(

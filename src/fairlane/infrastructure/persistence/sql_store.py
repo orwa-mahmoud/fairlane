@@ -35,6 +35,7 @@ from fairlane.domain.jobs.policies import (
     FINISHED,
     RESOLVED_STATE,
     require_transition,
+    state_after_attempt,
     state_after_lost_lease,
 )
 from fairlane.domain.jobs.ports import (
@@ -904,9 +905,9 @@ class SqlStore(
             for row in tenants
             if row["last_started_at"]
         }
-        candidates = await self._candidates(session, work, tenants, room)
+        candidates, read_out = await self._candidates(session, work, tenants, room)
         cut = max(Counter(row["lane"] for row in tenants).values(), default=0) >= TENANTS_PER_ROUND
-        return _Found(candidates, last_started, cut)
+        return _Found(candidates, last_started, cut, read_out)
 
     async def _within_limits(
         self,
@@ -1182,13 +1183,14 @@ class SqlStore(
         await session.run_each(_HISTORY_ROW, entries)
 
     async def _move(self, session: Session, job: Job, state: JobState, now: int) -> None:
-        """Finish a job that is not running."""
-        await session.run(
-            "UPDATE fairlane_jobs SET state = ?, finished_at = ?, active_key = NULL WHERE id = ?",
-            state.value,
-            now,
-            job.id,
+        """Finish a job that is not running. One that counts as succeeded has no error left."""
+        no_error = ", error = NULL, error_code = NULL" if state is JobState.SUCCEEDED else ""
+        statement = (
+            "UPDATE fairlane_jobs SET state = ?, finished_at = ?, active_key = NULL",
+            no_error,
+            " WHERE id = ?",
         )
+        await session.run("".join(statement), state.value, now, job.id)
 
     async def _run_again(self, session: Session, job: Job, now: int) -> None:
         """Queue a settled job with a fresh allowance of attempts."""
@@ -1355,6 +1357,8 @@ class _Found(NamedTuple):
     """Since when their tenants have gone without a start."""
     cut: bool
     """Whether there may be tenants that were not looked at."""
+    read_out: Collection[Scope] = ()
+    """The tenants and lanes that have no more jobs than were read."""
 
 
 def _view(
@@ -1367,6 +1371,7 @@ def _view(
         last_started=found.last_started,
         next_due_at=instant(next_due),
         cut=found.cut,
+        read_out=found.read_out,
     )
 
 
@@ -1400,10 +1405,9 @@ def group(job_ids: Sequence[str]) -> tuple[str, ...]:
 
 
 def _ended(job: Job, settlement: Settlement, now: int, *, cancelled: bool) -> _Ended:
-    """Work out what a settlement leaves behind. A cancelled job does not run again."""
-    state, event = settlement.state, EVENT_OF_STATE[settlement.state]
-    if cancelled and state in (JobState.RETRYING, JobState.WAITING):
-        state, event = JobState.CANCELLED, JobEvent.CANCELLED
+    """Work out what a settlement leaves behind."""
+    state = state_after_attempt(settlement.state, cancel_requested=cancelled)
+    event = EVENT_OF_STATE[state]
     return _Ended(
         state=state,
         event=event,

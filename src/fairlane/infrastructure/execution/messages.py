@@ -12,7 +12,7 @@ from fairlane.domain.jobs.failures import MAX_MESSAGE_LENGTH, Failure
 from fairlane.domain.jobs.operations import Access
 from fairlane.infrastructure.execution import wire
 
-ENVELOPE_BYTES = 4096 + 12 * MAX_MESSAGE_LENGTH
+ENVELOPE_BYTES: Final = 4096 + 12 * MAX_MESSAGE_LENGTH
 """Room for the fields around a payload of the largest allowed size.
 
 One of them is the message of an error, in which JSON writes a character with up to 12 bytes.

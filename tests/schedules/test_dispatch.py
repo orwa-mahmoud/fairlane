@@ -1,6 +1,7 @@
 """Submitting the jobs of recurring work, on every database."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -84,6 +85,51 @@ async def test_schedule_that_cannot_run_is_logged_once_until_it_works_again(
     assert await errors_of_three_rounds() == 0
     await write(lose_the_zone)
     assert await errors_of_three_rounds() == 1
+
+
+@pytest.mark.engine("postgres", "mysql")
+async def test_schedule_that_has_to_wait_holds_up_no_other_work(
+    client: Client, database: Database
+) -> None:
+    """An application submits a job with the ordering key of a schedule and commits late."""
+    jobs = JobRegistry()
+    ran: list[str] = []
+
+    @jobs.job("reply", Message)
+    async def handler(context: JobContext, payload: Message) -> None:
+        ran.append(payload.text)
+
+    for name, key in (("blocked", "report"), ("free", None)):
+        await client.schedule(
+            handler,
+            Message(name),
+            name=name,
+            rule="* * * * *",
+            zone="UTC",
+            tenant="acme",
+            ordering_key=key,
+        )
+    earlier = await database.begin()
+    await earlier.run("UPDATE fairlane_schedules SET next_run_at = next_run_at - 60000000")
+    await earlier.commit()
+    await earlier.close()
+    transaction = await database.begin()
+    await client.enqueue(
+        handler,
+        Message("late"),
+        tenant="acme",
+        ordering_key="report",
+        connection=transaction.connection,
+    )
+    async with running(client, jobs):
+        await client.enqueue(handler, Message("other"), tenant="other")
+        try:
+            await eventually(lambda: "other" in ran)
+            assert "blocked" not in ran
+        finally:
+            await transaction.commit()
+            await transaction.close()
+        await eventually(lambda: {"late", "blocked", "free"} <= set(ran))
 
 
 async def test_schedule_without_a_tenant_runs_once_and_apart(
@@ -201,6 +247,22 @@ async def test_cancelled_future_job_never_runs(store: JobStore, clock: ManualClo
     stored = await store.get(job.job_id, tenant="acme")
     assert stored is not None
     assert stored.state is JobState.CANCELLED
+
+
+async def test_schedules_that_cannot_run_do_not_hide_the_others(
+    store: JobStore, clock: ManualClock, database: Database
+) -> None:
+    for number in range(4):
+        await store.put_schedule(replace(hourly(), name=f"report-{number}"))
+    transaction = await database.begin()
+    await transaction.run(
+        "UPDATE fairlane_schedules SET zone = 'Mars/Olympus' WHERE name <> 'report-3'"
+    )
+    await transaction.commit()
+    await transaction.close()
+    clock.advance(HOUR)
+    await store.run_schedules(limit=2)
+    assert hours(await submitted(database, store)) == [1]
 
 
 async def test_worker_runs_a_schedule_and_knows_which_run_it_is(database: Database) -> None:

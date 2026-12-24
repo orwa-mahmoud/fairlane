@@ -50,6 +50,9 @@ RESOLVED_STATE: Final = {
     Resolution.CONTINUE: JobState.WAITING,
 }
 
+LONGEST_RETRY_WAIT_SECONDS: Final = 100 * 365 * 86400.0
+"""A hundred years. A wait that ends after the year 9999 could be stored but not read again."""
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RetryPolicy:
@@ -76,7 +79,14 @@ class RetryPolicy:
         """
         # The exponent is capped because a large one overflows before the cap applies.
         grown = self.first_delay_seconds * self.multiplier ** min(attempt - 1, 64)
-        return min(grown, self.longest_delay_seconds) * (1 - spread / 2)
+        longest = min(self.longest_delay_seconds, LONGEST_RETRY_WAIT_SECONDS)
+        return min(grown, longest) * (1 - spread / 2)
+
+
+def state_after_attempt(ended_as: JobState, *, cancel_requested: bool) -> JobState:
+    """Decide what an attempt leaves its job in. A cancelled job does not run again."""
+    runs_again = ended_as in (JobState.RETRYING, JobState.WAITING)
+    return JobState.CANCELLED if cancel_requested and runs_again else ended_as
 
 
 def state_after_lost_lease(job: Job, *, effect_unconfirmed: bool) -> JobState:

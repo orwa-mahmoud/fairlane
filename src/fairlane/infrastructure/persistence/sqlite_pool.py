@@ -56,7 +56,9 @@ class SqlitePool(BlockingPool[sqlite3.Connection]):
 @contextmanager
 def waiting(connection: sqlite3.Connection, seconds: float) -> Iterator[None]:
     """Change how long a connection waits for other writers, and change it back at the end."""
-    before = connection.execute("PRAGMA busy_timeout").fetchone()[0]
+    cursor = connection.cursor()
+    cursor.row_factory = None  # A caller's connection may have its own row type.
+    before = cursor.execute("PRAGMA busy_timeout").fetchone()[0]
     connection.execute(f"PRAGMA busy_timeout = {int(seconds * 1000)}")
     try:
         yield

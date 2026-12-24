@@ -26,8 +26,9 @@ from fairlane import (
 from fairlane.errors import ConfigurationError
 from support.compute_jobs import (
     Order,
-    Text,
+    Page,
     answer,
+    copy,
     count,
     crash,
     customer_of,
@@ -36,7 +37,6 @@ from support.compute_jobs import (
     hang,
     hoard,
     identify,
-    identify_process,
     inspect,
     jobs,
     keyed,
@@ -48,7 +48,6 @@ from support.compute_jobs import (
     refuse_at_length,
     spin,
     total,
-    translate,
 )
 from support.databases import SqliteDatabase
 from support.processes import is_alive, worker_process
@@ -158,6 +157,30 @@ async def test_error_that_is_no_exception_is_reported_by_its_name(
     assert "index out of bounds" in caplog.text
 
 
+async def test_child_that_died_while_idle_costs_no_attempt(client: Client) -> None:
+    """A system that runs out of memory may end any process."""
+    async with running(client, jobs, compute_max=1):
+        first = await client.enqueue(spin, Order(1), tenant="acme")
+        await finished(client, first.job_id)
+        (idle,) = multiprocessing.active_children()
+        idle.kill()
+        await eventually(lambda: not idle.is_alive())
+        second = await client.enqueue(spin, Order(1), tenant="acme")
+        job = await finished(client, second.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
+
+
+@pytest.mark.parametrize("letter", ["\N{ARABIC LETTER MEEM}", "\N{GRINNING FACE}", '"', "\x7f"])
+async def test_child_takes_and_returns_the_largest_payload(client: Client, letter: str) -> None:
+    room = client.settings.max_payload_bytes - len('{"text":""}')
+    page = Page(letter * (room // len(json.dumps(letter, ensure_ascii=False)[1:-1].encode())))
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(copy, page, tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert job.outcome.error is None
+    assert copy.results.decode(job.outcome.result or "") == page
+
+
 async def test_child_errors_keep_their_meaning(
     client: Client, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -170,6 +193,18 @@ async def test_child_errors_keep_their_meaning(
     assert "compute_jobs.py" in caplog.text
 
 
+async def test_child_that_gives_a_very_long_reason_is_not_tried_again(client: Client) -> None:
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(refuse_at_length, Order(100_000), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts, job.outcome.error_code) == (
+        JobState.FAILED,
+        1,
+        "JobFailedError",
+    )
+    assert (job.outcome.error or "").startswith("JobFailedError: \N{GRINNING FACE}")
+
+
 async def test_long_message_of_an_error_in_a_child_is_kept(client: Client) -> None:
     async with running(client, jobs, compute_max=1, keep_error_messages=True):
         submitted = await client.enqueue(misread, Order(100_000), tenant="acme")
@@ -177,38 +212,6 @@ async def test_long_message_of_an_error_in_a_child_is_kept(client: Client) -> No
     assert job.outcome.error == "ValueError"
     (failed,) = await client.history(job.id, tenant="acme")
     assert failed.message == "\N{GRINNING FACE}" * 999 + "…"
-
-
-async def test_long_reason_of_a_child_arrives_shortened(client: Client) -> None:
-    async with running(client, jobs, compute_max=1):
-        submitted = await client.enqueue(refuse_at_length, Order(200_000), tenant="acme")
-        job = await finished(client, submitted.job_id)
-    assert (job.state, job.attempts) == (JobState.FAILED, 1)
-    assert (job.outcome.error or "").startswith("JobFailedError: page 3: éé")
-
-
-@pytest.mark.parametrize("letter", ["س", '"', "\N{GRINNING FACE}"])
-async def test_text_of_the_largest_size_reaches_a_child_and_comes_back(
-    client: Client, letter: str
-) -> None:
-    room = client.settings.max_payload_bytes - len('{"text":""}')
-    text = Text(letter * (room // len(json.dumps(letter, ensure_ascii=False).encode()[1:-1])))
-    async with running(client, jobs, compute_max=1):
-        submitted = await client.enqueue(translate, text, tenant="acme")
-        job = await finished(client, submitted.job_id)
-    assert job.state is JobState.SUCCEEDED
-    assert translate.results.decode(job.outcome.result or "") == text
-
-
-async def test_idle_child_that_died_costs_no_attempt(client: Client) -> None:
-    async with running(client, jobs, compute_max=1):
-        first = await client.enqueue(identify_process, Order(1), tenant="acme")
-        await finished(client, first.job_id)
-        multiprocessing.active_children()[0].kill()
-        await eventually(lambda: not multiprocessing.active_children())
-        second = await client.enqueue(identify_process, Order(2), tenant="acme")
-        job = await finished(client, second.job_id)
-    assert job.state is JobState.SUCCEEDED
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows sends no SIGTERM")

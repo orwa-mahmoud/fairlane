@@ -1,6 +1,7 @@
 """A handler can end its job in the transaction that makes its change."""
 
 import asyncio
+from contextlib import suppress
 from typing import Any
 
 import pytest
@@ -96,6 +97,38 @@ async def test_a_worker_that_lost_the_job_changes_nothing(
     kept = await client.get(job.job_id, tenant="acme")
     assert kept is not None
     assert kept.state is JobState.RUNNING
+
+
+async def test_a_handler_stops_when_its_lease_ended_during_a_finish_that_failed(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another worker may have the job by then, so the handler must not go on beside it."""
+    jobs = JobRegistry()
+    add = jobs.writes("add-effect")(add_effect)
+    attempts: list[int] = []
+
+    async def fail(*arguments: Any, **keywords: Any) -> None:
+        raise StoreError("The database cannot be reached.")
+
+    async def fail_late(*arguments: Any, **keywords: Any) -> None:
+        await asyncio.sleep(0.8)
+        raise StoreError("The connection broke.")
+
+    monkeypatch.setattr(client.store, "renew", fail)
+    monkeypatch.setattr(client.store, "finish", fail_late)
+
+    @jobs.job("pay", Message, retry=AT_ONCE)
+    async def pay(context: JobContext, payload: Message) -> None:
+        attempts.append(context.attempt)
+        if context.attempt == 1:
+            with suppress(StoreError):
+                await context.finish(add, context.job_id)
+            await asyncio.Event().wait()
+
+    async with running(client, jobs, lease_seconds=0.5, poll_seconds=0.05):
+        job = await client.enqueue(pay, Message("a"), tenant="acme")
+        assert (await finished(client, job.job_id)).state is JobState.SUCCEEDED
+    assert attempts == [1, 2]
 
 
 async def test_a_result_that_cannot_be_stored_undoes_the_change(

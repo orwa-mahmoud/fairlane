@@ -49,6 +49,29 @@ async def test_default_python_connection_joins_its_implicit_transaction(
     assert await client.get(job.job_id, tenant="acme") is not None
 
 
+async def test_connection_that_returns_dictionaries_is_joined(
+    client: Client, database: SqliteDatabase
+) -> None:
+    connection = sqlite3.connect(database.path)
+    connection.row_factory = lambda cursor, row: {
+        column[0]: value for column, value in zip(cursor.description, row, strict=True)
+    }
+    first, again = [
+        await client.enqueue(
+            reply,
+            Message("hi"),
+            tenant="acme",
+            idempotency_key="k",
+            wait_for_key=False,
+            connection=connection,
+        )
+        for _ in range(2)
+    ]
+    connection.commit()
+    connection.close()
+    assert (again.job_id, again.replayed) == (first.job_id, True)
+
+
 async def test_long_writer_gives_a_retryable_error(database: SqliteDatabase) -> None:
     settings = Settings(database_wait_seconds=0.05)
     async with Client.connect(database.url, settings=settings) as client:

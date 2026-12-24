@@ -888,13 +888,16 @@
     {
      "name": "scheduled_for",
      "text": "The due time that was asked for. For a recurring job, the run this job stands for."
-    },
-    {
-     "name": "unconfirmed_effect",
-     "text": "The unrepeatable step that has started and is not known to have ended."
     }
    ],
    "methods": [
+    {
+     "name": "unconfirmed_effect",
+     "text": [
+      "The first unrepeatable step that has started and is not known to have ended."
+     ],
+     "type": "str | None"
+    },
     {
      "name": "read",
      "text": [

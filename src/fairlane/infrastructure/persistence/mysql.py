@@ -17,6 +17,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 import asyncmy
 from asyncmy import errors as mysql_errors
 from asyncmy.connection import Connection
+from asyncmy.cursors import Cursor
 from asyncmy.pool import Pool
 
 from fairlane.domain.jobs.entities import Job
@@ -46,7 +47,6 @@ from fairlane.infrastructure.persistence.sql_store import (
     claimable_jobs,
     due_jobs,
     held_jobs,
-    limited_tenants,
     waiting_tenants,
 )
 from fairlane.infrastructure.persistence.sqlalchemy_connection import SharedDriver
@@ -226,7 +226,14 @@ class MysqlStore(SqlStore):
     claimable_jobs = claimable_jobs(hint=_BY_ID, lock=" FOR UPDATE OF j SKIP LOCKED")
     held_jobs = held_jobs(hint=_BY_ID, lock=" FOR UPDATE")
     due_jobs = due_jobs(lock=" FOR UPDATE SKIP LOCKED")
-    limited_tenants = limited_tenants(lock=" FOR UPDATE")
+    # Finds the committed rows first. A lock on all rows of a tenant would wait for an application
+    # that has submitted the first job of the tenant in another lane and has not committed yet.
+    limited_tenants = (
+        "SELECT /*+ NO_MERGE(known) */ t.tenant, t.lane"
+        " FROM (SELECT tenant, lane FROM fairlane_tenants WHERE tenant IN (?)) known"
+        " STRAIGHT_JOIN fairlane_tenants t ON t.tenant = known.tenant AND t.lane = known.lane"
+        " ORDER BY t.tenant, t.lane FOR UPDATE OF t"
+    )
     # Otherwise MySQL may read the table by age and pass every finished job that is still kept.
     oldest_job_hint = " FORCE INDEX (fairlane_jobs_oldest)"
     newest_jobs_hint = " FORCE INDEX (fairlane_jobs_newest)"
@@ -492,15 +499,19 @@ class _Session:
     def connected(self) -> bool:
         return bool(self._connection.connected)
 
+    def _cursor(self) -> Cursor:
+        """Name the kind of cursor, because the application may have given its connections one."""
+        return self._connection.cursor(Cursor)
+
     async def run(self, sql: str, *values: object) -> int:
         with _store_errors():
-            async with self._connection.cursor() as cursor:
+            async with self._cursor() as cursor:
                 await cursor.execute(*_formatted(sql, values))
                 return cast("int", cursor.rowcount)
 
     async def rows(self, sql: str, *values: object) -> list[Row]:
         with _store_errors():
-            async with self._connection.cursor() as cursor:
+            async with self._cursor() as cursor:
                 await cursor.execute(*_formatted(sql, values))
                 names = [column[0] for column in cursor.description]
                 return [dict(zip(names, row, strict=True)) for row in await cursor.fetchall()]
@@ -509,7 +520,7 @@ class _Session:
         if not rows:
             return
         with _store_errors():
-            async with self._connection.cursor() as cursor:
+            async with self._cursor() as cursor:
                 await cursor.executemany(_formatted(sql, rows[0])[0], rows)
 
 

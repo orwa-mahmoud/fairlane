@@ -23,6 +23,7 @@ from fairlane import (
     Worker,
 )
 from fairlane.application import progress
+from fairlane.domain.workers import WorkerReport
 from fairlane.errors import InvalidJobError, StoreBusyError
 from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 from support.databases import SqliteDatabase
@@ -288,6 +289,39 @@ async def test_waiting_block_lends_its_cpu_and_takes_it_back(shared: Client) -> 
     assert order == ["second done", "first resumed"]
 
 
+async def test_time_limit_around_a_waiting_block_does_not_give_its_cpu_away(
+    shared: Client,
+) -> None:
+    jobs = JobRegistry()
+    order: list[str] = []
+    paused, computing = asyncio.Event(), asyncio.Event()
+
+    @jobs.job("first", Message, cpu_millicores=1000, memory_mib=10)
+    async def first(context: JobContext, payload: Message) -> None:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.02), context.waiting():
+                await asyncio.Event().wait()
+        paused.set()
+        await computing.wait()
+        order.append("first done")
+
+    @jobs.job("second", Message, cpu_millicores=1000, memory_mib=10)
+    async def second(context: JobContext, payload: Message) -> None:
+        order.append("second started")
+
+    async with running(shared, jobs, jobs_at_once=None, cpu_millicores=1000, memory_mib=100):
+        one = await shared.enqueue(first, Message("a"), tenant="acme")
+        await paused.wait()
+        two = await shared.enqueue(second, Message("b"), tenant="acme")
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.2):
+                await shared.wait(two.job_id, tenant="acme")
+        computing.set()
+        await finished(shared, one.job_id)
+        await finished(shared, two.job_id)
+    assert order == ["first done", "second started"]
+
+
 async def test_cancelled_worker_returns_jobs_and_connections(
     shared: Client, pool: SqlitePool
 ) -> None:
@@ -336,6 +370,28 @@ async def test_worker_cancelled_during_a_claim_returns_the_job_uncounted(
     job = await shared.get(submitted.job_id, tenant="acme")
     assert job is not None
     assert (job.state, job.attempts) == (JobState.WAITING, 0)
+
+
+async def test_worker_cancelled_while_it_starts_is_not_listed(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An application may stop before its worker has read the queue for the first time."""
+    report, listed = client.store.report_worker, asyncio.Event()
+
+    async def slowly(said: WorkerReport, *, next_in_seconds: float) -> None:
+        await report(said, next_in_seconds=next_in_seconds)
+        listed.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(client.store, "report_worker", slowly)
+    task = asyncio.create_task(Worker(client, JobRegistry()).run())
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        await listed.wait()
+    assert len(await client.workers()) == 1
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await client.workers() == []
 
 
 async def test_payload_stays_out_of_failure_logs(

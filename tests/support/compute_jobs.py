@@ -26,7 +26,7 @@ class Order:
 
 
 @dataclass
-class Text:
+class Page:
     text: str
 
 
@@ -150,21 +150,6 @@ def refuse(context: ComputeContext, order: Order) -> None:
     raise JobFailedError("page 3 is damaged", code="PAGE_DAMAGED", retry=False)
 
 
-@jobs.job("refuse_at_length", Order, profile=Profile.COMPUTE)
-def refuse_at_length(context: ComputeContext, order: Order) -> None:
-    raise JobFailedError("page 3: " + "é" * order.number, retry=False)
-
-
-@jobs.job("translate", Text, profile=Profile.COMPUTE, max_attempts=1)
-def translate(context: ComputeContext, text: Text) -> Text:
-    return text
-
-
-@jobs.job("identify_process", Order, profile=Profile.COMPUTE, max_attempts=1)
-def identify_process(context: ComputeContext, order: Order) -> int:
-    return os.getpid()
-
-
 @jobs.job("outlast_stop", Order, profile=Profile.COMPUTE, max_attempts=1)
 def outlast_stop(context: ComputeContext, order: Order) -> list[int | None]:
     """Get the signal that a service manager sends to every process, then stop two of its own."""
@@ -176,6 +161,17 @@ def outlast_stop(context: ComputeContext, order: Order) -> list[int | None]:
     program = subprocess.Popen(["/bin/sleep", str(order.number)])
     program.terminate()
     return [copy.exitcode, program.wait()]
+
+
+@jobs.job("copy", Page, profile=Profile.COMPUTE)
+def copy(context: ComputeContext, page: Page) -> Page:
+    return page
+
+
+@jobs.job("refuse-at-length", Order, profile=Profile.COMPUTE)
+def refuse_at_length(context: ComputeContext, order: Order) -> None:
+    """Pass on the whole answer of another service as the reason."""
+    raise JobFailedError("\N{GRINNING FACE}" * order.number, retry=False)
 
 
 @jobs.job("misread", Order, profile=Profile.COMPUTE, max_attempts=1)

@@ -2,16 +2,17 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 import pytest_asyncio
 
-from fairlane import Client, JobContext, JobEvent, JobRegistry, JobState, Settings
+from fairlane import Client, JobContext, JobEvent, JobRegistry, JobState, Settings, Worker
 from fairlane.domain.jobs.registration import JobDefinition
 from support.databases import Database
 from support.jobs import Message
-from support.workers import eventually, finished, running, until
+from support.workers import eventually, finished, own, running, until
 
 AHEAD = 3
 SHORT_LEASE_SECONDS = 1.5
@@ -117,6 +118,49 @@ async def test_a_stopping_worker_gives_taken_jobs_back(client: Client) -> None:
         assert (job.state, job.attempts) == (JobState.WAITING, 0)
 
 
+async def test_a_worker_that_is_cancelled_gives_taken_jobs_back(client: Client) -> None:
+    gate = Gate()
+    ids = await submit(client, gate.define(), "abcd")
+    worker = Worker(client, gate.jobs, settings=own(client, jobs_at_once=1))
+    task = asyncio.create_task(worker.run())
+    await until(lambda: _is(taken(client), 1 + AHEAD))
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    jobs = [await client.get(job_id, tenant="acme") for job_id in ids]
+    assert gate.started == ["a"]
+    assert [job and (job.state, job.attempts) for job in jobs] == [(JobState.WAITING, 0)] * 4
+
+
+async def test_a_cancellation_that_meets_the_start_of_a_taken_job_leaves_its_place_free(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = Gate()
+    job = gate.define()
+    ids = await submit(client, job, "ab")
+    look = client.store.cancel_requests
+    async with running(client, gate.jobs, jobs_at_once=1):
+
+        async def look_while_it_starts(name: str) -> Any:
+            wanted = await look(name)
+            if ids[1] in wanted:
+                gate.open.set()
+                for _ in range(100):
+                    if any(ids[1] in task.get_name() for task in asyncio.all_tasks()):
+                        break
+                    await asyncio.sleep(0)
+                gate.open.clear()
+            return wanted
+
+        await until(lambda: _is(taken(client), 2))
+        monkeypatch.setattr(client.store, "cancel_requests", look_while_it_starts)
+        await client.cancel(ids[1], tenant="acme", actor="orla")
+        assert (await finished(client, ids[1])).state is JobState.CANCELLED
+        gate.open.set()
+        third = (await submit(client, job, "c"))[0]
+        assert (await finished(client, third)).state is JobState.SUCCEEDED
+
+
 async def test_a_taken_job_can_be_cancelled_before_it_runs(client: Client) -> None:
     gate = Gate()
     ids = await submit(client, gate.define(), "ab")
@@ -143,6 +187,28 @@ async def test_a_job_on_its_last_attempt_is_not_taken(client: Client) -> None:
         assert waiting.state is JobState.WAITING
         gate.open.set()
         assert (await finished(client, ids[1])).state is JobState.SUCCEEDED
+
+
+async def test_priority_decides_among_taken_jobs_when_the_clocks_differ(
+    database: Database,
+) -> None:
+    """On the worker's own clock both would have waited long enough for the highest priority."""
+    gate = Gate()
+    job = gate.define()
+    async with Client.connect(
+        database.url,
+        settings=Settings(poll_seconds=0.05, jobs_ahead=AHEAD),
+        clock=lambda: datetime.now(UTC) - timedelta(days=30),
+    ) as client:
+        await client.migrate()
+        async with running(client, gate.jobs, jobs_at_once=1):
+            await submit(client, job, "a")
+            await eventually(lambda: gate.started == ["a"])
+            await submit(client, job, "b")
+            await client.enqueue(job, Message("c"), tenant="acme", priority=50)
+            await until(lambda: _is(taken(client), 3))
+            gate.open.set()
+            await eventually(lambda: gate.started == ["a", "c", "b"])
 
 
 async def _is(count: Any, wanted: int) -> bool:

@@ -1,11 +1,13 @@
 """What an error means for a job."""
 
 import logging
+import math
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Final
 
 from fairlane.domain.jobs.entities import MAX_KEY_LENGTH, ErrorCode, validate_name
+from fairlane.domain.jobs.policies import LONGEST_RETRY_WAIT_SECONDS
 from fairlane.errors import (
     AttemptTimeoutError,
     ConfigurationError,
@@ -69,7 +71,7 @@ def describe(error: BaseException) -> Failure:
         message=None if safe else _message(error),
         final=isinstance(error, _PERMANENT) or (asked is not None and not asked.retry),
         uncertain=isinstance(error, UncertainOutcomeError),
-        retry_after_seconds=None if asked is None else asked.retry_after_seconds,
+        retry_after_seconds=None if asked is None else _wait(asked),
     )
 
 
@@ -87,6 +89,22 @@ def _code(error: BaseException) -> str:
         else:
             return str.__str__(given)  # Plain text, also when it is a member of an enum.
     return _storable(type(error).__name__)[:MAX_KEY_LENGTH]
+
+
+def _wait(error: JobFailedError) -> float | None:
+    """Return the seconds that the error asks to wait, or None to use the policy of the job."""
+    asked = error.retry_after_seconds
+    if asked is None:
+        return None
+    try:
+        seconds = float(asked)
+    except (TypeError, ValueError, OverflowError):
+        seconds = math.nan
+    if math.isnan(seconds):
+        # The attempt still ends as its handler decided.
+        logger.error("%r is no time to wait. The retry policy of the job is used.", asked)
+        return None
+    return min(max(0.0, seconds), LONGEST_RETRY_WAIT_SECONDS)
 
 
 def _message(error: BaseException) -> str | None:

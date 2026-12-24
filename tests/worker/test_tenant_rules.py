@@ -24,6 +24,7 @@ from fairlane.domain.scheduling.resources import Dimension, Resources
 from fairlane.domain.scheduling.tenants import TenantRules
 from fairlane.domain.workers import WorkerReport
 from fairlane.errors import ConfigurationError
+from support.databases import Database
 from support.jobs import Message
 from support.workers import eventually, until
 
@@ -68,9 +69,12 @@ class Site:
             self.gates[tenant].release()
 
 
-async def submit(client: Client, kind: str, tenant: str | None, number: int = 1) -> list[str]:
+async def submit(
+    client: Client, kind: str, tenant: str | None, number: int = 1, *, priority: int = 0
+) -> list[str]:
     job = JobSubmission(
         tenant=tenant,
+        priority=priority,
         kind=kind,
         payload='{"text": "a"}',
         lane={"reply": "replies", "report": "reports"}.get(kind, "standard"),
@@ -83,11 +87,16 @@ async def submit(client: Client, kind: str, tenant: str | None, number: int = 1)
 
 @asynccontextmanager
 async def two_workers(
-    client: Client, site: Site, rule: TenantRules, **settings: Any
+    client: Client,
+    site: Site,
+    rule: TenantRules,
+    *,
+    hold_after_seconds: float = 0.3,
+    **settings: Any,
 ) -> AsyncIterator[None]:
     """Run two workers and stop them in the middle of what they do."""
     chosen = replace(client.settings, report_seconds=0.05, **settings)
-    policy = SchedulingPolicy(tenant_rule=rule, hold_after_seconds=0.3)
+    policy = SchedulingPolicy(tenant_rule=rule, hold_after_seconds=hold_after_seconds)
     workers = [Worker(client, site.jobs, settings=chosen, policy=policy) for _ in range(2)]
     tasks = [asyncio.create_task(worker.run()) for worker in workers]
     try:
@@ -147,6 +156,60 @@ async def test_plans_limit_their_tenants_and_others_use_the_rest(
         client, site, lambda tenant: plans.get(tenant or "", TenantRule()), **{**mode, **places}
     ):
         await stays(lambda: site.running == {"free": 2, "pro": 6, None: 12})
+
+
+async def test_a_job_of_low_priority_does_not_hide_the_tenants_behind_a_long_line(
+    client: Client,
+) -> None:
+    site = Site()
+    await submit(client, "plain", "large", 80)
+    await submit(client, "plain", "large", priority=-100)
+    await submit(client, "plain", "small")
+    async with two_workers(client, site, TenantRule(jobs=1), **BY_NUMBER, jobs_at_once=4):
+        await stays(lambda: site.running == {"large": 1, "small": 1})
+
+
+@pytest.mark.parametrize("tenants", [1, 110])
+async def test_large_jobs_without_room_hide_no_small_one(client: Client, tenants: int) -> None:
+    """The place that they leave free is for whatever fits it, however long their line is."""
+    site = Site()
+    for number in range(110):
+        await submit(client, "large", f"tenant-{number % tenants:03}")
+    await submit(client, "plain", f"tenant-{tenants - 1:03}")
+    await submit(client, "plain", "last")
+    async with two_workers(client, site, TenantRule(), hold_after_seconds=60, **BY_SIZE):
+        await stays(lambda: site.running["last"] == 1 and len(site.started) == 6)
+
+
+async def test_tenants_with_work_for_other_workers_only_hide_nobody(client: Client) -> None:
+    site = Site()
+    for number in range(60):
+        await submit(client, "of another application", f"tenant-{number:02}")
+    await submit(client, "plain", "zeta")
+    async with two_workers(client, site, TenantRule(), **BY_SIZE):
+        await eventually(lambda: site.running["zeta"] == 1)
+
+
+@pytest.mark.engine("postgres", "mysql")
+async def test_open_submission_in_a_new_lane_holds_up_no_limited_work(
+    client: Client, database: Database
+) -> None:
+    site = Site()
+    await submit(client, "plain", "acme")
+    await submit(client, "plain", "other")
+    transaction = await database.begin()
+    await client.enqueue(
+        site.jobs.resolve("report", 1),
+        Message("a"),
+        tenant="acme",
+        connection=transaction.connection,
+    )
+    async with two_workers(client, site, TenantRule(jobs=5), **BY_NUMBER):
+        try:
+            await eventually(lambda: site.running == {"acme": 1, "other": 1})
+        finally:
+            await transaction.rollback()
+            await transaction.close()
 
 
 async def test_stated_cpu_never_adds_up_to_more_than_the_tenant_may_use(client: Client) -> None:

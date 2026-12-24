@@ -12,7 +12,7 @@ from functools import partial
 from importlib import import_module
 from multiprocessing import parent_process
 from multiprocessing.connection import wait
-from typing import Any
+from typing import Any, Final
 
 from fairlane.domain.jobs.context import ComputeContext
 from fairlane.domain.jobs.failures import describe
@@ -29,6 +29,9 @@ from fairlane.infrastructure.execution.messages import (
     receive,
     send,
 )
+
+LONGEST_CHARACTER: Final = 4
+"""The most bytes that UTF-8 needs for one character."""
 
 type HandlerPath = tuple[str, str]
 """The module and the name under which a job is defined in it."""

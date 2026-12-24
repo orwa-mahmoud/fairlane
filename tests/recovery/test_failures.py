@@ -1,10 +1,9 @@
 """Retries, timeouts, cancellation and operator actions."""
 
 import asyncio
+import math
 import sqlite3
-import sys
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import closing
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from enum import StrEnum
 from typing import Any
 
@@ -24,17 +23,19 @@ from fairlane import (
     Settings,
     Worker,
 )
+from fairlane.domain.jobs.ports import Settlement
 from fairlane.domain.jobs.registration import JobDefinition
 from fairlane.errors import (
     EffectNotAppliedError,
     InvalidTransitionError,
     JobFailedError,
     StaleJobError,
+    StoreError,
     UncertainOutcomeError,
 )
 from support.databases import Database, SqliteDatabase
 from support.jobs import Message
-from support.workers import eventually, finished, own, running
+from support.workers import eventually, finished, own, running, until
 
 AT_ONCE = RetryPolicy(first_delay_seconds=0)
 type Handler = Callable[[JobContext], Awaitable[None]]
@@ -107,24 +108,31 @@ async def test_error_that_a_retry_cannot_fix_fails_at_once(client: Client) -> No
     assert (job.state, job.attempts) == (JobState.FAILED, 1)
 
 
-async def await_cancelled_task(context: JobContext) -> None:
-    fetching = asyncio.create_task(asyncio.Event().wait())
-    fetching.cancel()
-    await fetching
+async def _waits_for_a_cancelled_task(context: JobContext) -> None:
+    other = asyncio.create_task(asyncio.sleep(60))
+    other.cancel()
+    await other
 
 
-async def exit_the_program(context: JobContext) -> None:
-    sys.exit("usage: convert FILE")
+async def _exits(context: JobContext) -> None:
+    raise SystemExit(2)
 
 
-@pytest.mark.parametrize("end", [await_cancelled_task, exit_the_program])
-async def test_handler_that_ends_itself_uses_up_its_attempts(client: Client, end: Handler) -> None:
+@pytest.mark.parametrize(
+    ("handler", "error"),
+    [(_waits_for_a_cancelled_task, "CancelledError"), (_exits, "SystemExit")],
+)
+async def test_handler_that_stops_itself_has_failed(
+    client: Client, handler: Handler, error: str
+) -> None:
+    """It would otherwise run again for ever, or end the worker with all its jobs."""
     jobs = JobRegistry()
-    task = define(jobs, end, attempts=2)
+    task = define(jobs, handler, attempts=2)
     async with running(client, jobs):
         submitted = await client.enqueue(task, Message("a"), tenant="acme")
         job = await finished(client, submitted.job_id)
-    assert (job.state, job.attempts) == (JobState.FAILED, 2)
+    assert (job.state, job.attempts, job.outcome.error) == (JobState.FAILED, 2, error)
+    assert await events(client, job.id) == [JobEvent.RETRYING, JobEvent.FAILED]
 
 
 NOT_TEXT: Any = 429
@@ -171,6 +179,30 @@ async def test_every_error_gives_its_job_a_code(
     if isinstance(error, JobFailedError):
         assert job.outcome.error == f"{type(error).__name__}: {error}"
     assert job.attempts == (1 if job.state is JobState.UNCERTAIN else 2)
+
+
+@pytest.mark.parametrize("wait", [3e11, math.inf, math.nan, "soon"])
+async def test_any_wait_that_a_handler_asks_for_ends_the_attempt(client: Client, wait: Any) -> None:
+    """For example a wait in the wrong unit, taken from the answer of another service."""
+    jobs = JobRegistry()
+
+    async def handler(context: JobContext) -> None:
+        if (context.tenant, context.attempt) == ("acme", 1):
+            raise JobFailedError("try later", retry_after_seconds=wait)
+
+    task = define(jobs, handler)
+    submitted = await client.enqueue(task, Message("a"), tenant="acme")
+
+    async def has_ended() -> bool:
+        return await events(client, submitted.job_id) != []
+
+    async with running(client, jobs):
+        await until(has_ended)
+        other = await client.enqueue(task, Message("b"), tenant="globex")
+        await finished(client, other.job_id, tenant="globex")
+    assert (await events(client, submitted.job_id))[0] is JobEvent.RETRYING
+    (job,) = await client.jobs(tenant="acme")
+    assert job.state in (JobState.RETRYING, JobState.SUCCEEDED)
 
 
 async def test_job_that_succeeds_after_an_error_has_no_code(client: Client) -> None:
@@ -310,31 +342,68 @@ async def test_failed_send_is_retried_only_when_it_certainly_did_not_happen(
             await client.retry(job, actor="orla")
         resolved = await client.resolve(job, Resolution.SUCCEEDED, actor="orla")
     assert resolved.state is JobState.SUCCEEDED
+    assert (resolved.outcome.error, resolved.outcome.error_code) == (None, None)
 
 
-async def test_step_that_ends_leaves_the_one_beside_it_unconfirmed(client: Client) -> None:
+async def test_send_that_broke_off_is_uncertain_beside_one_that_worked(client: Client) -> None:
     jobs = JobRegistry()
+    sending, text_sent = asyncio.Event(), asyncio.Event()
+
+    async def send_mail() -> None:
+        sending.set()
+        await text_sent.wait()
+        raise ConnectionResetError
+
+    async def send_text() -> None: ...
 
     async def handler(context: JobContext) -> None:
-        charged = asyncio.Event()
-
-        async def charge() -> None:
-            charged.set()
-            await asyncio.Event().wait()
-
-        async def notify() -> None:
-            await charged.wait()
-
-        charging = asyncio.create_task(context.step("charge", charge, repeatable=False))
-        await context.step("notify", notify, repeatable=False)
-        charging.cancel()
-        raise ConnectionError
+        mail = asyncio.create_task(context.step("mail", send_mail, repeatable=False))
+        await sending.wait()
+        await context.step("text", send_text, repeatable=False)
+        text_sent.set()
+        await mail
 
     task = define(jobs, handler, attempts=1)
     async with running(client, jobs):
         submitted = await client.enqueue(task, Message("a"), tenant="acme")
         job = await finished(client, submitted.job_id)
     assert job.state is JobState.UNCERTAIN
+    assert job.outcome.error is not None
+    assert "'mail'" in job.outcome.error
+
+
+@pytest.mark.parametrize("stopped_by", ["shutdown", "cancellation", "timeout"])
+async def test_attempt_stopped_during_a_send_waits_for_an_operator(
+    client: Client, stopped_by: str
+) -> None:
+    jobs = JobRegistry()
+    sending = asyncio.Event()
+    sent: list[int] = []
+
+    async def handler(context: JobContext) -> None:
+        async def send() -> None:
+            sent.append(context.attempt)
+            sending.set()
+            await asyncio.Event().wait()
+
+        await context.step("send", send, repeatable=False)
+
+    task = define(jobs, handler, timeout=0.05 if stopped_by == "timeout" else None)
+    submitted = await client.enqueue(task, Message("a"), tenant="acme")
+    async with running(client, jobs, drain_seconds=0.05):
+        await sending.wait()
+        if stopped_by == "cancellation":
+            await client.cancel(submitted.job_id, tenant="acme", actor="orla")
+        if stopped_by != "shutdown":
+            await finished(client, submitted.job_id)
+    job = await client.get(submitted.job_id, tenant="acme")
+    assert job is not None
+    assert (job.state, job.outcome.error_code) == (JobState.UNCERTAIN, ErrorCode.UNKNOWN_OUTCOME)
+    assert "'send'" in (job.outcome.error or "")
+    async with running(client, jobs):
+        await client.resolve(job, Resolution.CONTINUE, actor="orla")
+        assert (await finished(client, job.id)).state is JobState.SUCCEEDED
+    assert sent == [1]
 
 
 async def test_finished_step_is_not_repeated_by_a_later_attempt(client: Client) -> None:
@@ -483,29 +552,33 @@ async def test_outcome_survives_a_short_database_outage(
     assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
 
 
-@pytest.mark.engine("sqlite")
-async def test_finished_job_is_not_repeated_when_its_worker_stops_during_an_outage(
-    client: Client, database: SqliteDatabase
+async def test_work_that_ended_is_not_repeated_when_its_worker_stops_during_an_outage(
+    client: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     jobs = JobRegistry()
-    ended = asyncio.Event()
+    settle = client.store.settle
+    refusals = 0
+    draining = True
 
-    async def handler(context: JobContext) -> None:
-        ended.set()
+    async def handler(context: JobContext) -> None: ...
 
-    task = define(jobs, handler)
-    submitted = await client.enqueue(task, Message("a"), tenant="acme")
-    settings = own(client, drain_seconds=0.05, lease_seconds=5)
-    worker = Worker(client, jobs, settings=settings)
+    async def refuse(endings: Sequence[tuple[Job, Settlement]]) -> Mapping[str, JobState]:
+        nonlocal refusals
+        if draining:
+            refusals += 1
+            raise StoreError("The database cannot be reached.")
+        return await settle(endings)
+
+    monkeypatch.setattr(client.store, "settle", refuse)
+    submitted = await client.enqueue(define(jobs, handler), Message("a"), tenant="acme")
+    worker = Worker(client, jobs, settings=own(client, lease_seconds=30.0))
     run = asyncio.create_task(worker.run())
-    await ended.wait()
-    with closing(sqlite3.connect(database.path, isolation_level=None)) as blocker:
-        blocker.execute("BEGIN IMMEDIATE")
-        await asyncio.sleep(0.15)  # Longer than the store waits for a lock.
-        worker.stop()
-        await asyncio.sleep(0.15)
-        blocker.rollback()
-    await run
+    await eventually(lambda: refusals > 1)
+    run.cancel()  # As the end of the drain time does.
+    await asyncio.sleep(0)
+    draining = False
+    with pytest.raises(asyncio.CancelledError):
+        await run
     job = await client.get(submitted.job_id, tenant="acme")
     assert job is not None
     assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)

@@ -32,6 +32,7 @@ async def test_jobs_are_found_by_the_beginning_of_their_error(client: Client) ->
     assert len(await found("CardError")) == 2
     assert await found("CardError: 100%") == [declined.id]
     assert await found("declined") == []
+    assert await found("carderror") == []
 
 
 async def test_jobs_are_found_by_exactly_their_error_code(client: Client) -> None:
