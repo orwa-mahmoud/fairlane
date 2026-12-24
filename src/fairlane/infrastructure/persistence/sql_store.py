@@ -478,6 +478,7 @@ class SqlStore(
             if job.worker_lost_at is not None:
                 # Nobody is left to hear the request.
                 await self._end_lost(session, job.id, now)
+            await self._announce(session)
 
         return await self._act(job_id, tenant, check, change, connection)
 
@@ -796,7 +797,7 @@ class SqlStore(
 
     @abstractmethod
     async def _announce(self, session: Session) -> None:
-        """Tell workers about new work, if the database can do so when it commits."""
+        """Tell workers to look at the queue, if the database can do so when it commits."""
 
     async def _join(self, connection: object) -> Session:
         """Write in the transaction of a caller, who commits it or rolls it back.

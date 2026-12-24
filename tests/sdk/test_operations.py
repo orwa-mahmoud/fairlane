@@ -11,7 +11,16 @@ from uuid import UUID
 
 import pytest
 
-from fairlane import Client, JobState, Settings, TenantRule, WorkerHealth
+from fairlane import (
+    Client,
+    JobContext,
+    JobRegistry,
+    JobState,
+    Settings,
+    TenantRule,
+    WorkerHealth,
+)
+from fairlane.application.worker import UPKEEP_PAUSE_SECONDS
 from fairlane.domain.jobs.changes import JobChange
 from fairlane.domain.jobs.ports import JobStore, Settlement
 from fairlane.domain.scheduling.resources import Resources
@@ -159,6 +168,42 @@ async def test_wait_with_long_pauses_finds_a_job_that_ended_within_its_time(
         monkeypatch.setattr(client.store, "get", read_and_end_the_job_after_the_seventh_look)
         done = await client.wait(job_id, timeout_seconds=1.2)
     assert done.state is JobState.SUCCEEDED
+
+
+async def _cancel_while_the_worker_waits(operator: Client, client: Client) -> None:
+    """Cancel a running job and the one behind it. The third has the same key and may then run."""
+    jobs = JobRegistry()
+
+    @jobs.job("wait", Message)
+    async def wait(_: JobContext, payload: Message) -> None:
+        if payload.text != "third":
+            await asyncio.Event().wait()
+
+    async def is_in(job_id: str, state: JobState) -> bool:
+        job = await client.get(job_id)
+        return job is not None and job.state is state
+
+    async with running(client, jobs, poll_seconds=60):
+        start = await operator.enqueue(wait, Message("third"))
+        await until(lambda: is_in(start.job_id, JobState.SUCCEEDED))
+        first, second, third = [
+            (await operator.enqueue(wait, Message(text), ordering_key="one")).job_id
+            for text in ("first", "second", "third")
+        ]
+        await until(lambda: is_in(first, JobState.RUNNING))
+        await asyncio.sleep(4 * UPKEEP_PAUSE_SECONDS)  # The look after the submissions is over.
+        await operator.cancel(second, actor="orla")
+        await operator.cancel(first, actor="orla")
+        await until(lambda: is_in(first, JobState.CANCELLED))
+        await until(lambda: is_in(third, JobState.SUCCEEDED))
+
+
+@pytest.mark.engine("postgres")
+async def test_cancellation_by_another_process_does_not_wait_for_the_next_poll(
+    client: Client, database: Database
+) -> None:
+    async with Client.connect(database.url) as operator:
+        await _cancel_while_the_worker_waits(operator, client)
 
 
 @pytest.mark.engine("sqlite", "sqlserver")
