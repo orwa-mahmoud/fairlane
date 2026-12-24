@@ -302,6 +302,12 @@ the job is retried as usual.
 
 A step without `repeatable=False` is a checkpoint: later attempts reuse its result.
 
+- **Give each step of a job its own name.** A second step with the same name does not run: it returns the
+  result of the first one. In a loop, put the number or the address in the name.
+- **Return plain data or nothing** from a step: text, numbers, booleans, lists and dictionaries with text
+  keys. The response object of a mail library cannot be stored, so the job would become `uncertain`
+  although the mail was sent.
+
 Fairlane cannot detect or undo effects in other systems. It can only refuse to repeat one blindly.
 
 ## CPU work

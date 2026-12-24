@@ -254,10 +254,17 @@ class ComputeContext:
 
 def _json(name: str, value: JsonInput) -> str:
     """Encode a step's result, refusing values that would read back differently."""
+    kind = type(value).__qualname__
+    refused = OperationResultError(
+        name,
+        kind,
+        explanation=f"Step {name!r} returned a {kind} that cannot be stored for later attempts. "
+        "Return text, numbers, booleans, lists, dictionaries with text keys, or None.",
+    )
     try:
         text = json.dumps(value, allow_nan=False)
     except (TypeError, ValueError) as exc:
-        raise OperationResultError(name, type(value).__qualname__) from exc
+        raise refused from exc
     if json.loads(text) != value:
-        raise OperationResultError(name, type(value).__qualname__)
+        raise refused
     return text

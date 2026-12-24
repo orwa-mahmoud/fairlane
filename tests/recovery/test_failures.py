@@ -2,6 +2,7 @@
 
 import asyncio
 import math
+import re
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from enum import StrEnum
@@ -458,6 +459,29 @@ async def test_finished_step_is_not_repeated_by_a_later_attempt(client: Client) 
         await finished(client, submitted.job_id)
     assert downloads == 1
     assert seen == [{"path": "/reports/7"}] * 2
+
+
+async def test_step_whose_result_cannot_be_stored_is_explained(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    jobs = JobRegistry()
+
+    async def send() -> Any:
+        return Response()
+
+    class Response:
+        """What a mail library returns."""
+
+    async def handler(context: JobContext) -> None:
+        await context.step("send", send, repeatable=False)
+
+    task = define(jobs, handler)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert job.state is JobState.UNCERTAIN
+    assert re.search("Step 'send' returned .*Response", caplog.text)
+    assert "Database operation" not in caplog.text
 
 
 async def test_cancelling_is_confirmed_only_after_the_handler_stops(client: Client) -> None:
