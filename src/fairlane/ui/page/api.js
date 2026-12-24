@@ -114,6 +114,28 @@ const MEANINGS = {
  * @property {RequestCredentials} credentials
  */
 
+/**
+ * Read JSON. A whole number that JavaScript would round, such as an id of 64 bits, stays as it was
+ * sent when it is written again.
+ * @param {string} text
+ */
+function parse(text) {
+  // Older browsers know neither the source of a number nor how to write it as it is.
+  const { rawJSON } = /** @type {{ rawJSON?: (source: string) => unknown }} */ (JSON);
+  return JSON.parse(text, (_name, value, /** @type {{ source?: string }} */ { source } = {}) =>
+    rawJSON && source && Number.isInteger(value) && !Number.isSafeInteger(value)
+      ? rawJSON(source)
+      : value,
+  );
+}
+
+/** @param {Response} response @returns {Promise<any>} The document, or null when it is not JSON. */
+const read = (response) =>
+  response
+    .text()
+    .then(parse)
+    .catch(() => null);
+
 /** @typedef {string | number | boolean | null | undefined} Plain */
 
 /**
@@ -170,7 +192,7 @@ export function connect(base, { headers, credentials }) {
     /** @param {string} path @param {Options} [options] */
     async request(path, options = {}) {
       const response = await send("application/json", path, options);
-      const answer = await response.json().catch(() => null);
+      const answer = await read(response);
       if (response.ok && answer !== null) return answer;
       throw refusal(response, answer);
     },
@@ -186,7 +208,7 @@ export function connect(base, { headers, credentials }) {
       const response = await send("text/event-stream", path, options);
       const type = response.headers.get("Content-Type") ?? "";
       if (!response.ok || !response.body || !type.startsWith("text/event-stream")) {
-        throw refusal(response, await response.json().catch(() => null));
+        throw refusal(response, await read(response));
       }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
