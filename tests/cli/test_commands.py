@@ -451,6 +451,11 @@ async def test_module_that_starts_the_program_on_import_is_named(
     assert (result.code, "If started_on_import starts" in result.err) == (1, True)
 
 
+async def test_registry_of_another_name_is_suggested(database: Database) -> None:
+    result = await Operator(database.url).run("worker", "support.operated_jobs:app")
+    assert (result.code, "support.operated_jobs:jobs" in result.err) == (2, True)
+
+
 @pytest.mark.engine("sqlite")
 def test_command_with_closed_output_still_succeeds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

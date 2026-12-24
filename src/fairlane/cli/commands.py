@@ -409,7 +409,7 @@ def load_registry(path: str) -> JobRegistry:
     if (here := str(Path.cwd())) not in sys.path:
         sys.path.insert(0, here)
     try:
-        found = getattr(import_module(module), attribute, None)
+        loaded = import_module(module)
     except ModuleNotFoundError as exc:
         hint = " Write the name of the module without .py." if module.endswith(".py") else ""
         raise ConfigurationError(f"Cannot import {exc.name!r} from {here}.{hint}") from exc
@@ -420,8 +420,11 @@ def load_registry(path: str) -> JobRegistry:
         )
         raise
     write_log()
+    found = getattr(loaded, attribute, None)
     if not isinstance(found, JobRegistry):
-        raise ConfigurationError(f"{path!r} is not a JobRegistry.")
+        meant = [name for name, value in vars(loaded).items() if isinstance(value, JobRegistry)]
+        hint = f"Did you mean {module}:{meant[0]}?" if meant else f"There is none in {module}."
+        raise ConfigurationError(f"{path!r} is not a JobRegistry. {hint}")
     return found
 
 
