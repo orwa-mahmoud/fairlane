@@ -22,6 +22,7 @@ from fairlane import (
 from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.scheduling.resources import Dimension, Resources
 from fairlane.domain.scheduling.tenants import TenantRules
+from fairlane.domain.workers import WorkerReport
 from fairlane.errors import ConfigurationError
 from support.jobs import Message
 from support.workers import eventually, until
@@ -202,6 +203,33 @@ async def test_a_job_larger_than_its_tenant_may_use_is_explained_and_hides_nothi
             )
 
         await until(is_explained)
+
+
+async def test_a_limit_stays_the_reason_while_the_worker_looks_at_the_queue(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rules are asked for again in each look, and a report may be written in the middle."""
+    site, looking, reported = Site(), Counter[str](), set[str]()
+    report = client.store.report_worker
+
+    async def never_ready(*_: Any, **__: Any) -> Any:
+        looking["workers"] += 1
+        await asyncio.Event().wait()
+
+    async def report_worker(said: WorkerReport, **options: Any) -> None:
+        both_look = looking["workers"] == 2
+        await report(said, **options)
+        if both_look:
+            reported.add(said.name)
+
+    async with two_workers(client, site, lambda _: TenantRule(jobs=1), **BY_NUMBER):
+        [_, waiting] = await submit(client, "plain", "acme", 2)
+        await eventually(lambda: site.running["acme"] == 1)
+        monkeypatch.setattr(client.store, "ready", never_ready)
+        monkeypatch.setattr(client.store, "report_worker", report_worker)
+        await eventually(lambda: len(reported) == 2)
+        why = await client.explain(waiting, tenant="acme")
+    assert why.reason is WaitReason.TENANT_LIMIT
 
 
 async def test_a_new_plan_counts_from_the_next_start(client: Client) -> None:
