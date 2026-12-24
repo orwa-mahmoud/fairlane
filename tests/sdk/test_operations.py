@@ -1,15 +1,18 @@
 """Operator calls that application code can make."""
 
 import asyncio
+import itertools
 import logging
+from typing import Any
 
 import pytest
 
-from fairlane import Client, Settings, TenantRule, WorkerHealth
-from fairlane.domain.jobs.ports import JobStore
+from fairlane import Client, JobState, Settings, TenantRule, WorkerHealth
+from fairlane.domain.jobs.ports import JobStore, Settlement
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.workers import WorkerReport
 from fairlane.errors import InvalidJobError, JobNotFoundError, StoreError
+from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import Database
 from support.jobs import Message, registry, reply
@@ -92,6 +95,27 @@ async def test_use_of_a_closed_client_is_named_as_the_mistake(client: Client) ->
     await client.close()
     with pytest.raises(StoreError, match="client is closed"):
         await client.enqueue(reply, Message("private"))
+
+
+async def test_wait_with_long_pauses_finds_a_job_that_ended_within_its_time(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with Client.connect(database.url, settings=Settings(poll_seconds=60)) as client:
+        await client.migrate()
+        job_id = (await client.enqueue(reply, Message("a"))).job_id
+        read, looks = client.store.get, itertools.count(1)
+
+        async def read_and_end_the_job_after_the_seventh_look(*args: Any, **named: Any) -> Any:
+            found = await read(*args, **named)
+            if next(looks) == 7:  # The eighth would come after more than a second.
+                job = await claim_one(client.store, job_id)
+                assert job is not None
+                await settle_one(client.store, job, Settlement(state=JobState.SUCCEEDED))
+            return found
+
+        monkeypatch.setattr(client.store, "get", read_and_end_the_job_after_the_seventh_look)
+        done = await client.wait(job_id, timeout_seconds=1.2)
+    assert done.state is JobState.SUCCEEDED
 
 
 @pytest.mark.engine("postgres", "mysql")
