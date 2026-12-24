@@ -11,7 +11,7 @@ from functools import partial
 from importlib import import_module
 from multiprocessing import parent_process
 from multiprocessing.connection import wait
-from typing import Any
+from typing import Any, Final
 
 from fairlane.domain.jobs.context import ComputeContext
 from fairlane.domain.jobs.failures import describe
@@ -33,6 +33,9 @@ from fairlane.infrastructure.execution.messages import (
     receive,
     send,
 )
+
+STOP_SIGNALS: Final = (signal.SIGINT, signal.SIGTERM)
+"""They reach a child too when its whole service or terminal is told to stop."""
 
 type HandlerPath = tuple[str, str]
 """The module and the name under which a job is defined in it."""
@@ -61,6 +64,7 @@ def serve(connection: Pipe, paths: Mapping[tuple[str, int], HandlerPath], max_by
         # would inherit an ignored signal, so it is caught, and a fork gets the usual effect back.
         signal.signal(signal.SIGTERM, lambda *_: None)
         os.register_at_fork(after_in_child=partial(signal.signal, signal.SIGTERM, signal.SIG_DFL))
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
     threading.Thread(target=_exit_with_parent, daemon=True).start()
     definitions = {key: locate(path) for key, path in paths.items()}
     started_at_mib = peak_mib()

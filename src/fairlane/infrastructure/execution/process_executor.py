@@ -3,8 +3,11 @@
 import asyncio
 import logging
 import multiprocessing
-from collections.abc import Callable
+import signal
+import sys
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from multiprocessing.context import SpawnProcess
@@ -23,7 +26,7 @@ from fairlane.errors import (
     JobFailedError,
     UncertainOutcomeError,
 )
-from fairlane.infrastructure.execution.child import HandlerPath, locate, serve
+from fairlane.infrastructure.execution.child import STOP_SIGNALS, HandlerPath, locate, serve
 from fairlane.infrastructure.execution.messages import (
     Answer,
     Call,
@@ -152,7 +155,8 @@ class ProcessExecutor:
         process = self._spawn.Process(
             target=serve, args=(theirs, self._paths, self._max_bytes), name="fairlane-compute"
         )
-        process.start()
+        with _stop_signals_held_back():
+            process.start()
         theirs.close()
         return _Child(process, ours)
 
@@ -169,6 +173,19 @@ class ProcessExecutor:
 
     async def _blocking[T](self, work: Callable[[], T]) -> T:
         return await asyncio.get_running_loop().run_in_executor(self._threads, work)
+
+
+@contextmanager
+def _stop_signals_held_back() -> Iterator[None]:
+    """Let a child that starts in this thread get no signal to stop before it is ready for one."""
+    if sys.platform == "win32":
+        yield
+        return
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
 
 def _path(definition: JobDefinition[Any, Any]) -> HandlerPath:

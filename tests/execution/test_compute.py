@@ -6,6 +6,7 @@ import os
 import sys
 import time
 from collections.abc import AsyncIterator
+from functools import partial
 from uuid import UUID
 
 import pytest
@@ -164,14 +165,13 @@ async def test_child_goes_on_when_a_whole_service_is_asked_to_stop(client: Clien
         return job is not None and job.state is JobState.RUNNING
 
     async with running(client, jobs, compute_max=1):
-        first = await client.enqueue(spin, Order(1), tenant="acme")
-        await finished(client, first.job_id)
-        (child,) = multiprocessing.active_children()
-        submitted = await client.enqueue(spin, Order(500), tenant="acme")
-        await until(lambda: is_running(submitted.job_id))
-        child.terminate()
-        job = await finished(client, submitted.job_id)
-    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
+        for _ in ("a child that still starts", "a child that is used again"):
+            submitted = await client.enqueue(spin, Order(500), tenant="acme")
+            await until(partial(is_running, submitted.job_id))
+            await eventually(lambda: len(multiprocessing.active_children()) == 1)
+            multiprocessing.active_children()[0].terminate()
+            job = await finished(client, submitted.job_id)
+            assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
 
 
 @pytest.mark.parametrize("kind", [refuse, refuse_in_write], ids=["handler", "operation"])
