@@ -288,6 +288,39 @@ async def test_waiting_block_lends_its_cpu_and_takes_it_back(shared: Client) -> 
     assert order == ["second done", "first resumed"]
 
 
+async def test_time_limit_around_a_waiting_block_does_not_give_its_cpu_away(
+    shared: Client,
+) -> None:
+    jobs = JobRegistry()
+    order: list[str] = []
+    paused, computing = asyncio.Event(), asyncio.Event()
+
+    @jobs.job("first", Message, cpu_millicores=1000, memory_mib=10)
+    async def first(context: JobContext, payload: Message) -> None:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.02), context.waiting():
+                await asyncio.Event().wait()
+        paused.set()
+        await computing.wait()
+        order.append("first done")
+
+    @jobs.job("second", Message, cpu_millicores=1000, memory_mib=10)
+    async def second(context: JobContext, payload: Message) -> None:
+        order.append("second started")
+
+    async with running(shared, jobs, jobs_at_once=None, cpu_millicores=1000, memory_mib=100):
+        one = await shared.enqueue(first, Message("a"), tenant="acme")
+        await paused.wait()
+        two = await shared.enqueue(second, Message("b"), tenant="acme")
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.2):
+                await shared.wait(two.job_id, tenant="acme")
+        computing.set()
+        await finished(shared, one.job_id)
+        await finished(shared, two.job_id)
+    assert order == ["first done", "second started"]
+
+
 async def test_cancelled_worker_returns_jobs_and_connections(
     shared: Client, pool: SqlitePool
 ) -> None:

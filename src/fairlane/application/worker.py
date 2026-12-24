@@ -504,15 +504,20 @@ class WorkerRunner:
         try:
             yield
         except asyncio.CancelledError:
-            raise  # The job is ending, so it needs no CPU back.
+            self._ledger.retake_cpu(job_id)
+            raise
         except BaseException:
             await self._regain_cpu(job_id)
             raise
         await self._regain_cpu(job_id)
 
     async def _regain_cpu(self, job_id: str) -> None:
-        while not self._ledger.resume_cpu(job_id):
-            await self._capacity_freed.wait()
+        try:
+            while not self._ledger.resume_cpu(job_id):
+                await self._capacity_freed.wait()
+        except asyncio.CancelledError:
+            self._ledger.retake_cpu(job_id)
+            raise
 
     def _announce_capacity(self) -> None:
         self._capacity_freed.set()  # Wakes those who wait now. The next ones wait for a new event.
