@@ -19,7 +19,9 @@ ADMIN = Admin(name="admin", password=PASSWORD)
 PRIVATE = "a private text"
 
 
-async def fetch(application: Any, path: str, login: str | None, **headers: str) -> tuple[Any, str]:
+async def fetch(
+    application: Any, path: str, login: str | None, raw_path: bytes | None = None, **headers: str
+) -> tuple[Any, str]:
     """Send a GET request and return the start of the answer and its text."""
     sent: list[Any] = []
     if login is not None:
@@ -29,6 +31,7 @@ async def fetch(application: Any, path: str, login: str | None, **headers: str) 
         "type": "http",
         "method": "GET",
         "path": address,
+        "raw_path": raw_path,
         "query_string": query.encode(),
         "headers": [(name.encode(), value.encode()) for name, value in headers.items()],
     }
@@ -102,3 +105,21 @@ def test_the_printed_address_opens_the_page() -> None:
         port = listening.getsockname()[1]
         assert address_of("127.0.0.1", listening) == f"http://127.0.0.1:{port}/"
         assert urlsplit(address_of("::1", listening)).hostname == "::1"
+
+
+@pytest.mark.parametrize(
+    ("asked", "path", "status"),
+    [
+        ("/admin/jobs", "/", 307),
+        ("/admin/jobs/", "/", 200),
+        ("/admin/jobs/page/index.css", "/page/index.css/", 200),
+        ("/admin/jobs/api/workers", "/api/workers/", 200),
+    ],
+)
+async def test_the_page_works_below_a_framework_that_ends_every_path_with_a_slash(
+    client: Client, asked: str, path: str, status: int
+) -> None:
+    start, _ = await fetch(protected_page(client, ADMIN), path, LOGIN, raw_path=asked.encode())
+    assert start["status"] == status
+    if status == 307:
+        assert dict(start["headers"])[b"location"] == b"jobs/"
