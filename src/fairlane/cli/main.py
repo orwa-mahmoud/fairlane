@@ -205,7 +205,9 @@ def _add_migrate(group: "Group") -> None:
 def _add_worker(group: "Group") -> None:
     worker = _add(group, "worker", commands.work, "run jobs until stopped")
     worker.add_argument("jobs", metavar="MODULE:REGISTRY", help=REGISTRY_HELP)
-    worker.add_argument("--name", help="defaults to the host, the process and a random part")
+    worker.add_argument(
+        "--name", help="its own name, by default the host, the process and a random part"
+    )
     room = worker.add_argument_group(
         "what may run at once", "a number of jobs, or CPU and memory. 50 jobs when nothing is set"
     )

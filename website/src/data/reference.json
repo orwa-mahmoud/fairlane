@@ -2337,6 +2337,7 @@
     "Takes jobs from a client's queue and runs their registered handlers.",
     "The worker uses the client's connections and leaves them open when it stops. ``settings`` are its own numbers and lanes, so one process can run several workers that differ. Without them it uses those of the client.",
     "``pick`` is your own rule for which job goes first. It gets some of the waiting jobs, the oldest first, and returns them in the order you want, for example ``pick=lambda jobs: reversed(jobs)`` for the newest first. Without it the mode decides. Room, lanes, limits and ordering keys are checked as always. It is called often and holds up the worker while it runs, so it must be quick and must not ask a database.",
+    "``name`` is what the list of workers and the metrics call it. Workers with the same name show up as one there, so give each its own, or leave it out.",
     "``observers`` receive typed events, for example a ``Metrics`` object. They run in the background and can neither delay nor fail a job."
    ],
    "attributes": [],
@@ -3075,7 +3076,7 @@
     },
     {
      "name": "--name",
-     "text": "defaults to the host, the process and a random part",
+     "text": "its own name, by default the host, the process and a random part",
      "required": false,
      "value": "NAME"
     },

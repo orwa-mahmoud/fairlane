@@ -48,6 +48,9 @@ class Worker:
     lanes, limits and ordering keys are checked as always. It is called often and holds up the
     worker while it runs, so it must be quick and must not ask a database.
 
+    ``name`` is what the list of workers and the metrics call it. Workers with the same name show up
+    as one there, so give each its own, or leave it out.
+
     ``observers`` receive typed events, for example a ``Metrics`` object. They run in the
     background and can neither delay nor fail a job.
     """
