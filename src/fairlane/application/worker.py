@@ -223,14 +223,14 @@ class WorkerRunner:
 
     async def _report(self) -> None:
         """Tell operators how this worker is doing. A failed report never stops work."""
-        report = self._load()
+        report = self._own_report()
         self._sample(report)
         try:
             await self._store.report_worker(report, next_in_seconds=self._options.report_seconds)
         except StoreError:
             logger.warning("Worker %s could not report its state.", self.name, exc_info=True)
 
-    def _load(self) -> WorkerReport:
+    def _own_report(self) -> WorkerReport:
         return WorkerReport(
             name=self.name,
             running=len(self._tasks),
@@ -245,7 +245,7 @@ class WorkerRunner:
         )
 
     def _sample(self, report: WorkerReport) -> None:
-        """Tell observers the same, and which jobs the last round passed over."""
+        """Tell observers the same, and which jobs the last look passed over."""
         self._events.emit(
             WorkerSampled(
                 worker=self.name,
@@ -263,7 +263,7 @@ class WorkerRunner:
 
     async def _sign_off(self) -> None:
         self._intake.forget_waits()
-        self._sample(self._load())
+        self._sample(self._own_report())
         try:
             await self._store.remove_worker(self.name)
         except StoreError:
@@ -494,7 +494,7 @@ class WorkerRunner:
                     raise
             await asyncio.sleep(min(self._options.poll_seconds, OUTAGE_PAUSE_SECONDS))
 
-    def _stop_job(self, job_id: str, reason: "StopReason") -> bool:
+    def _stop_job(self, job_id: str, reason: StopReason) -> bool:
         """Stop a running handler. Once it has ended, the database decides what its outcome is."""
         if job_id not in self._tasks or job_id in self._stop_reasons or job_id in self._ended:
             return False
