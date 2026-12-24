@@ -192,7 +192,15 @@ class WorkerRunner:
 
     async def _report(self) -> None:
         """Tell operators how this worker is doing. A failed report never stops work."""
-        report = WorkerReport(
+        report = self._load()
+        self._sample(report)
+        try:
+            await self._store.report_worker(report, next_in_seconds=self._options.report_seconds)
+        except StoreError:
+            logger.warning("Worker %s could not report its state.", self.name, exc_info=True)
+
+    def _load(self) -> WorkerReport:
+        return WorkerReport(
             name=self.name,
             running=len(self._tasks),
             stopping=self.stopping,
@@ -204,6 +212,9 @@ class WorkerRunner:
             demands=self._demands,
             memory=None if self._memory is None else self._memory.look(),
         )
+
+    def _sample(self, report: WorkerReport) -> None:
+        """Tell observers the same, and which jobs the last round passed over."""
         self._events.emit(
             WorkerSampled(
                 worker=self.name,
@@ -218,12 +229,10 @@ class WorkerRunner:
                 events_dropped=self._events.dropped,
             )
         )
-        try:
-            await self._store.report_worker(report, next_in_seconds=self._options.report_seconds)
-        except StoreError:
-            logger.warning("Worker %s could not report its state.", self.name, exc_info=True)
 
     async def _sign_off(self) -> None:
+        self._intake.forget_waits()
+        self._sample(self._load())
         try:
             await self._store.remove_worker(self.name)
         except StoreError:

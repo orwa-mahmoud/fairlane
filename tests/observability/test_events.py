@@ -14,7 +14,7 @@ from fairlane.domain.jobs.entities import JobEvent, Lane
 from fairlane.errors import JobFailedError
 from support.databases import Database
 from support.jobs import Message
-from support.workers import finished, own
+from support.workers import eventually, finished, own
 
 
 @pytest_asyncio.fixture
@@ -69,6 +69,26 @@ async def test_metrics_count_outcomes_without_identifying_anyone(client: Client)
     assert "memory_mib" not in text  # A worker that counts jobs has none to show.
     assert "private" not in text
     assert "request-7" not in text
+
+
+async def test_stopped_worker_leaves_no_wait_behind_that_would_raise_an_alarm(
+    client: Client,
+) -> None:
+    jobs, metrics = define(seconds=0.3), Metrics()
+    send = jobs.resolve("send", 1)
+    settings = own(client, jobs_at_once=2, lanes="interactive:1-2")
+    worker = Worker(client, jobs, settings=settings, name="w", observers=[metrics])
+    task = asyncio.create_task(worker.run())
+    for _ in range(3):
+        await client.enqueue(send, Message("a"), tenant="acme")
+    await eventually(lambda: 'fairlane_oldest_wait_seconds{worker="w"' in metrics.prometheus())
+    worker.stop()
+    async with asyncio.timeout(10):
+        await task
+    text = metrics.prometheus()
+    assert 'fairlane_running_jobs{worker="w"} 0.0' in text
+    assert "fairlane_oldest_wait_seconds{" not in text
+    assert "fairlane_waiting_jobs{" not in text
 
 
 async def test_events_carry_the_correlation_for_traces(client: Client) -> None:

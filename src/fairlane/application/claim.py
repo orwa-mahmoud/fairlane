@@ -327,6 +327,11 @@ class Intake:
             longest = self.oldest_wait_seconds.get(candidate.lane, 0.0)
             self.oldest_wait_seconds[candidate.lane] = max(longest, waited)
 
+    def forget_waits(self) -> None:
+        """Say nothing more about jobs passed over, once this worker looks at the queue no more."""
+        self.waiting = Counter()
+        self.oldest_wait_seconds = {}
+
     async def _claim(
         self,
         chosen: Sequence[Candidate],
