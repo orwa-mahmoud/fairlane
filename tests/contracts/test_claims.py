@@ -8,7 +8,15 @@ from typing import Any
 
 import pytest
 
-from fairlane.domain.jobs.entities import Job, JobEvent, JobState, JobSubmission, Lane, Progress
+from fairlane.domain.jobs.entities import (
+    MAX_COUNT,
+    Job,
+    JobEvent,
+    JobState,
+    JobSubmission,
+    Lane,
+    Progress,
+)
 from fairlane.domain.jobs.ports import (
     JobQuery,
     JobStore,
@@ -131,6 +139,14 @@ async def test_retry_keeps_its_place_in_the_conversation(
     assert (retried.attempts, retried.generation) == (2, 2)
     assert await settle_one(store, retried, Settlement(state=JobState.FAILED, error="still busy"))
     assert await ready_ids(store) == [second]
+
+
+async def test_failure_with_the_largest_number_of_attempts_can_be_retried(store: JobStore) -> None:
+    job_id = await add(store, max_attempts=MAX_COUNT)
+    broken = Settlement(state=JobState.FAILED, error="broken")
+    assert await settle_one(store, await claim(store, job_id), broken)
+    await store.retry(job_id, tenant="acme", generation=1, action=OperatorAction(actor="orla"))
+    assert (await claim(store, job_id)).attempts == 2
 
 
 @pytest.mark.parametrize("by_tenant", [True, False])

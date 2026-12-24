@@ -14,6 +14,8 @@ MAX_KEY_LENGTH: Final = 200
 MAX_PRIORITY: Final = 100
 MAX_PERCENT: Final = 100
 MAX_PROGRESS_LENGTH: Final = 200
+MAX_COUNT: Final = 2**31 - 1
+"""The largest number that every database keeps in the column of a count."""
 
 _LANE_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 LANE_NAME_RULE: Final = (
@@ -356,6 +358,6 @@ def validate_owner(owner: str | None) -> None:
         validate_name("owner", owner)
 
 
-def _validate_count(name: str, value: int, *, minimum: int, maximum: int = 2**31 - 1) -> None:
+def _validate_count(name: str, value: int, *, minimum: int, maximum: int = MAX_COUNT) -> None:
     if type(value) is not int or not minimum <= value <= maximum:
         raise InvalidJobError(f"{name} must be a whole number from {minimum} to {maximum}.")

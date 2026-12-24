@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from fairlane.domain.idempotency.entities import fingerprint
 from fairlane.domain.jobs.entities import (
+    MAX_COUNT,
     ErrorCode,
     HistoryEntry,
     Job,
@@ -1209,7 +1210,7 @@ class SqlStore(
             "UPDATE fairlane_jobs SET state = 'waiting', due_at = ?, attempt_limit = ?,"
             " cancel_requested = 0, finished_at = NULL WHERE id = ?",
             now,
-            job.attempts + job.submission.max_attempts,
+            min(job.attempts + job.submission.max_attempts, MAX_COUNT),
             job.id,
         )
         await self._announce(session)
