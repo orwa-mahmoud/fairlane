@@ -287,6 +287,11 @@ class SqlServerStore(SqlStore):
             )
 
     @override
+    async def _lock_schedules_of(self, session: Session, tenant: str) -> None:
+        # An update waits for each row it looks at, so two of these would wait for each other.
+        await self._lock(session, "schedules", tenant)
+
+    @override
     async def _keep_first_key(self, session: Session, *values: object) -> bool:
         # The lock makes a concurrent submission of the same key wait here, and no other one.
         # Nothing fails, because an error would end a caller's transaction when XACT_ABORT is on.

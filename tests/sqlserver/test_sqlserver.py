@@ -194,3 +194,36 @@ async def test_strict_isolation_of_a_caller_does_not_lock_a_running_job(
         assert set(await client.store.renew(list(held.values()), lease_seconds=60)) == set(held)
         await transaction.rollback()
         await transaction.close()
+
+
+@pytest.mark.parametrize("row_versions", [True, False])
+async def test_applications_that_store_their_schedules_at_once_do_not_lock_each_other(
+    database: SqlServerDatabase, row_versions: bool
+) -> None:
+    await database.keep_row_versions(row_versions)
+    # Shorter than the time after which the server itself ends a deadlock.
+    settings = Settings(pool_size=6, database_wait_seconds=2)
+    names = [f"report-{number}" for number in range(5)]
+    async with Client.connect(database.url, settings=settings) as client:
+        await client.migrate()
+        for hour in range(4):
+            await asyncio.gather(
+                *(
+                    client.schedule(
+                        reply,
+                        Message("a"),
+                        name=name,
+                        tenant="acme",
+                        rule=f"0 {hour} * * *",
+                        zone="UTC",
+                    )
+                    for name in names
+                )
+            )
+            await asyncio.gather(
+                *(
+                    client.change_schedule(name, tenant="acme", rule=f"30 {hour} * * *", zone="UTC")
+                    for name in names
+                )
+            )
+        assert [stored.schedule.name for stored in await client.schedules(tenant="acme")] == names

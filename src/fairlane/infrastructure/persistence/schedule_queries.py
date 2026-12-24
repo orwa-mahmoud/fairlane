@@ -56,9 +56,16 @@ class ScheduleQueries(SqlBase):
     ) -> None:
         """Add an entry to a job's history."""
 
+    async def _lock_schedules_of(self, session: Session, tenant: str) -> None:
+        """Keep apart the transactions that change a schedule and go through all of a tenant's.
+
+        A database does nothing here when it only waits for the rows that such a one matches.
+        """
+
     async def put_schedule(self, schedule: Schedule) -> StoredSchedule:
         async def work(session: Session) -> StoredSchedule:
             tenant = tenant_value(schedule.submission.tenant)
+            await self._lock_schedules_of(session, tenant)
             now = from_micros(await self._now(session))
             found = await self._lock_schedule(session, schedule.name, tenant)
             stored = StoredSchedule(schedule=schedule, next_run_at=schedule.next_run(now))
@@ -86,6 +93,7 @@ class ScheduleQueries(SqlBase):
     ) -> StoredSchedule:
         async def work(session: Session) -> StoredSchedule:
             stored = tenant_value(tenant)
+            await self._lock_schedules_of(session, stored)
             found = await self._lock_schedule(session, name, stored)
             if found is None:
                 raise ScheduleNotFoundError(name, tenant=tenant)
@@ -120,6 +128,7 @@ class ScheduleQueries(SqlBase):
     ) -> StoredSchedule:
         async def work(session: Session) -> StoredSchedule:
             stored = tenant_value(tenant)
+            await self._lock_schedules_of(session, stored)
             found = await self._lock_schedule(session, copy_of, stored)
             if found is None:
                 raise ScheduleNotFoundError(copy_of, tenant=tenant)
