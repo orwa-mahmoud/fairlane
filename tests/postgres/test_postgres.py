@@ -1,7 +1,9 @@
 """Behaviour that only the PostgreSQL backend has."""
 
 import asyncio
+import time
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -11,7 +13,7 @@ import pytest
 import pytest_asyncio
 
 from fairlane import Client, JobContext, JobRegistry, JobState, Settings
-from fairlane.errors import ConfigurationError
+from fairlane.errors import ConfigurationError, StoreError
 from support.jobs import Message, registry, reply
 from support.postgres import PostgresDatabase
 from support.workers import eventually, finished, running
@@ -70,6 +72,30 @@ async def test_listener_finds_work_committed_while_it_was_away(
         )
         second = await client.enqueue(reply, Message("b"), tenant="acme")
         assert (await finished(client, second.job_id)).state is JobState.SUCCEEDED
+
+
+def keep_the_event_loop_busy() -> None:
+    time.sleep(0.05)
+
+
+@pytest.mark.parametrize("turns", range(4))
+async def test_connection_that_the_server_ends_is_an_outage_at_every_moment(
+    database: PostgresDatabase, turns: int
+) -> None:
+    settings = Settings(pool_size=2)
+    async with Client.connect(database.url, settings=settings) as client:
+        await client.migrate()
+        await database.rows(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+            " WHERE application_name = current_setting('application_name')"
+            " AND pid <> pg_backend_pid()"
+        )
+        keep_the_event_loop_busy()  # It has not seen yet that the connection ended.
+        for _ in range(turns):  # What it has seen by now differs from turn to turn.
+            await asyncio.sleep(0)
+        with suppress(StoreError):
+            await client.workers()
+        assert not await client.workers()
 
 
 async def test_id_read_with_asyncpg_reaches_the_handler(worker_client: Client, pool: Any) -> None:

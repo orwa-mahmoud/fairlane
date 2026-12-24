@@ -63,6 +63,14 @@ from fairlane.infrastructure.persistence.sqlalchemy_connection import SharedDriv
 
 type Connection = asyncpg.Connection[Any] | PoolConnectionProxy[Any]
 
+_FAILURES: Final = (
+    OSError,
+    asyncpg.PostgresError,
+    asyncpg.InterfaceError,
+    asyncpg.InternalClientError,  # For a moment, a connection that the server ended raises this.
+)
+"""What the driver raises when an operation or its connection fails."""
+
 logger = logging.getLogger("fairlane.worker")
 
 CHANNEL: Final = "fairlane_work"
@@ -298,7 +306,7 @@ class PostgresStore(SqlStore):
                     await _until_ended(connection, ended)
                 finally:
                     connection.terminate()
-            except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError):
+            except _FAILURES:
                 logger.warning("Lost the notification connection. Polling goes on.", exc_info=True)
             failures += 1
             longest = min(LONGEST_RECONNECT_SECONDS, 2.0 ** min(failures, 10))
@@ -626,6 +634,6 @@ def _store_errors() -> Iterator[None]:
             "PostgreSQL refused the operation. Its user lacks a right for it, or is guarded and "
             "the transaction does not name the tenant of this work."
         ) from exc
-    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
+    except _FAILURES as exc:
         name = type(exc).__name__
         raise StoreError(f"PostgreSQL could not complete the operation: {name}.") from exc
