@@ -1,6 +1,7 @@
 """Claiming, ordering and fencing, on every database."""
 
 import asyncio
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
@@ -35,6 +36,17 @@ async def add(store: JobStore, connection: object | None = None, **options: Any)
     return (await store.enqueue(submission, connection=connection)).job_id
 
 
+async def add_many(
+    store: JobStore, database: Database, options: Iterable[Mapping[str, Any]]
+) -> list[str]:
+    """Submit many jobs quickly, in one transaction."""
+    transaction = await database.begin()
+    jobs = [await add(store, transaction.connection, **each) for each in options]
+    await transaction.commit()
+    await transaction.close()
+    return jobs
+
+
 async def ready_ids(store: JobStore, work: WorkFilter = EVERYTHING) -> list[str]:
     view = await store.ready(work)
     return [c.job_id for c in sorted(view.candidates, key=lambda c: c.sequence)]
@@ -55,14 +67,12 @@ async def state(store: JobStore, job_id: str) -> JobState:
 async def test_jobs_of_very_many_tenants_with_keys_are_found_together(
     store: JobStore, database: Database
 ) -> None:
-    transaction = await database.begin()
-    jobs = [
-        await add(store, transaction.connection, tenant=f"{lane}-{n}", lane=lane, ordering_key="k")
+    options = [
+        {"tenant": f"{lane}-{number}", "lane": lane, "ordering_key": "chat"}
         for lane in Lane
-        for n in range(170)
+        for number in range(170)
     ]
-    await transaction.commit()
-    await transaction.close()
+    jobs = await add_many(store, database, options)
     view = await store.ready(EVERYTHING, room=len(jobs))
     assert {candidate.job_id for candidate in view.candidates} == set(jobs)
 
@@ -425,14 +435,13 @@ async def test_long_and_blocked_conversations_hide_nothing(
 
 @pytest.mark.parametrize("work", [EVERYTHING, IN_TURNS])
 async def test_very_many_conversations_in_progress_hide_nothing(
-    store: JobStore, work: WorkFilter
+    store: JobStore, database: Database, work: WorkFilter
 ) -> None:
-    keys = [f"chat-{number}" for number in range(1200)]
-    busy = [await add(store, ordering_key=key) for key in keys]
+    keys = [{"ordering_key": f"chat-{number}"} for number in range(1200)]
+    busy = await add_many(store, database, keys)
     for start in range(0, len(busy), 100):
         await store.claim(busy[start : start + 100], owner="w", lease_seconds=LEASE)
-    for key in keys:
-        await add(store, ordering_key=key)
+    await add_many(store, database, keys)
     first = await add(store, ordering_key="new", priority=-10)
     await add(store, ordering_key="new")
     plain = await add(store)
