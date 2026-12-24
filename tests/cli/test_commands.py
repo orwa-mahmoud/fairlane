@@ -12,7 +12,9 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from fairlane import Client
+from fairlane import Client, JobState
+from fairlane.domain.jobs.ports import Settlement
+from support.claims import claim_one, settle_one
 from support.databases import Database
 from support.jobs import Message, export, reply
 from support.processes import OWN_GROUP, STOP_SIGNAL
@@ -129,6 +131,23 @@ async def test_failed_job_is_found_retried_and_traced(
 
     stale = await operator.run("retry", job_id, *TENANT, *version, *ORLA)
     assert (stale.code, json.loads(stale.err)["error"]["type"]) == (4, "StaleJobError")
+
+
+async def test_message_of_an_error_is_shown_only_with_the_content(
+    operator: Operator, client: Client
+) -> None:
+    submitted = await client.enqueue(reply, Message("a"), tenant="acme")
+    job = await claim_one(client.store, submitted.job_id, owner="worker-1", lease_seconds=60)
+    assert job is not None
+    said = "no mailbox\nfor private-text"
+    ended = Settlement(state=JobState.FAILED, error="ValueError", message=said)
+    await settle_one(client.store, job, ended)
+    assert "private-text" not in json.dumps(await operator.ok("show", job.id, *TENANT))
+    shown = await operator.ok("show", job.id, "--content", *TENANT)
+    assert [each["message"] for each in shown["error_messages"]] == [said]
+    process = await operator.start("show", job.id, "--content", *TENANT)
+    out, _ = await process.communicate()
+    assert f"Error message of attempt 1:\n{said}" in out.decode().replace("\r\n", "\n")
 
 
 async def test_uncertain_job_is_resolved(

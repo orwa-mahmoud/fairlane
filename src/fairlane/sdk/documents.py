@@ -1,7 +1,7 @@
 """Describes jobs, schedules and workers as JSON documents, the same everywhere they are shown."""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any
@@ -15,7 +15,7 @@ type Document = Mapping[str, Any]
 
 
 def job_document(job: Job) -> Document:
-    """Describe a job. ``data_document`` holds its payload and result, which are private."""
+    """Describe a job. ``data_document`` holds what can be private."""
     submission = job.submission
     return {
         "id": job.id,
@@ -45,11 +45,16 @@ def job_document(job: Job) -> Document:
     }
 
 
-def data_document(job: Job) -> Document:
-    """What a job was given and what it returned. Both can hold private data."""
+def data_document(job: Job, history: Sequence[HistoryEntry]) -> Document:
+    """What a job was given, what it returned and what its errors said. All can be private."""
     return {
         "payload": json.loads(job.submission.payload),
         "result": json.loads(job.outcome.result or "null"),
+        "error_messages": [
+            {"attempt": entry.attempt, "at": _time(entry.at), "message": entry.message}
+            for entry in history
+            if entry.message is not None
+        ],
     }
 
 
@@ -65,6 +70,7 @@ def explanation_document(explanation: Explanation) -> Document:
 
 
 def history_document(entry: HistoryEntry) -> Document:
+    """Describe an entry without the message of its error, which ``data_document`` holds."""
     return {
         "at": _time(entry.at),
         "event": entry.event.value,

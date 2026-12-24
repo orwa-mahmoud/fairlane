@@ -122,7 +122,7 @@ _SUCCEED: Final = "".join(
         HISTORY,
         "SELECT id, tenant, now, '",
         JobEvent.SUCCEEDED.value,
-        "', generation, attempts, owner, NULL, started_at FROM done RETURNING job_id",
+        "', generation, attempts, owner, NULL, NULL, started_at FROM done RETURNING job_id",
     )
 )
 """Ends attempts that succeeded and are still owned, in one statement.

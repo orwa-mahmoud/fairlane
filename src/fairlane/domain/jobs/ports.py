@@ -81,6 +81,8 @@ class Settlement:
     state: JobState
     result: str | None = field(default=None, repr=False)
     error: str | None = None
+    message: str | None = field(default=None, repr=False)
+    """The text of the error, when it may hold private data and the worker keeps it."""
     progress: Progress | None = None
     """The last progress of the attempt. None keeps what is stored."""
     retry_after_seconds: float = 0.0

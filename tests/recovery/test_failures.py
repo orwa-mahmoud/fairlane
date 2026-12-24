@@ -101,6 +101,72 @@ async def test_error_that_a_retry_cannot_fix_fails_at_once(client: Client) -> No
     assert (job.state, job.attempts) == (JobState.FAILED, 1)
 
 
+class UnreadableError(Exception):
+    def __str__(self) -> str:
+        raise RuntimeError("no text")
+
+
+@pytest.mark.parametrize("keeps", [False, True])
+async def test_message_of_an_error_is_stored_only_when_asked(client: Client, keeps: bool) -> None:
+    jobs = JobRegistry()
+    errors = [ValueError("no user اسم@example.com"), UnreadableError(), KeyError()]
+
+    async def handler(context: JobContext) -> None:
+        raise errors[context.attempt - 1]
+
+    task = define(jobs, handler)
+    async with running(client, jobs, keep_error_messages=keeps):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    history = await client.history(job.id, tenant="acme")
+    assert job.outcome.error == "KeyError"
+    assert [entry.note for entry in history] == ["ValueError", "UnreadableError", "KeyError"]
+    kept = ["no user اسم@example.com", "The error could not be turned into text.", None]
+    assert [entry.message for entry in history] == (kept if keeps else [None] * 3)
+    assert "example.com" not in repr(history)
+
+
+@pytest.mark.parametrize("kind", [ValueError, JobFailedError])
+async def test_error_with_any_text_ends_the_attempt(client: Client, kind: type[Exception]) -> None:
+    jobs = JobRegistry()
+
+    async def handler(context: JobContext) -> None:
+        raise kind("a\0b\x1b[2J\ud800\r\nline two\n" + "\N{GRINNING FACE}" * 2000)
+
+    task = define(jobs, handler, attempts=1)
+    async with running(client, jobs, keep_error_messages=True):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    (failed,) = await client.history(job.id, tenant="acme")
+    assert failed.event is JobEvent.FAILED
+    start = "a\ufffdb\ufffd[2J\ufffd\nline two\n\N{GRINNING FACE}"
+    if kind is JobFailedError:
+        assert (failed.note or "").startswith(f"JobFailedError: {start}")
+        assert failed.message is None
+    else:
+        assert failed.message is not None
+        assert failed.message.startswith(start)
+        assert (failed.message[-1], len(failed.message)) == ("…", 999)  # One line end was two.
+
+
+async def test_interrupted_step_keeps_the_message_of_its_error(client: Client) -> None:
+    jobs = JobRegistry()
+
+    async def send() -> None:
+        raise ConnectionError("smtp.internal hung up")
+
+    async def handler(context: JobContext) -> None:
+        await context.step("send", send, repeatable=False)
+
+    task = define(jobs, handler)
+    async with running(client, jobs, keep_error_messages=True):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert job.state is JobState.UNCERTAIN
+    assert "smtp.internal" not in (job.outcome.error or "")
+    assert (await client.history(job.id, tenant="acme"))[-1].message == "smtp.internal hung up"
+
+
 async def test_timeout_stops_the_attempt_and_retries(client: Client) -> None:
     jobs = JobRegistry()
 

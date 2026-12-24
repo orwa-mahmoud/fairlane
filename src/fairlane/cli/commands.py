@@ -154,12 +154,14 @@ async def show(client: Client, arguments: Namespace) -> Answer:
     history = await client.history(job.id, tenant=arguments.tenant)
     document = job_document(job)
     if arguments.content:
-        document = {**document, **data_document(job)}
+        document = {**document, **data_document(job, history)}
     entries = [history_document(entry) for entry in history]
-    text = output.details(document)
+    text = output.details({**document, "error_messages": None})
     if entries:
         columns = ("at", "event", "attempt", "actor", "note")
         text += "\n\n" + output.table(entries, columns)
+    for failed in document.get("error_messages", ()):
+        text += f"\n\nError message of attempt {failed['attempt']}:\n{failed['message']}"
     return Answer({**document, "history": entries}, text)
 
 

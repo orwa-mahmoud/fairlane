@@ -35,6 +35,7 @@ from support.compute_jobs import (
     inspect,
     jobs,
     keyed,
+    misread,
     record_and_finish,
     refuse,
     spin,
@@ -147,6 +148,15 @@ async def test_child_errors_keep_their_meaning(
     assert (job.state, job.attempts) == (JobState.FAILED, 1)
     assert job.outcome.error == "JobFailedError: page 3 is damaged"
     assert "compute_jobs.py" in caplog.text
+
+
+async def test_long_message_of_an_error_in_a_child_is_kept(client: Client) -> None:
+    async with running(client, jobs, compute_max=1, keep_error_messages=True):
+        submitted = await client.enqueue(misread, Order(100_000), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert job.outcome.error == "ValueError"
+    (failed,) = await client.history(job.id, tenant="acme")
+    assert failed.message == "\N{GRINNING FACE}" * 999 + "…"
 
 
 async def test_hung_child_is_killed_and_its_slot_freed(client: Client) -> None:

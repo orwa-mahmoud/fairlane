@@ -19,7 +19,7 @@ for a whole list. It needs `fairlane[ui]`.
 - `--live sse` shows changes within about a second. Without it an open page asks every few seconds.
 - `FAIRLANE_UI_DISABLED=change_schedule,add_schedule,run_schedule` switches actions off for
   everybody. Without it the admin can change when jobs run, add times and run one now.
-- `--hide-data` keeps payloads and results out of every answer.
+- `--hide-data` keeps payloads, results and error messages out of every answer.
 - The password travels with each request, so put a proxy with HTTPS in front of a page that others
   can reach.
 - To use your own login and rules, mount the page
@@ -60,7 +60,8 @@ fairlane retry JOB_ID --tenant acme --generation 3 --actor orla --reason "server
 saw: if someone was faster, the command is refused. The history records who retried the job and why.
 A complete program: [recovery.py](../examples/recovery.py).
 
-Payloads and results are private and appear only with `--content`.
+Payloads, results and [kept error messages](jobs.md#retries) are private and appear only with
+`--content`.
 
 ## Resolve uncertain work
 

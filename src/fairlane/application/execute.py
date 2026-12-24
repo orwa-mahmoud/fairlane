@@ -3,12 +3,13 @@
 import asyncio
 import logging
 from collections.abc import Awaitable
+from dataclasses import replace
 from typing import Any, Protocol
 
 from fairlane import _jitter
 from fairlane.domain.jobs.context import JobContext
 from fairlane.domain.jobs.entities import Job, JobState
-from fairlane.domain.jobs.failures import describe
+from fairlane.domain.jobs.failures import Failure, describe
 from fairlane.domain.jobs.ports import Settlement
 from fairlane.domain.jobs.registration import JobDefinition
 from fairlane.errors import AttemptTimeoutError
@@ -27,9 +28,17 @@ class Executor(Protocol):
 
 
 async def run_attempt(
-    executor: Executor, job: Job, definition: JobDefinition[Any, Any], context: JobContext
+    executor: Executor,
+    job: Job,
+    definition: JobDefinition[Any, Any],
+    context: JobContext,
+    *,
+    keep_message: bool = False,
 ) -> Settlement:
-    """Run a handler within its time limit and decide what its ending means."""
+    """Run a handler within its time limit and decide what its ending means.
+
+    With ``keep_message`` the text of an error is part of the settlement.
+    """
     try:
         attempt = executor.run(job, definition, context)
         result = await _limited(attempt, definition.options.timeout_seconds)
@@ -37,7 +46,11 @@ async def run_attempt(
         logger.exception(
             "Job %s of kind %s failed on attempt %d", job.id, job.submission.kind, job.attempts
         )
-        return _settlement_for_error(job, definition, exc, effect=context.unconfirmed_effect)
+        failure = describe(exc)
+        settlement = _settlement_for_failure(
+            job, definition, failure, effect=context.unconfirmed_effect
+        )
+        return replace(settlement, message=failure.message) if keep_message else settlement
     return Settlement(state=JobState.SUCCEEDED, result=result)
 
 
@@ -47,11 +60,10 @@ def unconfirmed(effect: str | None, note: str) -> Settlement:
     return Settlement(state=JobState.UNCERTAIN, error=f"Outcome unknown{step}. {note}")
 
 
-def _settlement_for_error(
-    job: Job, definition: JobDefinition[Any, Any], error: Exception, *, effect: str | None
+def _settlement_for_failure(
+    job: Job, definition: JobDefinition[Any, Any], failure: Failure, *, effect: str | None
 ) -> Settlement:
     """Choose between an operator, another attempt and giving up."""
-    failure = describe(error)
     if effect is not None or failure.uncertain:
         return unconfirmed(effect, failure.note)
     if failure.final or job.attempts >= job.attempt_limit:

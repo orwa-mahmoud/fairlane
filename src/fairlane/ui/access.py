@@ -17,7 +17,7 @@ class Action(StrEnum):
     VIEW = "view"
     """See jobs with their errors, progress and history, schedules, workers and counts."""
     VIEW_DATA = "view_data"
-    """See what a job was given and what it returned."""
+    """See what a job was given, what it returned and the messages of its errors."""
     RETRY = "retry"
     """Give a failed job new attempts."""
     CANCEL = "cancel"

@@ -110,7 +110,7 @@ async def failed_job(
     submitted = await client.enqueue(reply, Message(PRIVATE), **submission)
     job = await claim_one(client.store, submitted.job_id, owner="worker", lease_seconds=60)
     assert job is not None
-    await settle_one(client.store, job, Settlement(state=state, error="Broken"))
+    await settle_one(client.store, job, Settlement(state=state, error="Broken", message=PRIVATE))
     tenant = submission.get("tenant")
     failed = await client.get(submitted.job_id, tenant=tenant)
     assert failed is not None
@@ -328,14 +328,28 @@ async def test_no_answer_holds_the_data_of_a_job_when_view_data_is_refused(clien
         await browser.get("/api/job", **named),
         await browser.get("/api/job/data", **named),
         await browser.get("/api/jobs", all_tenants="true"),
+        await browser.get("/api/jobs/page"),
+        await browser.get("/api/reasons"),
         await browser.post("/api/job/retry", {"generation": job.generation}, **named),
         await browser.post("/api/job/cancel", **named),
     ]
-    assert [answer.status for answer in answers] == [200, 403, 200, 200, 200]
+    assert [answer.status for answer in answers] == [200, 403, 200, 200, 200, 200, 200]
     assert not [answer for answer in answers if PRIVATE in answer.text]
     assert "view_data" not in answers[0].document["actions"]
     data = await Browser(client, Rules(everything)).get("/api/job/data", **named)
-    assert data.document == {"payload": {"text": PRIVATE}, "result": None}
+    (failed, *_) = await client.history(job.id, tenant=None)
+    assert data.document == {
+        "payload": {"text": PRIVATE},
+        "result": None,
+        "error_messages": [{"attempt": 1, "at": failed.at.isoformat(), "message": PRIVATE}],
+    }
+
+
+async def test_message_of_an_error_cannot_be_guessed_through_the_search(client: Client) -> None:
+    await failed_job(client)
+    browser = Browser(client, Rules(lambda action, *_: action is not Action.VIEW_DATA))
+    assert len((await browser.get("/api/jobs", error="Broken")).document["jobs"]) == 1
+    assert (await browser.get("/api/jobs", error=PRIVATE)).document["jobs"] == []
 
 
 async def test_user_who_may_retry_cannot_cancel(client: Client) -> None:

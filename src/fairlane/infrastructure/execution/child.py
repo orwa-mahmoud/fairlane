@@ -1,5 +1,6 @@
 """The child process that runs compute handlers."""
 
+import json
 import os
 import signal
 import sys
@@ -108,8 +109,16 @@ def _run(connection: Pipe, definition: JobDefinition[Any, Any], job: Run, max_by
         value = definition.compute_handler(context, payload)
         return Done(result=definition.results.encode(value, max_bytes=max_bytes))
     except Exception as exc:
-        trace = traceback.format_exc()[-max_bytes:]
+        trace = _end_of(traceback.format_exc(), max_bytes)
         return Done(failure=describe(exc), traceback=trace)
+
+
+def _end_of(text: str, max_bytes: int) -> str:
+    """Keep as much of the end of a text as fits into ``max_bytes`` of JSON."""
+    kept = text[-max_bytes:]
+    while (size := len(json.dumps(kept)) - len('""')) > max_bytes:
+        kept = kept[len(kept) - len(kept) * max_bytes // size :]
+    return kept
 
 
 def _exit_with_parent() -> None:

@@ -158,6 +158,7 @@ Each can be passed to `Settings(...)` or set as a variable. A value in code wins
 | `FAIRLANE_JOBS_AHEAD` | 0 | How many jobs a worker without a free place [takes ahead](#take-jobs-ahead) |
 | `FAIRLANE_REPORT_SECONDS` | 10 | How often a worker reports its load |
 | `FAIRLANE_MAX_PAYLOAD_BYTES` | 65536 | The largest payload or result |
+| `FAIRLANE_KEEP_ERROR_MESSAGES` | false | Whether [the text of every error](jobs.md#retries) is stored |
 
 ## Metrics and events
 

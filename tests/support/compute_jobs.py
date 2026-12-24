@@ -133,6 +133,12 @@ def refuse(context: ComputeContext, order: Order) -> None:
     raise JobFailedError("page 3 is damaged", retry=False)
 
 
+@jobs.job("misread", Order, profile=Profile.COMPUTE, max_attempts=1)
+def misread(context: ComputeContext, order: Order) -> None:
+    """Fail with a text that is much longer as JSON, and too long for one message to the worker."""
+    raise ValueError("\N{GRINNING FACE}" * order.number)
+
+
 @jobs.job("hang", Order, profile=Profile.COMPUTE, max_attempts=1, timeout_seconds=1.5)
 def hang(context: ComputeContext, order: Order) -> None:
     threading.Event().wait()

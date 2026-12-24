@@ -148,6 +148,11 @@ function data(job, content) {
       html`<h3>Result</h3>
         <pre tabindex="0">${JSON.stringify(content.result, null, 2)}</pre>`
     }
+    ${content.error_messages.map(
+      ({ attempt, message }) =>
+        html`<h3>Error message of attempt ${attempt}</h3>
+          <pre tabindex="0">${message}</pre>`,
+    )}
   `;
 }
 

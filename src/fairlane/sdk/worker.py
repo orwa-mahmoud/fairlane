@@ -94,6 +94,7 @@ class Worker:
             name=self.name,
             jobs_ahead=chosen.jobs_ahead,
             max_result_bytes=chosen.max_payload_bytes,
+            keep_error_messages=chosen.keep_error_messages,
             executors=executors,
         )
         self._warn_of_jobs_too_large(registry)

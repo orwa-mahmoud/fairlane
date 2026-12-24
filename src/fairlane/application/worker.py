@@ -84,6 +84,7 @@ class WorkerRunner:
         name: str,
         executors: Mapping[Profile, Executor],
         max_result_bytes: int,
+        keep_error_messages: bool = False,
         jobs_ahead: int = 0,
         pick: Pick | None = None,
         transport: WakeTransport | None = None,
@@ -96,6 +97,7 @@ class WorkerRunner:
         self._signal = signal
         self._executors = executors
         self._max_result_bytes = max_result_bytes
+        self._keep_error_messages = keep_error_messages
         self._transport = transport
         self._events = EventStream(observers)
         self._policy = policy
@@ -313,7 +315,9 @@ class WorkerRunner:
         try:
             definition = self._registry.resolve(submission.kind, submission.payload_version)
             executor = self._executors[definition.options.profile]
-            settlement = await run_attempt(executor, job, definition, context)
+            settlement = await run_attempt(
+                executor, job, definition, context, keep_message=self._keep_error_messages
+            )
             self._make_room(job)
             if stored := await self._settle(job, settlement):
                 outcome = EVENT_OF_STATE[stored.state]

@@ -192,6 +192,11 @@ raise JobFailedError("rate limited", retry_after_seconds=60)
 The text of a `JobFailedError` is stored for operators. Other exceptions are stored by type only,
 because their text may be private. The worker's log has the full error.
 
+To store that text too, start workers with `FAIRLANE_KEEP_ERROR_MESSAGES=true`. Fairlane then keeps
+the first 1,000 characters of the message for each failed attempt. They are shown like payloads and
+results: in `fairlane show JOB_ID --content`, and on the admin page to those who may `view_data`. In
+your own code, read `message` in `client.history()`.
+
 ## Show how far a job is
 
 ```python
