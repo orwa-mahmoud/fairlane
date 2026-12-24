@@ -626,6 +626,11 @@ def _store_errors() -> Iterator[None]:
             "PostgreSQL refused the operation. Its user lacks a right for it, or is guarded and "
             "the transaction does not name the tenant of this work."
         ) from exc
-    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
+    except OSError as exc:
+        raise StoreError(
+            f"PostgreSQL cannot be reached: {type(exc).__name__}. Check that it runs, and the host "
+            "and the port in the URL."
+        ) from exc
+    except (asyncpg.PostgresError, asyncpg.InterfaceError) as exc:
         name = type(exc).__name__
         raise StoreError(f"PostgreSQL could not complete the operation: {name}.") from exc

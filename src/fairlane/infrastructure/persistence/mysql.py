@@ -52,6 +52,7 @@ DUPLICATE_ROW: Final = 1062
 NO_SUCH_INDEX: Final = 1091
 LOCK_WAIT_TIMEOUT: Final = 1205
 DEADLOCK: Final = 1213
+UNREACHABLE: Final = 2003
 LOCKED_ROW: Final = 3572
 """A locking read with NOWAIT met a row that another transaction holds."""
 
@@ -457,6 +458,10 @@ _MEANINGS: Final[dict[object, tuple[type[StoreError], str]]] = {
     LOCK_WAIT_TIMEOUT: (StoreBusyError, "A MySQL row stayed locked by another transaction."),
     LOCKED_ROW: (StoreBusyError, "A MySQL row is locked by another transaction."),
     DEADLOCK: (StoreConflictError, "MySQL undid a transaction to end a deadlock."),
+    UNREACHABLE: (
+        StoreError,
+        "MySQL cannot be reached. Check that it runs, and the host and the port in the URL.",
+    ),
     KEY_RETRIEVAL_REFUSED: (
         StoreError,
         "MySQL wants an encrypted connection for this login. Add ?encrypt=yes to the URL, or "

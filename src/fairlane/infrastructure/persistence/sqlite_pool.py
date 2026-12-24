@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
+from fairlane.errors import StoreError
 from fairlane.infrastructure.persistence.blocking_pool import BlockingPool, Lent
 
 
@@ -21,6 +22,8 @@ class SqlitePool(BlockingPool[sqlite3.Connection]):
         self.busy_timeout_seconds = busy_timeout_seconds
 
         def connect() -> sqlite3.Connection:
+            if not path.parent.is_dir():
+                raise StoreError(f"SQLite cannot open {path}, because its folder does not exist.")
             connection = sqlite3.connect(path, timeout=busy_timeout_seconds, isolation_level=None)
             connection.execute("PRAGMA synchronous = FULL")
             return connection

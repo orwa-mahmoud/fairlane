@@ -57,6 +57,7 @@ _DUPLICATE: Final = (2601, 2627)
 _UNDONE: Final = (1205, 3960)
 _LOCK_TIMEOUT: Final = 1222
 _TIMEOUT_STATES: Final = ("HYT00", "HYT01")
+_UNREACHABLE: Final = "08001"
 _LINK_FAILURE: Final = "08"
 """How the state of every error about the connection itself begins."""
 _EXACT: Final = "COLLATE Latin1_General_100_BIN2"
@@ -504,6 +505,11 @@ def _translated(error: Any) -> StoreError:
         return StoreConflictError("SQL Server undid a transaction that met another one.")
     if error.native_error == _LOCK_TIMEOUT or error.sqlstate in _TIMEOUT_STATES:
         return StoreBusyError("SQL Server could not serve the request in time.")
+    if error.sqlstate == _UNREACHABLE:
+        return StoreError(
+            f"SQL Server cannot be reached (error {error.native_error}). Check that it runs, and "
+            "the host, the port and the options in the URL."
+        )
     return StoreError(
         f"SQL Server could not complete the operation (error {error.native_error}, "
         f"state {error.sqlstate})."
