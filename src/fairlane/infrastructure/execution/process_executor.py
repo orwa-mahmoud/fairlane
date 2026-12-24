@@ -3,8 +3,12 @@
 import asyncio
 import logging
 import multiprocessing
+import os
+import socket
+import sys
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from multiprocessing.context import SpawnProcess
@@ -148,12 +152,27 @@ class ProcessExecutor:
             child.process.kill()
             child.process.join()
             child.process.close()
-            child.connection.close()
+            _hang_up(child.connection)
 
         await finish(asyncio.get_running_loop().run_in_executor(self._threads, stop))
 
     async def _blocking[T](self, work: Callable[[], T]) -> T:
         return await asyncio.get_running_loop().run_in_executor(self._threads, work)
+
+
+def _hang_up(connection: Pipe) -> None:
+    """Close this end and wake the thread that reads from it.
+
+    A process that the handler forked may hold the other end, and Linux would let the thread wait
+    for as long as that process lives.
+    """
+    if sys.platform != "win32":  # Windows has no fork.
+        with (
+            socket.socket(fileno=os.dup(connection.fileno())) as end,
+            suppress(OSError),  # Nobody holds the other end any more.
+        ):
+            end.shutdown(socket.SHUT_RDWR)
+    connection.close()
 
 
 def _path(definition: JobDefinition[Any, Any]) -> HandlerPath:

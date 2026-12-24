@@ -185,6 +185,13 @@ def hang(context: ComputeContext, order: Order) -> None:
     threading.Event().wait()
 
 
+@jobs.job("hang-beside-a-copy", Order, profile=Profile.COMPUTE, max_attempts=1, timeout_seconds=1)
+def hang_beside_a_copy(context: ComputeContext, order: Order) -> None:
+    """Leave a process behind that has everything open that the child has."""
+    multiprocessing.get_context("fork").Process(target=time.sleep, args=(order.number,)).start()
+    threading.Event().wait()
+
+
 @jobs.job("hoard", Order, profile=Profile.COMPUTE)
 def hoard(context: ComputeContext, order: Order) -> int:
     """Touch a lot of memory, then report which process did it."""
