@@ -31,6 +31,7 @@ from fairlane.errors import (
     StoreError,
 )
 from fairlane.infrastructure.persistence.candidate_queries import passed_over
+from fairlane.infrastructure.persistence.claim_queries import STARTED, TENANTS_PER_ROUND
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.locking import (
     claimable_jobs,
@@ -53,16 +54,14 @@ from fairlane.infrastructure.persistence.sql_base import (
     acting_tenant,
     expand,
     micros,
+    padded,
     tenant_value,
 )
 from fairlane.infrastructure.persistence.sql_store import (
     HISTORY,
-    STARTED,
-    TENANTS_PER_ROUND,
     SqlStore,
     as_text,
     fence,
-    group,
 )
 from fairlane.infrastructure.persistence.sqlalchemy_connection import SharedDriver
 
@@ -509,7 +508,7 @@ class PostgresStore(SqlStore):
         time, value = self._time()
         chosen = self.claimable_jobs.format(time="(SELECT now FROM clock)")
         statement = _CLAIM.format(time=time, chosen=chosen)
-        return await session.rows(statement, *value, group(job_ids), owner, micros(lease_seconds))
+        return await session.rows(statement, *value, padded(job_ids), owner, micros(lease_seconds))
 
     @override
     async def _mark_started(
@@ -517,7 +516,7 @@ class PostgresStore(SqlStore):
     ) -> None:
         if not chosen:
             return
-        ids = group([row["id"] for row in chosen])
+        ids = padded([row["id"] for row in chosen])
         now = chosen[0]["now"]
         await session.rows(_START_LOCKED, now, ids, owner, micros(lease_seconds))
 
