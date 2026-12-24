@@ -67,9 +67,12 @@ class Site:
             self.gates[tenant].release()
 
 
-async def submit(client: Client, kind: str, tenant: str | None, number: int = 1) -> list[str]:
+async def submit(
+    client: Client, kind: str, tenant: str | None, number: int = 1, *, priority: int = 0
+) -> list[str]:
     job = JobSubmission(
         tenant=tenant,
+        priority=priority,
         kind=kind,
         payload='{"text": "a"}',
         lane={"reply": "replies", "report": "reports"}.get(kind, "standard"),
@@ -146,6 +149,17 @@ async def test_plans_limit_their_tenants_and_others_use_the_rest(
         client, site, lambda tenant: plans.get(tenant or "", TenantRule()), **{**mode, **places}
     ):
         await stays(lambda: site.running == {"free": 2, "pro": 6, None: 12})
+
+
+async def test_a_job_of_low_priority_does_not_hide_the_tenants_behind_a_long_line(
+    client: Client,
+) -> None:
+    site = Site()
+    await submit(client, "plain", "large", 80)
+    await submit(client, "plain", "large", priority=-100)
+    await submit(client, "plain", "small")
+    async with two_workers(client, site, TenantRule(jobs=1), **BY_NUMBER, jobs_at_once=4):
+        await stays(lambda: site.running == {"large": 1, "small": 1})
 
 
 async def test_stated_cpu_never_adds_up_to_more_than_the_tenant_may_use(client: Client) -> None:

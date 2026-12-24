@@ -209,13 +209,15 @@ class _FirstIn(_Search):
     @override
     def turn(self, rows: Sequence[Row]) -> None:
         page = self.mine(rows)
-        self.cut = len(page) >= self.asked
-        if not self.cut or self.many_keys:
+        full = len(page) >= self.asked
+        if not full or self.many_keys:
+            self.cut |= full
             self.finished = True
             return
         last = min(page, key=lambda row: row["priority"])
         self.highest = last["priority"]
         if Counter(row["priority"] for row in self.found.values())[self.highest] >= self.wanted:
+            self.cut = True
             self.finished = self.highest <= last["lowest"]
             self.highest -= 1
 
