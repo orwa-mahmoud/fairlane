@@ -596,7 +596,10 @@ export class FairlaneUi extends Element {
       case "clearFilters":
         return this._filter(NO_FILTERS);
       case "showReason":
-        return this._filter({ kind: about.kind, error: about.error?.slice(0, LONGEST_FILTER).trimEnd() });
+        return this._filter({
+          kind: about.kind,
+          error: about.error?.slice(0, LONGEST_FILTER).trimEnd(),
+        });
       case "chooseTime":
         this._foldTimes();
         return this._filter({ time: about.time, since: "", until: "" });
