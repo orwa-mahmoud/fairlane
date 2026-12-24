@@ -66,9 +66,10 @@ class RetryPolicy:
     """No wait is longer than this."""
 
     def __post_init__(self) -> None:
-        if self.first_delay_seconds < 0 or self.multiplier < 1:
+        # Asked this way round, because every comparison with NaN is false.
+        if not (self.first_delay_seconds >= 0 and self.multiplier >= 1):
             raise ConfigurationError("A retry delay cannot be negative or shrink.")
-        if self.longest_delay_seconds < self.first_delay_seconds:
+        if not self.longest_delay_seconds >= self.first_delay_seconds:
             raise ConfigurationError("The longest retry delay is shorter than the first.")
 
     def delay(self, attempt: int, *, spread: float) -> float:

@@ -1,5 +1,6 @@
 """Job submissions, payloads and lifecycle rules."""
 
+import math
 from dataclasses import dataclass, field, make_dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -14,7 +15,7 @@ from fairlane.configuration.settings import Settings
 from fairlane.domain.jobs.codec import Codec
 from fairlane.domain.jobs.context import JobContext
 from fairlane.domain.jobs.entities import JobState, JobSubmission, Profile, Progress
-from fairlane.domain.jobs.policies import require_transition
+from fairlane.domain.jobs.policies import RetryPolicy, require_transition
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import (
@@ -221,6 +222,13 @@ def test_impossible_submission_is_rejected(change: dict[str, Any]) -> None:
     valid = {"tenant": "acme", "kind": "reply", "payload": "{}"}
     with pytest.raises(InvalidJobError):
         JobSubmission(**(valid | change))
+
+
+@pytest.mark.parametrize("name", ["first_delay_seconds", "multiplier", "longest_delay_seconds"])
+def test_retry_policy_without_a_usable_number_is_refused(name: str) -> None:
+    """It would otherwise break when a job fails, and leave that job running."""
+    with pytest.raises(ConfigurationError):
+        RetryPolicy(**{name: math.nan})
 
 
 @pytest.mark.parametrize("amount", [-1, 1.5, True])
