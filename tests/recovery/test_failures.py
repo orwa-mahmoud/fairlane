@@ -146,6 +146,37 @@ async def test_every_error_gives_its_job_a_code(
     assert job.attempts == (1 if job.state is JobState.UNCERTAIN else 2)
 
 
+@pytest.mark.parametrize(
+    ("raised", "state", "attempts", "note"),
+    [
+        (JobFailedError("no such customer", retry=False), JobState.FAILED, 1, "no such customer"),
+        (UncertainOutcomeError("no answer"), JobState.UNCERTAIN, 1, "no answer"),
+        (JobFailedError("rate limited"), JobState.FAILED, 2, "rate limited"),
+    ],
+)
+async def test_error_of_a_task_group_keeps_what_it_says_about_the_job(
+    client: Client, raised: Exception, state: JobState, attempts: int, note: str
+) -> None:
+    jobs = JobRegistry()
+
+    async def fail(error: Exception) -> None:
+        raise error
+
+    async def handler(context: JobContext) -> None:
+        async with asyncio.TaskGroup() as outer:
+            outer.create_task(fail(ValueError("private")))
+            async with asyncio.TaskGroup() as inner:
+                inner.create_task(fail(raised))
+
+    task = define(jobs, handler, attempts=2)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (state, attempts)
+    assert job.outcome.error is not None
+    assert note in job.outcome.error
+
+
 async def test_job_that_succeeds_after_an_error_has_no_code(client: Client) -> None:
     jobs = JobRegistry()
 

@@ -203,6 +203,8 @@ raise JobFailedError("rate limited", retry_after_seconds=60)
 A wait that is not a number, or is longer than 100 years, is written to the worker's log, and the
 retry policy decides.
 
+The error keeps this meaning when a task of an `asyncio.TaskGroup` raises it.
+
 The text of a `JobFailedError` is stored for operators. Other exceptions are stored by type only,
 because their text may be private. The worker's log has the full error.
 
