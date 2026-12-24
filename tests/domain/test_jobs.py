@@ -13,7 +13,7 @@ import pytest
 from fairlane.configuration.settings import Settings
 from fairlane.domain.jobs.codec import Codec
 from fairlane.domain.jobs.context import JobContext
-from fairlane.domain.jobs.entities import JobState, JobSubmission, Profile
+from fairlane.domain.jobs.entities import JobState, JobSubmission, Profile, Progress
 from fairlane.domain.jobs.policies import require_transition
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.scheduling.resources import Resources
@@ -227,6 +227,18 @@ def test_impossible_submission_is_rejected(change: dict[str, Any]) -> None:
 def test_impossible_resource_amount_is_rejected(amount: Any) -> None:
     with pytest.raises(InvalidResourcesError, match="memory_mib"):
         Resources(memory_mib=amount)
+
+
+class LibraryNumber(float):
+    """A number as numeric libraries return it: a float by inheritance, not by type."""
+
+
+@pytest.mark.parametrize(
+    ("reported", "shown"), [(100.00000000000001, 100), (LibraryNumber(42.9), 42), (0, 0)]
+)
+def test_calculated_percent_is_rounded_down(reported: float, shown: int) -> None:
+    """A refusal would fail the job for good, at the end of its work."""
+    assert Progress.reported(reported, None).percent == shown
 
 
 def test_finished_work_cannot_run_again_without_an_operator() -> None:

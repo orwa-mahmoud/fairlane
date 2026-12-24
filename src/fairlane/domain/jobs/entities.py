@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, StrEnum
+from numbers import Real
 from typing import Final, Self
 
 from fairlane.domain.scheduling.resources import Resources
@@ -211,9 +212,7 @@ class Progress:
         """Check what a handler reported."""
         if percent is None and text is None:
             raise InvalidJobError("Progress needs a percent, a text or both.")
-        if percent is not None and not (
-            type(percent) in (int, float) and 0 <= percent <= MAX_PERCENT
-        ):
+        if percent is not None and not _is_percent(percent):
             raise InvalidJobError(
                 f"The percent of progress must be a number from 0 to {MAX_PERCENT}."
             )
@@ -356,6 +355,14 @@ def validate_owner(owner: str | None) -> None:
     """Accept None for no owner, and refuse empty text for the same reason as in a tenant."""
     if owner is not None:
         validate_name("owner", owner)
+
+
+def _is_percent(value: object) -> bool:
+    """Tell whether a number is a percent once it is rounded down.
+
+    Shares that are added up may end a little above 100, and libraries bring numbers of their own.
+    """
+    return isinstance(value, Real) and not isinstance(value, bool) and 0 <= value < MAX_PERCENT + 1
 
 
 def _validate_count(name: str, value: int, *, minimum: int, maximum: int = MAX_COUNT) -> None:
