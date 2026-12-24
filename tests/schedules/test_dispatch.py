@@ -57,6 +57,35 @@ async def test_competing_schedulers_submit_each_run_once(
     assert hours(await submitted(database, store)) == [1, 2, 3]
 
 
+async def test_schedule_that_cannot_run_is_logged_once_until_it_works_again(
+    store: JobStore, clock: ManualClock, database: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    lose_the_zone = "UPDATE fairlane_schedules SET zone = 'Mars/Olympus'"
+    find_the_zone = "UPDATE fairlane_schedules SET zone = 'UTC'"
+
+    async def write(sql: str) -> None:
+        transaction = await database.begin()
+        await transaction.run(sql)
+        await transaction.commit()
+        await transaction.close()
+
+    async def errors_of_three_rounds() -> int:
+        caplog.clear()
+        clock.advance(HOUR)
+        for _ in range(3):
+            await store.run_schedules(limit=10)
+        return len([record for record in caplog.records if record.exc_info])
+
+    await store.put_schedule(hourly())
+    await write(lose_the_zone)
+    assert await errors_of_three_rounds() == 1
+    assert await errors_of_three_rounds() == 0
+    await write(find_the_zone)
+    assert await errors_of_three_rounds() == 0
+    await write(lose_the_zone)
+    assert await errors_of_three_rounds() == 1
+
+
 async def test_schedule_without_a_tenant_runs_once_and_apart(
     store: JobStore, other_store: JobStore, clock: ManualClock
 ) -> None:

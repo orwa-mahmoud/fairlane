@@ -7,7 +7,7 @@ from dataclasses import replace
 from typing import Literal
 
 from fairlane.domain.jobs.entities import All, Job, JobEvent, JobSubmission
-from fairlane.domain.jobs.ports import OperatorAction, Submitted
+from fairlane.domain.jobs.ports import Clock, OperatorAction, Submitted
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
 from fairlane.errors import (
@@ -36,6 +36,11 @@ logger = logging.getLogger("fairlane.store")
 
 class ScheduleQueries(SqlBase):
     """Stores schedules and submits their jobs."""
+
+    def __init__(self, clock: Clock | None = None) -> None:
+        super().__init__(clock)
+        self._cannot_run: set[tuple[str, str]] = set()
+        """The schedules that failed when they were last due, by tenant and name."""
 
     @abstractmethod
     async def _enqueue(self, session: Session, job: JobSubmission) -> Submitted:
@@ -221,9 +226,12 @@ class ScheduleQueries(SqlBase):
         for row in due:
             try:
                 await self._run_due(row["name"], row["tenant"])
+                self._cannot_run.discard((row["tenant"], row["name"]))
             except ConfigurationError:
                 # For example a zone that this host has no data for. The others still run.
-                logger.exception("Schedule %s cannot run on this host.", row["name"])
+                if (row["tenant"], row["name"]) not in self._cannot_run:
+                    logger.exception("Schedule %s cannot run on this host.", row["name"])
+                self._cannot_run.add((row["tenant"], row["name"]))
         async with self._read() as session:
             upcoming = await session.rows(
                 "SELECT MIN(next_run_at) AS next_run_at FROM fairlane_schedules"
