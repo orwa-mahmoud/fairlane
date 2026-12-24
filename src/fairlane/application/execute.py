@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable
 from dataclasses import replace
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 from fairlane import _jitter
 from fairlane.domain.jobs.context import JobContext
@@ -12,9 +12,12 @@ from fairlane.domain.jobs.entities import ErrorCode, Job, JobState
 from fairlane.domain.jobs.failures import Failure, describe
 from fairlane.domain.jobs.ports import Settlement
 from fairlane.domain.jobs.registration import JobDefinition
-from fairlane.errors import AttemptTimeoutError
+from fairlane.errors import AttemptTimeoutError, JobFailedError, UncertainOutcomeError
 
 logger = logging.getLogger("fairlane.worker")
+
+_VERDICTS: Final = (JobFailedError, UncertainOutcomeError)
+"""Errors with which a handler says what becomes of its job, also while it is being stopped."""
 
 
 class Executor(Protocol):
@@ -46,8 +49,11 @@ async def run_attempt(
         raise  # Python itself ends the worker or the attempt.
     except BaseException as exc:
         # Also what is no Exception, as a library in another language raises when it crashes.
-        if isinstance(exc, asyncio.CancelledError) and _is_being_stopped():
-            raise
+        if _is_being_stopped() and not isinstance(exc, _VERDICTS):
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            logger.exception("Job %s failed to clean up when it was stopped.", job.id)
+            raise asyncio.CancelledError from exc
         logger.exception(
             "Job %s of kind %s failed on attempt %d", job.id, job.submission.kind, job.attempts
         )
@@ -100,7 +106,10 @@ async def _limited(attempt: Awaitable[str], seconds: float | None) -> str:
     try:
         async with limit:
             return await attempt
-    except TimeoutError as exc:
+    except _VERDICTS:
+        raise
+    except Exception as exc:
+        # Also an error in cleaning up, which hides why the handler had to.
         if seconds is not None and limit.expired():
             raise AttemptTimeoutError(seconds) from exc
         raise

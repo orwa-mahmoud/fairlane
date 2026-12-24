@@ -269,6 +269,63 @@ async def test_last_attempt_that_reaches_the_time_limit_has_its_code(client: Cli
     assert job.outcome.error_code == ErrorCode.TIMED_OUT
 
 
+@pytest.mark.parametrize("stop", ["cancel", "shutdown", "time limit"])
+async def test_a_stopped_job_ends_the_same_when_its_handler_fails_to_clean_up(
+    client: Client, stop: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    jobs = JobRegistry()
+    started = asyncio.Event()
+
+    async def handler(context: JobContext) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            raise RuntimeError("the connection was closed already")
+
+    task = define(jobs, handler, attempts=1, timeout=0.05 if stop == "time limit" else None)
+    submitted = await client.enqueue(task, Message("a"), tenant="acme")
+    async with running(client, jobs, drain_seconds=0.05):
+        await asyncio.wait_for(started.wait(), 10)
+        if stop == "cancel":
+            await client.cancel(submitted.job_id, tenant="acme", actor="orla")
+        if stop != "shutdown":
+            await finished(client, submitted.job_id)
+    job = await client.get(submitted.job_id, tenant="acme")
+    assert job is not None
+    assert (job.state, job.attempts, job.outcome.error_code) == {
+        "cancel": (JobState.CANCELLED, 1, None),
+        "shutdown": (JobState.WAITING, 0, None),
+        "time limit": (JobState.FAILED, 1, ErrorCode.TIMED_OUT),
+    }[stop]
+    assert "the connection was closed already" in caplog.text
+
+
+@pytest.mark.parametrize("stop", ["shutdown", "time limit"])
+async def test_a_handler_that_is_stopped_can_still_say_what_becomes_of_its_job(
+    client: Client, stop: str
+) -> None:
+    jobs = JobRegistry()
+    started = asyncio.Event()
+
+    async def handler(context: JobContext) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise JobFailedError("half of it was sent", code="HALF_SENT", retry=False) from None
+
+    task = define(jobs, handler, timeout=0.05 if stop == "time limit" else None)
+    submitted = await client.enqueue(task, Message("a"), tenant="acme")
+    async with running(client, jobs, drain_seconds=0.05):
+        await asyncio.wait_for(started.wait(), 10)
+        if stop != "shutdown":
+            await finished(client, submitted.job_id)
+    job = await client.get(submitted.job_id, tenant="acme")
+    assert job is not None
+    assert (job.state, job.outcome.error_code) == (JobState.FAILED, "HALF_SENT")
+
+
 class UnreadableError(Exception):
     def __str__(self) -> str:
         raise RuntimeError("no text")
