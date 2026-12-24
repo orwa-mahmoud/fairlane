@@ -7,6 +7,7 @@ from typing import ClassVar, Final
 
 from fairlane.domain.jobs.entities import ALL, All
 from fairlane.domain.jobs.retention import Cleanup, Retention
+from fairlane.infrastructure.persistence.schema import from_micros
 from fairlane.infrastructure.persistence.sql_base import (
     Row,
     Session,
@@ -97,7 +98,10 @@ class RetentionQueries(SqlBase):
             now = await self._now(session)
 
         async def run(expiry: _Expiry, days: float | None) -> int:
-            return 0 if days is None else await act(expiry, now - micros(days * SECONDS_PER_DAY))
+            # No stored time is before 1970, and an age beyond it may not fit in a duration.
+            if days is None or days * SECONDS_PER_DAY >= from_micros(now).timestamp():
+                return 0
+            return await act(expiry, now - micros(days * SECONDS_PER_DAY))
 
         return Cleanup(
             succeeded=await run(_SUCCEEDED, retention.succeeded_days),
