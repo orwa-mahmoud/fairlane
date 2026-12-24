@@ -4,7 +4,9 @@ import asyncio
 import itertools
 import logging
 import os
+from datetime import date
 from typing import Any
+from uuid import UUID
 
 import pytest
 
@@ -77,6 +79,44 @@ async def test_waiting_reports_missing_jobs_and_gives_up_on_time(client: Client)
         await client.wait(submitted.job_id, tenant="acme", timeout_seconds=0.05)
     with pytest.raises(InvalidJobError):
         await client.jobs(tenant="acme", limit=0)
+
+
+async def test_filter_that_can_match_no_job_is_refused(client: Client) -> None:
+    """An empty list would tell somebody who looks for failed jobs that there are none."""
+    asked: Any = client
+    for states in (JobState.FAILED, ["faild"]):
+        with pytest.raises(InvalidJobError, match="states"):
+            await asked.jobs(states=states)
+    assert await asked.jobs(states=["failed"]) == []
+    with pytest.raises(InvalidJobError, match="sort"):
+        await asked.page(sort="newest")
+    with pytest.raises(InvalidJobError, match="since"):
+        await asked.jobs(since=date(2026, 1, 1))
+
+
+async def test_id_that_is_no_text_is_not_taken_for_an_outage(client: Client) -> None:
+    """A web framework may turn the id in an address into a UUID."""
+    submitted = await client.enqueue(reply, Message("a"))
+    asked: Any = client
+    job_id = UUID(submitted.job_id)
+    for call in (
+        asked.get(job_id),
+        asked.history(job_id),
+        asked.jobs(job_id=job_id),
+        asked.cancel(job_id, actor="orla"),
+        asked.run_now(job_id, actor="orla"),
+    ):
+        with pytest.raises(InvalidJobError, match="job_id"):
+            await call
+
+
+async def test_job_that_is_not_registered_is_named(client: Client) -> None:
+    async def send(context: Any, payload: Message) -> None: ...
+
+    asked: Any = client
+    for job, name in ((send, "send"), ("reply", "'reply'")):
+        with pytest.raises(InvalidJobError, match=f"^{name} is not a registered job"):
+            await asked.enqueue(job, Message("a"))
 
 
 async def test_two_workers_share_one_client(client: Client, database: Database) -> None:

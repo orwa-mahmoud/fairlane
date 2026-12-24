@@ -17,6 +17,9 @@ from fairlane.domain.jobs.entities import (
     JobSubmission,
     Progress,
     Resolution,
+    chosen,
+    require_zone,
+    validate_job_id,
     validate_name,
     validate_owner,
     validate_tenant,
@@ -160,8 +163,8 @@ class Step:
 def validate_period(since: datetime | None, until: datetime | None) -> None:
     """Refuse a time that does not say which time zone it is in."""
     for name, moment in (("since", since), ("until", until)):
-        if moment is not None and moment.tzinfo is None:
-            raise InvalidJobError(f"{name} needs a time zone.")
+        if moment is not None:
+            require_zone(name, moment)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -191,6 +194,12 @@ class JobQuery:
     limit: int = 50
 
     def __post_init__(self) -> None:
+        if isinstance(self.states, str):
+            raise InvalidJobError(f"states must be a list, such as [{self.states!r}].")
+        states = tuple(chosen("Each of states", state, JobState) for state in self.states)
+        object.__setattr__(self, "states", states)
+        if self.job_id is not None:
+            validate_job_id(self.job_id)
         validate_period(self.since, self.until)
         if not isinstance(self.tenant, All):
             validate_tenant(self.tenant)
@@ -233,6 +242,7 @@ class PageQuery:
     page: int = 1
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "sort", chosen("sort", self.sort, JobSort))
         if self.page < 1:
             raise InvalidJobError("The first page is number 1.")
 

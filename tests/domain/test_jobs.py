@@ -247,6 +247,7 @@ def test_handler_that_cannot_take_what_a_worker_gives_is_refused() -> None:
         {"payload_version": True},
         {"lane": "two words"},
         {"due_at": datetime.fromisoformat("2026-01-01T00:00:00")},
+        {"due_at": timedelta(hours=1)},
         {"due_at": datetime.max.replace(tzinfo=ZoneInfo("America/New_York"))},
         {"due_at": datetime(2026, 3, 29, 1, 30, tzinfo=ZoneInfo("Europe/London"))},
     ],

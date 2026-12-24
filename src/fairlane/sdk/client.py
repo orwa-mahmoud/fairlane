@@ -23,6 +23,8 @@ from fairlane.domain.jobs.entities import (
     JobState,
     JobSubmission,
     Resolution,
+    chosen,
+    validate_job_id,
     validate_name,
     validate_owner,
 )
@@ -39,7 +41,7 @@ from fairlane.domain.jobs.ports import (
     Submitted,
     validate_period,
 )
-from fairlane.domain.jobs.registration import JobKind
+from fairlane.domain.jobs.registration import JobKind, require_kind
 from fairlane.domain.jobs.retention import Cleanup, Retention, TenantDeletion
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
@@ -174,6 +176,7 @@ class Client:
 
     async def get(self, job_id: str, *, tenant: str | None = None) -> Job | None:
         """Read one job, or None when there is no such job for this tenant."""
+        validate_job_id(job_id)
         return await self.store.get(job_id, tenant=tenant)
 
     async def find(
@@ -355,6 +358,7 @@ class Client:
 
     async def history(self, job_id: str, *, tenant: str | None = None) -> Sequence[HistoryEntry]:
         """Read every ended attempt and operator action of a job, oldest first."""
+        validate_job_id(job_id)
         return await self.store.history(job_id, tenant=tenant)
 
     async def cancel(
@@ -382,6 +386,7 @@ class Client:
         commit. A job that is running raises ``JobRunningError``: cancel it after the commit,
         without ``connection``.
         """
+        validate_job_id(job_id)
         action = OperatorAction(actor=actor, reason=reason)
         job = await self.store.cancel(
             job_id, tenant=tenant, generation=generation, action=action, connection=connection
@@ -410,6 +415,7 @@ class Client:
         Pass ``connection`` to do it together with your own writes, and call ``wake`` after the
         commit.
         """
+        validate_job_id(job_id)
         action = OperatorAction(actor=actor, reason=reason)
         answer = await self.store.run_now(
             job_id, tenant=tenant, action=action, connection=connection
@@ -468,7 +474,7 @@ class Client:
             job.id,
             tenant=job.submission.tenant,
             generation=job.generation,
-            resolution=resolution,
+            resolution=chosen("resolution", resolution, Resolution),
             action=action,
             connection=connection,
         )
@@ -674,6 +680,7 @@ class Client:
         idempotency_key: str | None = None,
         correlation_id: str | None = None,
     ) -> JobSubmission:
+        require_kind(job)
         options = job.options
         return JobSubmission(
             tenant=tenant,

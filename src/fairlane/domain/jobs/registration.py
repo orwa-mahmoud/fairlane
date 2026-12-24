@@ -13,7 +13,7 @@ from fairlane.domain.jobs.operations import Access, Operation
 from fairlane.domain.jobs.policies import RetryPolicy
 from fairlane.domain.scheduling.capacity import Capacity
 from fairlane.domain.scheduling.resources import Resources
-from fairlane.errors import ConfigurationError, UnknownJobError
+from fairlane.errors import ConfigurationError, InvalidJobError, UnknownJobError
 
 type AsyncHandler[PayloadT, ResultT] = Callable[[JobContext, PayloadT], Awaitable[ResultT]]
 type ComputeHandler[PayloadT, ResultT] = Callable[[ComputeContext, PayloadT], ResultT]
@@ -353,6 +353,16 @@ def _require_valid(options: JobOptions) -> None:
         )
     if options.timeout_seconds is not None and not is_positive(options.timeout_seconds):
         raise ConfigurationError(f"Job {options.kind!r} needs a timeout greater than zero.")
+
+
+def require_kind(job: object) -> None:
+    """Refuse the name of a job, and a function whose decorator was forgotten."""
+    if not isinstance(job, JobKind):
+        name = getattr(job, "__name__", repr(job))
+        raise InvalidJobError(
+            f"{name} is not a registered job. Pass the function below @jobs.job(...), or what "
+            "jobs.describe(...) returned."
+        )
 
 
 def _already_registered(options: JobOptions) -> ConfigurationError:

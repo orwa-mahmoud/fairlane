@@ -308,8 +308,7 @@ class HistoryEntry:
 
 def as_utc(name: str, value: datetime) -> datetime:
     """Convert to UTC, refusing times that do not name exactly one instant."""
-    if value.tzinfo is None or value.utcoffset() is None:
-        raise InvalidJobError(f"{name} must carry a time zone, for example datetime.now(UTC).")
+    require_zone(name, value)
     try:
         instant = value.astimezone(UTC)
     except OverflowError as exc:
@@ -319,6 +318,27 @@ def as_utc(name: str, value: datetime) -> datetime:
             f"{name} falls in an hour that {value.tzinfo} skips when its clocks change."
         )
     return instant
+
+
+def require_zone(name: str, value: object) -> None:
+    """Refuse what is no time, and a time that does not say which time zone it is in."""
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        raise InvalidJobError(
+            f"{name} must be a datetime with a time zone, for example datetime.now(UTC)."
+        )
+
+
+def chosen[ChoiceT: StrEnum](name: str, value: object, choices: type[ChoiceT]) -> ChoiceT:
+    """Return the member that ``value`` is or names, or say what there is to choose from."""
+    if isinstance(value, str) and value in choices:
+        return choices(value)
+    raise InvalidJobError(f"{name} must be one of: {', '.join(choices)}. It is {value!r}.")
+
+
+def validate_job_id(job_id: object) -> None:
+    """Refuse an id of another type, which a database driver would report as a failure."""
+    if not isinstance(job_id, str):
+        raise InvalidJobError(f"job_id must be text, not {type(job_id).__name__}.")
 
 
 def validate_name(name: str, value: object, *, limit: int = MAX_NAME_LENGTH) -> None:

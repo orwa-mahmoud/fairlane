@@ -6,7 +6,7 @@ from enum import StrEnum
 from itertools import islice, takewhile
 from typing import Final
 
-from fairlane.domain.jobs.entities import MAX_PRIORITY, JobSubmission, validate_name
+from fairlane.domain.jobs.entities import MAX_PRIORITY, JobSubmission, chosen, validate_name
 from fairlane.domain.schedules.recurrence import Recurrence
 from fairlane.errors import ConfigurationError
 
@@ -44,6 +44,7 @@ class Schedule:
 
     def __post_init__(self) -> None:
         validate_name("schedule name", self.name)
+        object.__setattr__(self, "missed", chosen("missed", self.missed, Missed))
         if self.submission.due_at is not None or self.submission.idempotency_key is not None:
             raise ConfigurationError("A schedule sets the due time and key of its jobs itself.")
 
