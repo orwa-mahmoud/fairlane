@@ -311,3 +311,22 @@ async def test_other_jobs_record_their_steps_while_a_transaction_resolves_one(
     step = await client.store.step(uncertain, "send")
     assert step is not None
     assert step.done
+
+
+@pytest.mark.parametrize("end", ["wake", "close"])
+async def test_audit_log_has_an_action_once_its_commit_is_known(
+    client: Client, database: Database, caplog: pytest.LogCaptureFixture, end: str
+) -> None:
+    """An application reports the commit and runs on. A script only closes the client."""
+    caplog.set_level(logging.INFO, "fairlane.audit")
+    job = await submitted(client)
+    async with begun(database) as mine:
+        await client.cancel(job.id, tenant="acme", actor="orla", connection=mine.connection)
+        await mine.commit()
+
+    if end == "close":
+        await client.close()
+    else:
+        client.wake()
+        await eventually(lambda: bool(caplog.records))
+    assert [job.id in record.getMessage() for record in caplog.records] == [True]
