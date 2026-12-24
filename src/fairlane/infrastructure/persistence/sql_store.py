@@ -47,7 +47,10 @@ from fairlane.domain.jobs.ports import (
     Submitted,
     WorkFilter,
 )
+from fairlane.domain.scheduling.limits import TenantLimits
 from fairlane.domain.scheduling.ports import Candidate
+from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.scheduling.tenants import Scope, TenantRule
 from fairlane.errors import (
     DuplicateRowError,
     FairlaneError,
@@ -60,7 +63,7 @@ from fairlane.errors import (
     StaleJobError,
     StoreConflictError,
 )
-from fairlane.infrastructure.persistence.candidate_queries import CandidateQueries
+from fairlane.infrastructure.persistence.candidate_queries import CandidateQueries, passed_over
 from fairlane.infrastructure.persistence.change_queries import ChangeQueries
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.list_queries import ListQueries
@@ -78,6 +81,7 @@ from fairlane.infrastructure.persistence.sql_base import (
     Row,
     Session,
     Then,
+    demand,
     instant,
     micros,
     repeated,
@@ -91,7 +95,6 @@ from fairlane.infrastructure.persistence.sqlalchemy_connection import (
 from fairlane.infrastructure.persistence.stored_jobs import stored_job
 from fairlane.infrastructure.persistence.worker_queries import WorkerQueries
 
-type _PerTenant[T] = Mapping[tuple[str | None, str], T]
 type _KeepKey = Callable[..., Awaitable[bool]]
 """Stores an idempotency key, given a session and the row, and tells whether it was new."""
 type _Check = Callable[[Job], None]
@@ -133,10 +136,15 @@ HISTORY: Final = (
     "INSERT INTO fairlane_history"
     " (job_id, tenant, at, event, generation, attempt, actor, note, message, started_at) "
 )
-_RUNNING_OF_TENANTS: Final = (
-    "SELECT tenant, lane, COUNT(*) AS jobs FROM fairlane_jobs"
-    " WHERE state = 'running' AND lane IN (?) AND tenant IN (?)"
+_RUNNING: Final = (
+    "SELECT tenant, lane, COUNT(*) AS jobs, SUM(cpu_millicores) AS cpu_millicores,"
+    " SUM(memory_mib) AS memory_mib"
 )
+"""What the running jobs of each tenant and lane count. ``_running_in`` reads the rows."""
+_RUNNING_OF_TENANTS: Final = "".join(
+    (_RUNNING, " FROM fairlane_jobs WHERE state = 'running' AND tenant IN (?)")
+)
+_BY_SCOPE: Final = " GROUP BY tenant, lane"
 _NOT_OVER: Final = " AND NOT (lease_owner = ? AND id IN (?))"
 _HISTORY_ROW: Final = "".join((HISTORY, "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))
 
@@ -185,11 +193,14 @@ def due_jobs(*, hint: str = "", lock: str = "") -> str:
 
 
 def limited_tenants(*, hint: str = "", lock: str = "") -> str:
-    """Build the query that locks tenants, so that claims count their running jobs in turn."""
+    """Build the query that locks tenants, so that claims count their running jobs in turn.
+
+    It locks a tenant's rows of all lanes, because its limits are about all of them together.
+    """
     parts = (
         "SELECT tenant, lane FROM fairlane_tenants",
         hint,
-        " WHERE tenant IN (?) AND lane IN (?) ORDER BY tenant, lane",
+        " WHERE tenant IN (?) ORDER BY tenant, lane",
         lock,
     )
     return "".join(parts)
@@ -268,8 +279,8 @@ class SqlStore(
         async with self._read_queue() as session:
             now, running, next_due = await self._overview(session)
             if next_due is None or next_due > now:
-                candidates, last_started = await self._waiting(session, work, room)
-                return _view(now, candidates, running, last_started, next_due)
+                found = await self._waiting(session, work, room)
+                return _view(now, found, running, next_due)
             due = await session.rows(
                 "SELECT sequence FROM fairlane_jobs WHERE state IN ('scheduled', 'retrying')"
                 " AND due_at <= ? ORDER BY due_at, sequence LIMIT ?",
@@ -281,8 +292,8 @@ class SqlStore(
             _, running, next_due = await self._overview(session)
             if made < len(due) and next_due is not None and next_due <= now:
                 next_due = now + micros(LOCKED_PAUSE_SECONDS)
-            candidates, last_started = await self._waiting(session, work, room)
-            return _view(now, candidates, running, last_started, next_due)
+            found = await self._waiting(session, work, room)
+            return _view(now, found, running, next_due)
 
     async def claim(
         self,
@@ -290,25 +301,35 @@ class SqlStore(
         *,
         owner: str,
         lease_seconds: float,
-        tenant_limits: Mapping[str, int] | None = None,
+        rules: Mapping[str | None, TenantRule] | None = None,
+        sizes: Mapping[str, Resources] | None = None,
         ended: Collection[str] = (),
     ) -> Mapping[str, Job]:
         async def work(session: Session) -> dict[str, Job]:
-            if not tenant_limits:
+            if not (rules or sizes):
                 rows = await self._start_waiting(session, job_ids, owner, lease_seconds)
                 return _started(rows, owner, lease_seconds)
             found = await self._waiting_jobs(session, job_ids)
             by_id = {row["id"]: row for row in found}
-            chosen = [by_id[job_id] for job_id in job_ids if job_id in by_id]
-            over = _Over(owner, tuple(ended))
-            chosen = await self._within_limits(session, chosen, tenant_limits, over)
+            chosen = [_sized(by_id[job_id], sizes or {}) for job_id in job_ids if job_id in by_id]
+            if rules:
+                over = _Over(owner, tuple(ended))
+                chosen = await self._within_limits(session, chosen, rules, over)
             await self._mark_started(session, chosen, owner, lease_seconds)
+            await session.run_each(
+                "UPDATE fairlane_jobs SET cpu_millicores = ?, memory_mib = ? WHERE id = ?",
+                [
+                    (row["cpu_millicores"], row["memory_mib"], row["id"])
+                    for row in chosen
+                    if sizes and row["id"] in sizes
+                ],
+            )
             return _started(chosen, owner, lease_seconds)
 
         if not job_ids:
             return {}
         try:
-            return await repeated(self._write if tenant_limits else self._write_once, work)
+            return await repeated(self._write if rules or sizes else self._write_once, work)
         except DuplicateRowError:
             # The unique active key refuses a second running job of one ordering key.
             if len(job_ids) == 1:
@@ -319,7 +340,8 @@ class SqlStore(
                 [job_id],
                 owner=owner,
                 lease_seconds=lease_seconds,
-                tenant_limits=tenant_limits,
+                rules=rules,
+                sizes=sizes,
                 ended=ended,
             )
         return started
@@ -670,16 +692,11 @@ class SqlStore(
         blockers = await self._look(work)
         return blockers[0] if blockers and blockers[0].id != job.id else None
 
-    async def running_jobs(self, *, tenant: str | None, lane: str) -> int:
+    async def running_of(self, tenant: str | None) -> Mapping[str, Resources]:
+        statement = "".join((_RUNNING_OF_TENANTS, _BY_SCOPE))
         async with self._read() as session:
-            rows = await session.rows(
-                "SELECT COUNT(*) AS jobs FROM fairlane_jobs"
-                " WHERE state = 'running' AND lane = ? AND tenant = ?",
-                lane,
-                tenant_value(tenant),
-            )
-        found: int = rows[0]["jobs"]
-        return found
+            rows = await session.rows(statement, (tenant_value(tenant),))
+        return {lane: held for (_, lane), held in _running_in(rows).items()}
 
     @abstractmethod
     async def close(self) -> None: ...
@@ -801,69 +818,77 @@ class SqlStore(
     async def _waiting_tenants(self, session: Session, work: WorkFilter) -> list[Row]:
         tenants = []
         for lane in work.lanes:
-            tenants += await self._longest_without_a_start(session, lane)
+            tenants += await self._longest_without_a_start(session, lane, passed_over(work, lane))
         return tenants
 
-    async def _longest_without_a_start(self, session: Session, lane: str) -> list[Row]:
-        return await session.rows(self.waiting_tenants, lane, TENANTS_PER_ROUND)
+    async def _longest_without_a_start(
+        self, session: Session, lane: str, passed_over: Collection[str]
+    ) -> list[Row]:
+        most = TENANTS_PER_ROUND + len(passed_over)
+        rows = await session.rows(self.waiting_tenants, lane, most)
+        return [row for row in rows if row["tenant"] not in passed_over][:TENANTS_PER_ROUND]
 
-    async def _overview(self, session: Session) -> tuple[int, _PerTenant[int], int | None]:
+    async def _overview(
+        self, session: Session
+    ) -> tuple[int, Mapping[Scope, Resources], int | None]:
         """Read the time, what each tenant runs and when the next delayed job is due."""
         time, value = self._time()
         statement = "".join(
             (
-                "SELECT tenant, lane, COUNT(*) AS jobs, NULL AS due_at, NULL AS now"
-                " FROM fairlane_jobs WHERE state = 'running' GROUP BY tenant, lane"
-                " UNION ALL SELECT NULL, NULL, 0, MIN(due_at), ",
+                _RUNNING,
+                ", NULL AS due_at, NULL AS now FROM fairlane_jobs WHERE state = 'running'",
+                _BY_SCOPE,
+                " UNION ALL SELECT NULL, NULL, 0, 0, 0, MIN(due_at), ",
                 time,
                 " FROM fairlane_jobs WHERE state = 'scheduled'"
-                " UNION ALL SELECT NULL, NULL, 0, MIN(due_at), NULL"
+                " UNION ALL SELECT NULL, NULL, 0, 0, 0, MIN(due_at), NULL"
                 " FROM fairlane_jobs WHERE state = 'retrying'",
             )
         )
         rows = await session.rows(statement, *value)
         now = next(row["now"] for row in rows if row["now"] is not None)
         due = [row["due_at"] for row in rows if row["due_at"] is not None]
-        running = {_scope(row): row["jobs"] for row in rows if row["jobs"]}
+        running = _running_in([row for row in rows if row["jobs"]])
         return now, running, min(due, default=None)
 
-    async def _waiting(
-        self, session: Session, work: WorkFilter, room: int
-    ) -> tuple[list[Candidate], _PerTenant[datetime]]:
-        """Find candidates, and since when their tenants have gone without a start."""
+    async def _waiting(self, session: Session, work: WorkFilter, room: int) -> "_Found":
         if not work.by_tenant:
-            return await self._first_in(session, work, room), {}
+            candidates, cut = await self._first_in(session, work, room)
+            return _Found(candidates, {}, cut)
         tenants = await self._waiting_tenants(session, work)
         last_started = {
             _scope(row): from_micros(row["last_started_at"])
             for row in tenants
             if row["last_started_at"]
         }
-        return await self._candidates(session, work, tenants, room), last_started
+        candidates = await self._candidates(session, work, tenants, room)
+        cut = max(Counter(row["lane"] for row in tenants).values(), default=0) >= TENANTS_PER_ROUND
+        return _Found(candidates, last_started, cut)
 
     async def _within_limits(
-        self, session: Session, chosen: Sequence[Row], limits: Mapping[str, int], over: "_Over"
+        self,
+        session: Session,
+        chosen: Sequence[Row],
+        rules: Mapping[str | None, TenantRule],
+        over: "_Over",
     ) -> list[Row]:
         """Keep the first jobs of each tenant that its limits have room for.
 
         Jobs whose work is ``over`` do not count, though the database still has them as running.
         """
-        limited = [row for row in chosen if row["lane"] in limits]
-        if not limited:
+        tenants = tuple(sorted({r["tenant"] for r in chosen if tenant_name(r["tenant"]) in rules}))
+        if not tenants:
             return list(chosen)
-        tenants = tuple(sorted({row["tenant"] for row in limited}))
-        lanes = tuple(sorted({row["lane"] for row in limited}))
-        await session.rows(self.limited_tenants, tenants, lanes)
+        await session.rows(self.limited_tenants, tenants)
         over_or_none = (_NOT_OVER, *over) if over.job_ids else ("",)
-        statement = "".join((_RUNNING_OF_TENANTS, over_or_none[0], " GROUP BY tenant, lane"))
-        counted = await session.rows(statement, lanes, tenants, *over_or_none[1:])
-        running = Counter({(row["tenant"], row["lane"]): row["jobs"] for row in counted})
+        statement = "".join((_RUNNING_OF_TENANTS, over_or_none[0], _BY_SCOPE))
+        running = await session.rows(statement, tenants, *over_or_none[1:])
+        limits = TenantLimits(rules, _running_in(running))
         kept = []
         for row in chosen:
-            limit = limits.get(row["lane"])
-            scope = row["tenant"], row["lane"]
-            if limit is None or running[scope] < limit:
-                running[scope] += 1
+            job = *_scope(row), demand(row)
+            if limits.wait(*job) is None:
+                limits.take(*job)
                 kept.append(row)
         return kept
 
@@ -1246,23 +1271,50 @@ class _Over(NamedTuple):
     job_ids: tuple[str, ...]
 
 
-def _scope(row: Row) -> tuple[str | None, str]:
+def _scope(row: Row) -> Scope:
     return tenant_name(row["tenant"]), row["lane"]
 
 
+def _running_in(rows: Sequence[Row]) -> dict[Scope, Resources]:
+    """Read what running jobs count. A sum is not a plain integer on every database."""
+    return {
+        _scope(row): Resources(
+            cpu_millicores=int(row["cpu_millicores"]),
+            memory_mib=int(row["memory_mib"]),
+            tasks=row["jobs"],
+        )
+        for row in rows
+    }
+
+
+def _sized(row: Row, sizes: Mapping[str, Resources]) -> Row:
+    """Give a job the CPU and memory that the worker which starts it knows for it."""
+    size = sizes.get(row["id"])
+    if size is None:
+        return row
+    return dict(row) | {"cpu_millicores": size.cpu_millicores, "memory_mib": size.memory_mib}
+
+
+class _Found(NamedTuple):
+    """What one look finds among the waiting jobs."""
+
+    candidates: Sequence[Candidate]
+    last_started: Mapping[Scope, datetime]
+    """Since when their tenants have gone without a start."""
+    cut: bool
+    """Whether there may be tenants that were not looked at."""
+
+
 def _view(
-    now: int,
-    candidates: Sequence[Candidate],
-    running: _PerTenant[int],
-    last_started: _PerTenant[datetime],
-    next_due: int | None,
+    now: int, found: _Found, running: Mapping[Scope, Resources], next_due: int | None
 ) -> ReadyWork:
     return ReadyWork(
         now=from_micros(now),
-        candidates=candidates,
+        candidates=found.candidates,
         running=running,
-        last_started=last_started,
+        last_started=found.last_started,
         next_due_at=instant(next_due),
+        cut=found.cut,
     )
 
 

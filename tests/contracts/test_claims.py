@@ -16,6 +16,8 @@ from fairlane.domain.jobs.ports import (
     Settlement,
     WorkFilter,
 )
+from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.scheduling.tenants import TenantRule
 from fairlane.errors import InvalidTransitionError, StoreError
 from fairlane.infrastructure.persistence.sql_store import SqlStore
 from support.claims import claim_one, settle_one
@@ -296,7 +298,7 @@ async def test_tenant_limit_holds_across_workers(store: JobStore, other_store: J
     jobs = [await add(store) for _ in range(6)]
     claims = await asyncio.gather(
         *(
-            claim_one(contender, job_id, tenant_limits={Lane.STANDARD: 2})
+            claim_one(contender, job_id, rules={"acme": TenantRule(jobs=2)})
             for job_id, contender in zip(jobs, [store, other_store] * 3, strict=True)
         )
     )
@@ -307,7 +309,7 @@ async def test_ended_work_of_the_claiming_worker_leaves_room_under_the_limit(
     store: JobStore, other_store: JobStore
 ) -> None:
     first, second, third = [await add(store) for _ in range(3)]
-    limit: dict[str, Any] = {"lease_seconds": LEASE, "tenant_limits": {Lane.STANDARD: 1}}
+    limit: dict[str, Any] = {"lease_seconds": LEASE, "rules": {"acme": TenantRule(jobs=1)}}
     await claim(store, first)
     assert await store.claim([second], owner="worker", **limit) == {}
     # Only the worker that runs a job can say that its work has ended.
@@ -326,7 +328,7 @@ async def test_flood_does_not_hide_small_tenants_or_old_jobs(store: JobStore) ->
     assert len(view.candidates) < 15
     started = await claim(store, small)
     view = await store.ready(EVERYTHING)
-    assert view.running == {("small", Lane.STANDARD): 1}
+    assert view.running == {("small", Lane.STANDARD): Resources(tasks=1)}
     assert started.started_at == view.now
 
 
@@ -413,8 +415,9 @@ async def test_group_fills_each_tenants_limit_in_the_order_of_the_choice(store: 
     heavy = [await add(store, lane=Lane.HEAVY) for _ in range(3)]
     await claim(store, acme[0])
     chosen = [acme[3], globex[0], *heavy, acme[1], acme[2], globex[1]]
-    limits = {Lane.STANDARD: 2, Lane.INTERACTIVE: 1}
-    started = await store.claim(chosen, owner="w", lease_seconds=LEASE, tenant_limits=limits)
+    by_lane = TenantRule(lanes={Lane.STANDARD: 2, Lane.INTERACTIVE: 1})
+    rules: dict[str | None, TenantRule] = {"acme": by_lane, "globex": by_lane}
+    started = await store.claim(chosen, owner="w", lease_seconds=LEASE, rules=rules)
     assert set(started) == {acme[3], *globex, *heavy}
 
 

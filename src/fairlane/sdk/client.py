@@ -309,7 +309,7 @@ class Client:
             job,
             blocker=await self.store.blocker(job),
             workers=[w.report for w in workers if w.health is WorkerHealth.RUNNING],
-            tenant_running=await self.store.running_jobs(tenant=tenant, lane=job.submission.lane),
+            tenant_running=await self.store.running_of(tenant),
         )
 
     async def changes(self) -> AsyncGenerator[JobChange]:

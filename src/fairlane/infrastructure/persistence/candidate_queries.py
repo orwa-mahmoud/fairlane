@@ -16,7 +16,14 @@ from fairlane.domain.jobs.entities import MAX_PRIORITY
 from fairlane.domain.jobs.ports import LARGEST_GROUP, WorkFilter
 from fairlane.domain.scheduling.ports import Candidate
 from fairlane.infrastructure.persistence.schema import from_micros
-from fairlane.infrastructure.persistence.sql_base import Row, Session, SqlBase, demand, tenant_name
+from fairlane.infrastructure.persistence.sql_base import (
+    Row,
+    Session,
+    SqlBase,
+    demand,
+    tenant_name,
+    tenant_value,
+)
 
 JOBS_PER_TENANT: Final = 8
 """The fewest candidates looked for per tenant and lane. The oldest job is always considered as
@@ -36,6 +43,7 @@ _COLUMNS: Final = (
 _JOBS: Final = " FROM fairlane_jobs j"
 _IN_LANE: Final = " WHERE j.state = 'waiting' AND j.lane = ?"
 _OF_TENANT: Final = " AND j.tenant = ?"
+_WITHOUT_TENANTS: Final = " AND j.tenant NOT IN (?)"
 _WITHOUT_KEYS: Final = " AND (j.ordering_key IS NULL OR j.tenant <> ? OR j.ordering_key NOT IN (?))"
 _MOST_URGENT: Final = " ORDER BY j.priority DESC, j.sequence LIMIT ?) bounded"
 _OLDEST: Final = " ORDER BY j.sequence LIMIT ?) bounded"
@@ -43,9 +51,10 @@ _FIRST: Final = (
     " AND j.priority <= ? ORDER BY j.priority DESC, j.due_at, j.sequence LIMIT ?) bounded"
 )
 _LOWEST: Final = (
-    ", (SELECT MIN(l.priority) FROM fairlane_jobs l WHERE l.state = 'waiting' AND l.lane = ?)"
-    " AS lowest"
+    ", (SELECT l.priority FROM fairlane_jobs l WHERE l.state = 'waiting' AND l.lane = ?"
+    " ORDER BY l.priority LIMIT ?) AS lowest"
 )
+"""The lowest priority in use. For a minimum MySQL would read every waiting job of the lane."""
 _THESE: Final = " AND j.sequence IN (?)) bounded"
 _FIRST_OF_KEYS: Final = (
     " AS first_waiting FROM fairlane_jobs"
@@ -75,6 +84,8 @@ class _Search:
     found: dict[int, Row] = field(default_factory=dict)
     keys: dict[str, set[str]] = field(default_factory=dict)
     """The ordering keys that have been looked up, by tenant."""
+    passed_over: tuple[str, ...] = ()
+    """Tenants whose jobs are left out when those of all tenants are looked for."""
     finished: bool = False
 
     @property
@@ -82,7 +93,10 @@ class _Search:
         """The condition for the jobs this search may find."""
         handled, kinds = self.handled
         if self.tenant is None:
-            return _IN_LANE + handled, (self.lane, *kinds)
+            text, values = _IN_LANE + handled, (self.lane, *kinds)
+            if not self.passed_over:
+                return text, values
+            return text + _WITHOUT_TENANTS, (*values, self.passed_over)
         return _IN_LANE + _OF_TENANT + handled, (self.lane, self.tenant, *kinds)
 
     def pages(self, hint: str) -> list[_Part]:
@@ -180,6 +194,8 @@ class _FirstIn(_Search):
     highest: int = MAX_PRIORITY
     """Every job with a higher priority than this has been considered."""
     asked: int = 0
+    cut: bool = False
+    """Whether more jobs may be waiting than were read."""
 
     @override
     def pages(self, hint: str) -> list[_Part]:
@@ -187,12 +203,13 @@ class _FirstIn(_Search):
         keys, excluded = self._without_keys()
         self.asked = self.page
         text = _COLUMNS + _LOWEST + _JOBS + where + keys + _FIRST
-        return [(text, (self.lane, *values, *excluded, self.highest, self.asked))]
+        return [(text, (self.lane, 1, *values, *excluded, self.highest, self.asked))]
 
     @override
     def turn(self, rows: Sequence[Row]) -> None:
         page = self.mine(rows)
-        if len(page) < self.asked or self.many_keys:
+        self.cut = len(page) >= self.asked
+        if not self.cut or self.many_keys:
             self.finished = True
             return
         last = min(page, key=lambda row: row["priority"])
@@ -225,7 +242,13 @@ class CandidateQueries(SqlBase):
             return []
         # Together the tenants fill the room. If some have too few jobs, the next round goes on.
         wanted = max(JOBS_PER_TENANT, ceil(min(room, LARGEST_GROUP) / len(tenants)))
-        groups = [(kinds, self._handled(kinds)) for kinds in work.kinds]
+        parts = [
+            (row, tuple(kinds))
+            for row in tenants
+            for kinds in work.kinds_of(tenant_name(row["tenant"]), row["lane"])
+        ]
+        # Most tenants share their kinds, so each condition is built once.
+        handled = {kinds: self._handled(kinds) for kinds in {kinds for _, kinds in parts}}
         return await self._find(
             session,
             [
@@ -233,26 +256,32 @@ class CandidateQueries(SqlBase):
                     lane=row["lane"],
                     tenant=row["tenant"],
                     kinds=kinds,
-                    handled=handled,
+                    handled=handled[kinds],
                     wanted=wanted,
                 )
-                for row in tenants
-                for kinds, handled in groups
+                for row, kinds in parts
             ],
         )
 
-    async def _first_in(self, session: Session, work: WorkFilter, room: int) -> list[Candidate]:
-        """Find the jobs that come first over all tenants."""
+    async def _first_in(
+        self, session: Session, work: WorkFilter, room: int
+    ) -> tuple[list[Candidate], bool]:
+        """Find the jobs that come first over all tenants, and tell whether there may be more."""
         wanted = max(JOBS_PER_TENANT, min(room, LARGEST_GROUP))
         groups = [(kinds, self._handled(kinds)) for kinds in work.kinds]
-        return await self._find(
-            session,
-            [
-                _FirstIn(lane=lane, kinds=kinds, handled=handled, wanted=wanted)
-                for lane in work.lanes
-                for kinds, handled in groups
-            ],
-        )
+        searches = [
+            _FirstIn(
+                lane=lane,
+                kinds=kinds,
+                handled=handled,
+                wanted=wanted,
+                passed_over=passed_over(work, lane),
+            )
+            for lane in work.lanes
+            for kinds, handled in groups
+        ]
+        candidates = await self._find(session, searches)
+        return candidates, any(search.cut for search in searches)
 
     def _handled(self, kinds: _Kinds) -> _Part:
         """Return the condition for a job of one of these kinds.
@@ -311,6 +340,11 @@ class CandidateQueries(SqlBase):
             if (row["tenant"], row["ordering_key"]) not in held:
                 heads.setdefault(row["tenant"], []).append(row["first_waiting"])
         return heads
+
+
+def passed_over(work: WorkFilter, lane: str) -> tuple[str, ...]:
+    """Return the tenant column of those that may start nothing in a lane."""
+    return tuple(sorted(tenant_value(tenant) for tenant in work.passed_over(lane)))
 
 
 async def _combined(session: Session, parts: Sequence[_Part]) -> list[Row]:

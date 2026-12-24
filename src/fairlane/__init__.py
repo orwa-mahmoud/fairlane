@@ -27,6 +27,7 @@ from fairlane.domain.scheduling.deployment import Deployment
 from fairlane.domain.scheduling.explain import Explanation
 from fairlane.domain.scheduling.ports import SchedulingPolicy, WaitingJob, WaitReason
 from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.scheduling.tenants import TenantRule
 from fairlane.domain.workers import StoredWorker, WorkerHealth
 from fairlane.sdk.client import Client
 from fairlane.sdk.metrics import Metrics
@@ -68,6 +69,7 @@ __all__ = [
     "StoredSchedule",
     "StoredWorker",
     "Submitted",
+    "TenantRule",
     "WaitReason",
     "WaitingJob",
     "Worker",

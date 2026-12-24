@@ -5,6 +5,7 @@ from datetime import datetime
 
 from fairlane.domain.scheduling.ports import Candidate, SchedulingPolicy, WorkerLoad
 from fairlane.domain.scheduling.priority import effective_priority
+from fairlane.domain.scheduling.resources import Resources
 
 type _Turn = tuple[float, float, int]
 """Sorts tenants: the share it runs, since when it has gone without a start, its first job."""
@@ -34,7 +35,9 @@ class Turns:
         self._queues: dict[str | None, dict[str, Candidate]] = {}
         for candidate in by_urgency:
             self._queues.setdefault(candidate.tenant, {})[candidate.job_id] = candidate
-        self._running = {t: load.running.get((t, lane), 0) for t in self._queues}
+        self._running = {t: load.running.get((t, lane), Resources()).tasks for t in self._queues}
+        rules = {tenant: load.rules.get(tenant) for tenant in self._queues}
+        self._weights = {t: 1 if rule is None else rule.weight for t, rule in rules.items()}
         self._last_started = {t: load.last_started.get((t, lane)) for t in self._queues}
         self._lane_started = load.lane_started.get(lane)
         self._turns = {tenant: self._turn(tenant) for tenant in self._queues}
@@ -78,6 +81,6 @@ class Turns:
 
     def _turn(self, tenant: str | None) -> _Turn:
         queue = self._queues[tenant].values()
-        share = self._running[tenant] / self._policy.weight(tenant)
+        share = self._running[tenant] / self._weights[tenant]
         longest_waiting = min(queue, key=lambda c: c.ready_at)
         return share, self._waiting_since(longest_waiting).timestamp(), next(iter(queue)).sequence

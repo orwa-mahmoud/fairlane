@@ -18,6 +18,7 @@ from fairlane.application.own_order import OwnOrder, Pick
 from fairlane.application.progress import ProgressKeeper
 from fairlane.application.recover import RECLAIMED_PER_ROUND, LeaseKeeper
 from fairlane.application.settle import OutcomeWriter
+from fairlane.application.tenants import RuleBook
 from fairlane.application.wakeup import WakeSignal, WakeTransport
 from fairlane.domain.events import (
     AttemptEnded,
@@ -101,7 +102,7 @@ class WorkerRunner:
         self._keep_error_messages = keep_error_messages
         self._transport = transport
         self._events = EventStream(observers)
-        self._policy = policy
+        self._rules = RuleBook(policy.tenant_rule, mode=capacity.mode, worker=name)
         runnable = registry.runnable(capacity, executors)
         self._demands = {(each.kind, each.version): each.demand for each in registry.options}
         self._ledger = ResourceLedger(
@@ -130,7 +131,7 @@ class WorkerRunner:
             store=store,
             scheduler=Picker(capacity, policy, order=order, hold=OwnHold(policy, worker=name)),
             ledger=self._ledger,
-            policy=policy,
+            rules=self._rules,
             work=WorkFilter(
                 lanes=capacity.served,
                 kinds=_groups(runnable, capacity),
@@ -196,7 +197,8 @@ class WorkerRunner:
             capacity=self._ledger.capacity,
             used=self._ledger.used_by_lane,
             used_by_compute=self._ledger.used_by_compute,
-            tenant_limits=self._policy.tenant_limits,
+            tenant_rule=self._rules.fixed,
+            tenant_rules=self._rules.limits,
             demands=self._demands,
         )
         self._events.emit(

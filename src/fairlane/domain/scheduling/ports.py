@@ -5,11 +5,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from inspect import iscoroutinefunction
-from typing import Any, Final, Protocol
+from typing import Final, Protocol
 
 from fairlane._numbers import is_positive
 from fairlane.domain.jobs.entities import Profile
 from fairlane.domain.scheduling.resources import Dimension, Resources
+from fairlane.domain.scheduling.tenants import Scope, TenantRule, TenantRules
 from fairlane.errors import ConfigurationError
 
 
@@ -27,7 +28,11 @@ class WaitReason(StrEnum):
     HELD = "held"
     """The free capacity is being collected for a job that has waited longer."""
     TENANT_LIMIT = "tenant_limit"
-    """Its tenant already runs as many jobs in this lane as it may."""
+    """Its tenant already runs as much as it may."""
+    OVER_TENANT_LIMIT = "over_tenant_limit"
+    """It alone needs more than its tenant may use."""
+    TENANT_RULE_FAILED = "tenant_rule_failed"
+    """The application's function did not return a rule for its tenant."""
     ORDERING = "ordering"
     """An earlier job with the same ordering key has not finished."""
     UNSERVED_LANE = "unserved_lane"
@@ -122,7 +127,7 @@ type HoldRule = Callable[[Candidate, datetime], float]
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SchedulingPolicy:
-    """How waiting time, tenants and priority are weighed."""
+    """What a tenant gets, and how waiting time and priority are weighed."""
 
     aging_seconds: float = 5.0
     """Waiting this long is worth one priority step."""
@@ -133,12 +138,13 @@ class SchedulingPolicy:
     A function gets a ``WaitingJob`` and returns the seconds for that job. A lane then gets its turn
     after 30 seconds. The function is called often and holds up the worker while it runs, so it must
     be quick and must not ask a database."""
-    tenant_limits: Mapping[str, int] = field(default_factory=dict)
-    """The most jobs one tenant may run at once in a lane, across all workers."""
-    tenant_weights: Mapping[str, int] | Mapping[None, int] | Mapping[str | None, int] = field(
-        default_factory=dict
-    )
-    """Relative shares. A tenant that is not listed weighs 1. None is for jobs without a tenant."""
+    tenant_rule: TenantRules = field(default_factory=TenantRule)
+    """The share and the limits of each tenant: one ``TenantRule`` for all of them, or a function
+    that gets a tenant and returns its rule, for example by plan. Jobs without a tenant share one
+    rule, and the function gets None for them.
+
+    The function is called often and holds up the worker while it runs, so it must be quick and
+    must not ask a database. Not set means that all tenants weigh the same and none has a limit."""
 
     def __post_init__(self) -> None:
         if iscoroutinefunction(self.hold_after_seconds):
@@ -147,10 +153,10 @@ class SchedulingPolicy:
             )
         if not (is_positive(self.aging_seconds) and is_positive(self.lane_turn_seconds)):
             raise ConfigurationError("Aging and hold times must be greater than zero.")
-        if any(
-            limit < 1 for limit in (*self.tenant_limits.values(), *self.tenant_weights.values())
-        ):
-            raise ConfigurationError("Tenant limits and weights must be at least 1.")
+        if iscoroutinefunction(self.tenant_rule):
+            raise ConfigurationError("tenant_rule must be a plain function, not an async one.")
+        if not (isinstance(self.tenant_rule, TenantRule) or callable(self.tenant_rule)):
+            raise ConfigurationError("tenant_rule must be a TenantRule or a function.")
 
     @property
     def lane_turn_seconds(self) -> float:
@@ -171,11 +177,6 @@ class SchedulingPolicy:
             raise ValueError(f"The hold time must be greater than zero and finite, not {seconds}.")
         return seconds
 
-    def weight(self, tenant: str | None) -> int:
-        """Return a tenant's weight, which is 1 unless it was set."""
-        weights: Mapping[Any, int] = self.tenant_weights
-        return weights.get(tenant, 1)
-
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class WorkerLoad:
@@ -187,9 +188,12 @@ class WorkerLoad:
     """What this worker's jobs hold in each lane."""
     used_by_compute: Resources = field(default_factory=Resources)
     """What this worker's calculation jobs hold."""
-    running: Mapping[tuple[str | None, str], int] = field(default_factory=dict)
-    """Running jobs per tenant and lane, across all workers."""
-    last_started: Mapping[tuple[str | None, str], datetime] = field(default_factory=dict)
+    rules: Mapping[str | None, TenantRule | None] = field(default_factory=dict)
+    """What each tenant gets. None means that its rule could not be read, so nothing of it starts.
+    A tenant that is not listed has no limit and weighs 1."""
+    running: Mapping[Scope, Resources] = field(default_factory=dict)
+    """What the running jobs of each tenant and lane count, on all workers together."""
+    last_started: Mapping[Scope, datetime] = field(default_factory=dict)
     """When any worker last started a job for each tenant and lane."""
     lane_started: Mapping[str, datetime] = field(default_factory=dict)
     """When this worker last started a job of each lane."""

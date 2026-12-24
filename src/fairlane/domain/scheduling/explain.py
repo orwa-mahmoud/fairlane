@@ -1,6 +1,6 @@
 """Says why a job has not started, by asking the scheduler about every live worker."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
@@ -15,7 +15,7 @@ from fairlane.domain.scheduling.ports import (
     WaitReason,
     WorkerLoad,
 )
-from fairlane.domain.scheduling.resources import Dimension
+from fairlane.domain.scheduling.resources import Dimension, Resources
 from fairlane.domain.workers import WorkerReport
 
 _CLOSEST_FIRST: Final = (
@@ -25,6 +25,8 @@ _CLOSEST_FIRST: Final = (
     WaitReason.COMPUTE_LIMIT,
     WaitReason.BUSY,
     WaitReason.PROTECTED,
+    WaitReason.TENANT_RULE_FAILED,
+    WaitReason.OVER_TENANT_LIMIT,
     WaitReason.UNSCHEDULABLE,
     WaitReason.NO_HANDLER,
     WaitReason.UNSERVED_LANE,
@@ -33,7 +35,11 @@ _CLOSEST_FIRST: Final = (
 
 _MEANING: Final = {
     WaitReason.QUEUED: "Nothing prevents it. Work whose turn comes first starts before it.",
-    WaitReason.TENANT_LIMIT: "The limit of running jobs for each tenant in this lane is reached.",
+    WaitReason.TENANT_LIMIT: "Its tenant already runs as much as it may.",
+    WaitReason.OVER_TENANT_LIMIT: "It can never start, because it alone needs more than its tenant "
+    "may use. Raise the limit of the tenant or cancel the job.",
+    WaitReason.TENANT_RULE_FAILED: "The rule of its tenant could not be read. "
+    "The log of the worker has the error.",
     WaitReason.BUSY: "Every worker that could run it is full.",
     WaitReason.PROTECTED: "The room that is free is kept for other lanes than {lane}.",
     WaitReason.LANE_LIMIT: "The lane {lane} already uses the most it may.",
@@ -71,9 +77,16 @@ class Explanation:
 
 
 def explain(
-    job: Job, *, blocker: Job | None, workers: Sequence[WorkerReport], tenant_running: int
+    job: Job,
+    *,
+    blocker: Job | None,
+    workers: Sequence[WorkerReport],
+    tenant_running: Mapping[str, Resources],
 ) -> Explanation:
-    """Explain a job from the stored facts and the latest reports of live workers."""
+    """Explain a job from the stored facts and the latest reports of live workers.
+
+    ``tenant_running`` is what the running jobs of its tenant count, by lane.
+    """
     if job.state in DELAYED:
         return _because(job, WaitReason.DELAYED, starts_after=job.due_at)
     if job.worker_lost_at is not None:
@@ -90,7 +103,7 @@ def explain(
     return _because(job, closest.reason, short_of=closest.short_of)
 
 
-def _ask(job: Job, worker: WorkerReport, tenant_running: int) -> Wait:
+def _ask(job: Job, worker: WorkerReport, tenant_running: Mapping[str, Resources]) -> Wait:
     """Ask one worker's scheduler about this job alone, with the size its handler states."""
     submission = job.submission
     if submission.lane not in worker.capacity.served:
@@ -98,7 +111,6 @@ def _ask(job: Job, worker: WorkerReport, tenant_running: int) -> Wait:
     demand = worker.demands.get((submission.kind, submission.payload_version))
     if demand is None:
         return Wait(reason=WaitReason.NO_HANDLER)
-    policy = SchedulingPolicy(tenant_limits=worker.tenant_limits)
     candidate = Candidate(
         job_id=job.id,
         sequence=job.sequence,
@@ -114,9 +126,10 @@ def _ask(job: Job, worker: WorkerReport, tenant_running: int) -> Wait:
         free=worker.capacity.total - worker.total_used,
         used=worker.used,
         used_by_compute=worker.used_by_compute,
-        running={(submission.tenant, submission.lane): tenant_running},
+        rules={submission.tenant: worker.rule_of(submission.tenant)},
+        running={(submission.tenant, lane): held for lane, held in tenant_running.items()},
     )
-    waits = Picker(worker.capacity, policy).pick([candidate], load).waits
+    waits = Picker(worker.capacity, SchedulingPolicy()).pick([candidate], load).waits
     return waits.get(job.id) or Wait(reason=WaitReason.QUEUED)
 
 

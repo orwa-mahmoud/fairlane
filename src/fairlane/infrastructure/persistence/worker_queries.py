@@ -7,6 +7,7 @@ from typing import Any, Final
 
 from fairlane.domain.scheduling.capacity import Capacity, LaneRoom, Mode
 from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.scheduling.tenants import TenantRule
 from fairlane.domain.workers import StoredWorker, WorkerHealth, WorkerReport
 from fairlane.infrastructure.persistence.schema import from_micros
 from fairlane.infrastructure.persistence.sql_base import Row, Session, SqlBase, micros
@@ -91,7 +92,8 @@ def _document(report: WorkerReport) -> dict[str, Any]:
         "capacity": asdict(report.capacity),
         "used": {lane: asdict(amount) for lane, amount in report.used.items()},
         "used_by_compute": asdict(report.used_by_compute),
-        "tenant_limits": dict(report.tenant_limits),
+        "tenant_rule": _rule_document(report.tenant_rule),
+        "tenant_rules": [[t, _rule_document(rule)] for t, rule in report.tenant_rules.items()],
         "kinds": [[*kind, asdict(demand)] for kind, demand in report.demands.items()],
     }
 
@@ -104,13 +106,28 @@ def _report(name: str, document: dict[str, Any]) -> WorkerReport:
         capacity=_capacity(document),
         used={lane: Resources(**amount) for lane, amount in document["used"].items()},
         used_by_compute=Resources(**document.get("used_by_compute", {})),
-        tenant_limits=document["tenant_limits"],
+        tenant_rule=_tenant_rule(document),
+        tenant_rules={t: _rule(rule) for t, rule in document.get("tenant_rules", ())},
         demands={
             # Release 0.1 left the kind and the version alone.
             (kind, version): Resources(**(demand[0] if demand else {}))
             for kind, version, *demand in document["kinds"]
         },
     )
+
+
+def _rule_document(rule: TenantRule | None) -> dict[str, Any] | None:
+    return None if rule is None else asdict(rule)
+
+
+def _tenant_rule(document: dict[str, Any]) -> TenantRule | None:
+    if "tenant_limits" in document:  # Left by a worker of release 0.1, whose limits were by lane.
+        return TenantRule(lanes=document["tenant_limits"])
+    return _rule(document["tenant_rule"])
+
+
+def _rule(stored: dict[str, Any] | None) -> TenantRule | None:
+    return None if stored is None else TenantRule(**stored)
 
 
 def _capacity(document: dict[str, Any]) -> Capacity:
