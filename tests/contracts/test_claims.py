@@ -30,9 +30,9 @@ LEASE = 30.0
 DONE = Settlement(state=JobState.SUCCEEDED, result="null")
 
 
-async def add(store: JobStore, **options: Any) -> str:
+async def add(store: JobStore, connection: object | None = None, **options: Any) -> str:
     submission = JobSubmission(**({"tenant": "acme", "kind": "reply", "payload": "{}"} | options))
-    return (await store.enqueue(submission)).job_id
+    return (await store.enqueue(submission, connection=connection)).job_id
 
 
 async def ready_ids(store: JobStore, work: WorkFilter = EVERYTHING) -> list[str]:
@@ -50,6 +50,21 @@ async def state(store: JobStore, job_id: str) -> JobState:
     job = await store.get(job_id, tenant="acme")
     assert job is not None
     return job.state
+
+
+async def test_jobs_of_very_many_tenants_with_keys_are_found_together(
+    store: JobStore, database: Database
+) -> None:
+    transaction = await database.begin()
+    jobs = [
+        await add(store, transaction.connection, tenant=f"{lane}-{n}", lane=lane, ordering_key="k")
+        for lane in Lane
+        for n in range(170)
+    ]
+    await transaction.commit()
+    await transaction.close()
+    view = await store.ready(EVERYTHING, room=len(jobs))
+    assert {candidate.job_id for candidate in view.candidates} == set(jobs)
 
 
 async def test_competing_workers_claim_each_job_once(

@@ -35,6 +35,8 @@ MOST_KEYS: Final = 100
 """Ordering keys that later pages leave out by name. With more, the database compares each job."""
 MAX_PARAMETERS: Final = 2000
 """Values bound per statement. SQL Server accepts 2,100."""
+MAX_PARTS: Final = 500
+"""SELECTs combined into one statement. SQLite accepts no more."""
 
 _COLUMNS: Final = (
     "SELECT * FROM (SELECT j.id, j.sequence, j.tenant, j.kind, j.payload_version, j.lane,"
@@ -365,7 +367,7 @@ def passed_over(work: WorkFilter, lane: str) -> tuple[str, ...]:
 
 
 async def _combined(session: Session, parts: Sequence[_Part]) -> list[Row]:
-    """Run several SELECTs in as few statements as the number of values allows."""
+    """Run several SELECTs in as few statements as the limits of the databases allow."""
     rows: list[Row] = []
     for batch in _batches(parts):
         sql = " UNION ALL ".join(part for part, _ in batch)
@@ -378,7 +380,7 @@ def _batches(parts: Sequence[_Part]) -> Iterator[list[_Part]]:
     bound = 0
     for part in parts:
         size = sum(len(value) if isinstance(value, tuple) else 1 for value in part[1])
-        if batch and bound + size > MAX_PARAMETERS:
+        if batch and (bound + size > MAX_PARAMETERS or len(batch) == MAX_PARTS):
             yield batch
             batch, bound = [], 0
         batch.append(part)
