@@ -496,6 +496,26 @@ def test_database_that_is_a_folder_is_named(
     assert str(tmp_path) in capsys.readouterr().err
 
 
+async def test_part_of_an_id_is_told_from_a_job_that_does_not_exist(operator: Operator) -> None:
+    job_id = (await operator.ok("enqueue", JOBS, "post", '{"flag": ""}', *TENANT))["job_id"]
+    part = await operator.run("show", job_id[:8], *TENANT)
+    other = await operator.run("show", str(uuid4()), *TENANT)
+    assert (part.code, other.code) == (3, 3)
+    assert "whole id" in part.err
+    assert "whole id" not in other.err
+
+
+@pytest.mark.engine("sqlite")
+@pytest.mark.parametrize("option", [["--json"], ["--database=sqlite:///x"]])
+def test_general_option_after_the_command_is_sent_before_it(
+    option: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        main(["list", *option])
+    assert refused.value.code == 2
+    assert "before the command" in capsys.readouterr().err
+
+
 async def test_module_that_starts_the_program_on_import_is_named(
     database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
