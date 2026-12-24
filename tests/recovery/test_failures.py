@@ -737,6 +737,34 @@ async def test_worker_stops_a_job_it_can_no_longer_prove_it_owns(
     assert await events(client, job.id) == [JobEvent.LEASE_LOST, JobEvent.SUCCEEDED]
 
 
+async def test_leases_outlive_two_renewals_that_fail(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    renew = client.store.renew
+    renewals = 0
+    renewed = asyncio.Event()
+
+    async def fail_twice(*arguments: Any, **keywords: Any) -> Mapping[str, Job]:
+        nonlocal renewals
+        renewals += 1
+        if renewals <= 2:
+            raise StoreError("the database is away")
+        kept = await renew(*arguments, **keywords)
+        renewed.set()
+        return kept
+
+    async def handler(context: JobContext) -> None:
+        await renewed.wait()
+
+    monkeypatch.setattr(client.store, "renew", fail_twice)
+    jobs = JobRegistry()
+    task = define(jobs, handler)
+    async with running(client, jobs, lease_seconds=1.5):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
+
+
 @pytest.mark.parametrize("wait", [float("nan"), float("inf"), 1.7e12, "30"])
 async def test_wait_that_is_no_time_leaves_the_next_attempt_to_the_retry_policy(
     client: Client, wait: Any, caplog: pytest.LogCaptureFixture
