@@ -22,6 +22,8 @@ class RuleBook:
         self._mode = mode
         self._worker = worker
         self._known: dict[str | None, TenantRule | None] = {}
+        self._known_before: dict[str | None, TenantRule | None] = {}
+        """The answers of the look before, for a report in the middle of the next one."""
         self._failing: set[str | None] = set()
         self.fixed = source if isinstance(source, TenantRule) else None
         """The rule of every tenant, unless a function decides."""
@@ -43,13 +45,13 @@ class RuleBook:
         """What the function last answered, for the tenants that it limits or fails for."""
         return {
             tenant: rule
-            for tenant, rule in self._known.items()
+            for tenant, rule in (self._known_before | self._known).items()
             if self.fixed is None and (rule is None or rule.has_limits)
         }
 
     def forget(self) -> None:
         """Ask again from now on, because the plan of a tenant may have changed."""
-        self._known = {}
+        self._known_before, self._known = self._known, {}
 
     def of(self, tenants: Iterable[str | None]) -> dict[str | None, TenantRule | None]:
         """Return the rule of each tenant. Called while no connection is held."""
