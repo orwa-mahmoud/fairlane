@@ -442,6 +442,7 @@ export class FairlaneUi extends Element {
       if (!(error instanceof RequestError) || !GONE.has(error.status)) throw error;
       if (this._job !== job || this._schedule !== schedule) return;
       this._job = this._schedule = this._content = undefined;
+      this._keepAddress(false);
       this._message = error.message;
     }
   }
@@ -1130,6 +1131,7 @@ export class FairlaneUi extends Element {
       this._draw();
     }
     if (this._question) return;
+    this._keepAddress(false); // A schedule may be new or gone now.
     const ran = this._ran;
     this._ran = undefined;
     if (ran && this._section === "jobs") await this._showRun(ran);
