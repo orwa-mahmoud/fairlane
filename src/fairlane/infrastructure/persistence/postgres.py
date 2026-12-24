@@ -32,7 +32,15 @@ from fairlane.errors import (
     StoreError,
 )
 from fairlane.infrastructure.persistence.candidate_queries import passed_over
+from fairlane.infrastructure.persistence.claim_queries import STARTED, TENANTS_PER_ROUND
 from fairlane.infrastructure.persistence.gate import CLOSED_POOL, ConnectionGate, OneLoop
+from fairlane.infrastructure.persistence.locking import (
+    claimable_jobs,
+    due_jobs,
+    held_jobs,
+    limited_tenants,
+    lost_job,
+)
 from fairlane.infrastructure.persistence.postgres_guard import keep_guards, settings_to_name
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.silent_server import end_when_silent
@@ -48,22 +56,16 @@ from fairlane.infrastructure.persistence.sql_base import (
     acting_tenant,
     expand,
     micros,
+    padded,
     tenant_value,
 )
 from fairlane.infrastructure.persistence.sql_store import (
     HISTORY,
-    STARTED,
-    TENANTS_PER_ROUND,
     SqlStore,
     as_text,
-    claimable_jobs,
-    due_jobs,
-    fence,
-    group,
-    held_jobs,
-    limited_tenants,
 )
 from fairlane.infrastructure.persistence.sqlalchemy_connection import SharedDriver
+from fairlane.infrastructure.persistence.stored_jobs import fence
 
 type Connection = asyncpg.Connection[Any] | PoolConnectionProxy[Any]
 
@@ -250,6 +252,8 @@ class PostgresStore(SqlStore):
     claimable_jobs = claimable_jobs(state="j.state || ''", lock=" FOR UPDATE OF j SKIP LOCKED")
     held_jobs = held_jobs(lock=" FOR UPDATE")
     due_jobs = due_jobs(lock=" FOR UPDATE SKIP LOCKED")
+    lost_job = lost_job(lock=" FOR UPDATE SKIP LOCKED")
+    free_tenants = limited_tenants(lock=" FOR UPDATE SKIP LOCKED")
     limited_tenants = limited_tenants(lock=" FOR UPDATE")
     # Adding zero keeps PostgreSQL from walking the whole table in order of its primary key, which
     # it prefers when it expects to meet a matching row soon.
@@ -511,7 +515,7 @@ class PostgresStore(SqlStore):
         time, value = self._time()
         chosen = self.claimable_jobs.format(time="(SELECT now FROM clock)")
         statement = _CLAIM.format(time=time, chosen=chosen)
-        return await session.rows(statement, *value, group(job_ids), owner, micros(lease_seconds))
+        return await session.rows(statement, *value, padded(job_ids), owner, micros(lease_seconds))
 
     @override
     async def _mark_started(
@@ -519,7 +523,7 @@ class PostgresStore(SqlStore):
     ) -> None:
         if not chosen:
             return
-        ids = group([row["id"] for row in chosen])
+        ids = padded([row["id"] for row in chosen])
         now = chosen[0]["now"]
         await session.rows(_START_LOCKED, now, ids, owner, micros(lease_seconds))
 

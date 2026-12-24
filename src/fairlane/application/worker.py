@@ -43,7 +43,7 @@ from fairlane.domain.scheduling.picker import Picker
 from fairlane.domain.scheduling.ports import SchedulingPolicy
 from fairlane.domain.scheduling.resources import least
 from fairlane.domain.workers import WorkerReport
-from fairlane.errors import StoreError
+from fairlane.errors import ConfigurationError, StoreError
 
 logger = logging.getLogger("fairlane.worker")
 
@@ -165,30 +165,39 @@ class WorkerRunner:
         self._signal.wake()
 
     async def run(self) -> None:
-        """Work until stopped, then drain. Nothing is touched when the schema does not fit."""
+        """Work until stopped, then drain. Nothing is touched when the schema does not fit.
+
+        An error that nobody expected, also one in the background, ends the worker and is raised.
+        """
         await self._store.check_schema()
         self._ending = False
         self._events.start()
         background: list[asyncio.Task[Any]] = []
         try:
             await self._report()
-            background += [
+            needed = [
                 asyncio.create_task(self._keep_reporting()),
                 asyncio.create_task(self._leases.run()),
                 asyncio.create_task(self._progress.run()),
-                asyncio.create_task(self._store.listen(self._signal.wake)),
             ]
+            for task in needed:
+                task.add_done_callback(lambda _: self._signal.wake())
+            background += [*needed, asyncio.create_task(self._hear(self._store.listen))]
             if self._transport is not None:
-                background.append(asyncio.create_task(self._transport.listen(self._signal.wake)))
+                background.append(asyncio.create_task(self._hear(self._transport.listen)))
             while not self.stopping:
                 await self._signal.wait(await self._round())
+                _raise_failure(needed)
             await self._drain()
+            _raise_failure(needed)
         finally:
             self._ending = True  # A job that ends now lets no other start.
             if self._scheduling is not None:
                 background.append(self._scheduling)
-            working = [task for job_id, task in self._tasks.items() if job_id not in self._leaving]
-            for task in (*working, *background):
+            for job_id in self._tasks.keys() - self._leaving.keys():
+                self._stop_reasons.setdefault(job_id, StopReason.SHUTDOWN)
+                _cancel(self._tasks[job_id])
+            for task in background:
                 _cancel(task)
             await asyncio.gather(*self._tasks.values(), *background, return_exceptions=True)
             await self._give_back_ahead()
@@ -197,6 +206,15 @@ class WorkerRunner:
                 await executor.close()
             await self._sign_off()
             await self._events.close()
+
+    async def _hear(self, listen: Callable[[Callable[[], None]], Awaitable[None]]) -> None:
+        """Listen for new work. A worker finds it without that too, only later."""
+        try:
+            await listen(self._signal.wake)
+        except Exception:
+            logger.exception(
+                "Worker %s cannot listen for new work any more. Polling goes on.", self.name
+            )
 
     async def _keep_reporting(self) -> None:
         while True:
@@ -299,13 +317,19 @@ class WorkerRunner:
         self._last_upkeep = time.monotonic()
         await self._store.reclaim(limit=RECLAIMED_PER_ROUND, report=self._report_lost)
         if self._tasks or self._intake.ahead:
-            for job_id in await self._store.cancel_requests(self.name):
-                if job := self._intake.drop_ahead(job_id):
-                    await self._end_unstarted([job], JobState.CANCELLED)
-                self._stop_job(job_id, StopReason.CANCELLED)
+            await self._stop_cancelled()
         run_in = await self._run_schedules()
-        pause = self._options.poll_seconds * _jitter.between(0.8, 1.2)
+        pause = self._poll_pause()
         self._upkeep_at = time.monotonic() + (pause if run_in is None else min(pause, run_in))
+
+    async def _stop_cancelled(self) -> None:
+        for job_id in await self._store.cancel_requests(self.name):
+            if job := self._intake.drop_ahead(job_id):
+                await self._end_unstarted([job], JobState.CANCELLED)
+            self._stop_job(job_id, StopReason.CANCELLED)
+
+    def _poll_pause(self) -> float:
+        return self._options.poll_seconds * _jitter.between(0.8, 1.2)
 
     async def _run_schedules(self) -> float | None:
         """Submit the jobs of due schedules and return the seconds until the next one is due.
@@ -364,7 +388,12 @@ class WorkerRunner:
             definition = self._registry.resolve(submission.kind, submission.payload_version)
             executor = self._executors[definition.options.profile]
             settlement = await run_attempt(
-                executor, job, definition, context, keep_message=self._options.keep_error_messages
+                executor,
+                job,
+                definition,
+                context,
+                is_stopped=lambda: job.id in self._stop_reasons,
+                keep_message=self._options.keep_error_messages,
             )
             self._make_room(job)
             if state := await self._settle(job, settlement):
@@ -480,8 +509,27 @@ class WorkerRunner:
 
     async def _drain(self) -> None:
         await self._give_back_ahead()
-        if self._tasks:
+        if not self._tasks:
+            return
+        cancelling = asyncio.create_task(self._keep_stopping_cancelled())
+        try:
             await asyncio.wait(self._tasks.values(), timeout=self._options.drain_seconds)
+            _raise_failure([cancelling])
+        finally:
+            cancelling.cancel()
+            await asyncio.gather(cancelling, return_exceptions=True)
+
+    async def _keep_stopping_cancelled(self) -> None:
+        while True:
+            try:
+                await self._stop_cancelled()
+            except StoreError:
+                logger.warning(
+                    "Worker %s cannot read which jobs were cancelled. Trying again.",
+                    self.name,
+                    exc_info=True,
+                )
+            await asyncio.sleep(self._poll_pause())
 
     # What handlers may ask for, through their context.
 
@@ -500,6 +548,10 @@ class WorkerRunner:
         arguments: Sequence[object],
         keywords: Mapping[str, object],
     ) -> ResultT:
+        if job.id in self._finished:
+            raise ConfigurationError(
+                f"Job {job.id} has ended with an earlier finish. A handler can call it once."
+            )
         definition = self._registry.resolve(job.submission.kind, job.submission.payload_version)
         progress = self._progress.newest(job.id)
 
@@ -588,6 +640,13 @@ def _settlement_when_stopped(reason: StopReason, context: JobContext) -> Settlem
     if reason is StopReason.CANCELLED:
         return Settlement(state=JobState.CANCELLED)
     return Settlement(state=JobState.WAITING)
+
+
+def _raise_failure(endless: Sequence[asyncio.Task[None]]) -> None:
+    """Raise the error that ended a task which only an error can end."""
+    for task in endless:
+        if task.done():
+            task.result()
 
 
 def _cancel(task: asyncio.Task[Any]) -> None:

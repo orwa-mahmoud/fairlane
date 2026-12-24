@@ -78,6 +78,19 @@ async def test_delayed_job_is_found_when_it_starts_to_wait(
     assert await found(finder) == [(job_id, JobState.WAITING)]
 
 
+async def test_delayed_job_is_found_after_a_long_time_without_a_look(
+    store: JobStore, other_store: JobStore, clock: ManualClock
+) -> None:
+    """The database may be out of reach for longer than the looks watch ahead."""
+    job_id = (await store.enqueue(submission(due_at=clock.now + timedelta(seconds=30)))).job_id
+    finder = other_store.change_finder()
+    await finder.find()
+    clock.advance(60)
+    await store.ready(WorkFilter(lanes=[Lane.STANDARD], kinds=[[("reply", 1)]]))
+    assert await found(finder) == [(job_id, JobState.WAITING)]
+    assert await found(finder) == []
+
+
 @pytest.mark.engine("postgres", "mysql", "sqlserver")
 async def test_job_committed_after_a_later_one_is_found(
     store: JobStore, other_store: JobStore, database: Database
@@ -96,6 +109,27 @@ async def test_job_committed_after_a_later_one_is_found(
         await slow.close()
     assert await found(finder) == [(first.job_id, JobState.WAITING)]
     assert await found(finder) == []
+
+
+@pytest.mark.engine("postgres", "mysql", "sqlserver")
+async def test_job_committed_after_many_later_ones_is_found(
+    store: JobStore, other_store: JobStore, database: Database
+) -> None:
+    """One look reads them all, and the smaller number is still missing at the end of it."""
+    await store.enqueue(submission())
+    finder = other_store.change_finder()
+    await finder.find()
+    slow, many = await database.begin(), await database.begin()
+    try:
+        first = await store.enqueue(submission(), connection=slow.connection)
+        later = [await store.enqueue(submission(), connection=many.connection) for _ in range(600)]
+        await many.commit()
+        assert len(await finder.find()) == len(later)
+        await slow.commit()
+    finally:
+        await many.close()
+        await slow.close()
+    assert await found(finder) == [(first.job_id, JobState.WAITING)]
 
 
 async def test_what_a_failed_look_missed_is_found_by_the_next(

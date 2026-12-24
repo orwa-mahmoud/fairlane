@@ -66,7 +66,7 @@ def describe(error: BaseException) -> Failure:
     asked = error if isinstance(error, JobFailedError) else None
     safe = isinstance(error, _SAFE_TEXT)
     return Failure(
-        note=f"{name}: {_storable(str(error))}" if safe else name,
+        note=f"{name}: {_storable(_text(error))}" if safe else name,
         code=_code(error),
         message=None if safe else _message(error),
         final=_is_final(error),
@@ -134,14 +134,18 @@ def _code(error: BaseException) -> str:
 
 def _message(error: BaseException) -> str | None:
     """Return the start of an error's text, or None when it has none."""
-    try:
-        text = str(error)
-    except Exception:
-        logger.exception("An error of type %s could not be turned into text.", type(error).__name__)
-        return _UNREADABLE
+    text = _text(error)
     if len(text) > MAX_MESSAGE_LENGTH:
         text = text[: MAX_MESSAGE_LENGTH - len(_CUT)] + _CUT
     return _storable(text) or None
+
+
+def _text(error: BaseException) -> str:
+    try:
+        return str(error)
+    except Exception:
+        logger.exception("An error of type %s could not be turned into text.", type(error).__name__)
+        return _UNREADABLE
 
 
 def _storable(text: str) -> str:

@@ -234,6 +234,15 @@ def demand(row: Row) -> Resources:
     )
 
 
+def padded(job_ids: Sequence[str]) -> tuple[str, ...]:
+    """Fill an ``IN (?)`` list up to a power of two, so that groups share a few statements.
+
+    A database plans every statement text anew. A repeated id changes nothing.
+    """
+    size = 1 << (len(job_ids) - 1).bit_length()
+    return (*job_ids, *[job_ids[-1]] * (size - len(job_ids)))
+
+
 async def repeated[T](
     lend: Callable[[], AbstractAsyncContextManager[Session]],
     work: Callable[[Session], Awaitable[T]],

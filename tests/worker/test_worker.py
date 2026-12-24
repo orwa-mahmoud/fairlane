@@ -349,6 +349,25 @@ async def test_cancelled_worker_returns_jobs_and_connections(
     assert pool.in_use == 0
 
 
+async def test_job_can_be_cancelled_while_its_worker_waits_for_it_to_end(shared: Client) -> None:
+    """Workers with long jobs are given a long time to stop in."""
+    jobs = JobRegistry()
+    started = asyncio.Event()
+
+    @jobs.job("hang", Message)
+    async def hang(context: JobContext, payload: Message) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    submitted = await shared.enqueue(hang, Message("a"), tenant="acme")
+    async with running(shared, jobs, poll_seconds=0.05, drain_seconds=60) as worker:
+        await started.wait()
+        worker.stop()
+        await shared.cancel(submitted.job_id, tenant="acme", actor="orla")
+        job = await finished(shared, submitted.job_id)
+    assert job.state is JobState.CANCELLED
+
+
 async def test_worker_cancelled_during_a_claim_returns_the_job_uncounted(
     shared: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -375,6 +394,78 @@ async def test_worker_cancelled_during_a_claim_returns_the_job_uncounted(
     job = await shared.get(submitted.job_id, tenant="acme")
     assert job is not None
     assert (job.state, job.attempts) == (JobState.WAITING, 0)
+
+
+@pytest.mark.parametrize("broken", ["renew", "report_worker"])
+async def test_worker_ends_with_an_error_in_what_it_does_beside_its_jobs(
+    client: Client, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    """Going on without renewals would run every long job again and again."""
+    jobs, began = JobRegistry(), asyncio.Event()
+
+    @jobs.job("long", Message)
+    async def long(context: JobContext, payload: Message) -> None:
+        began.set()
+        await asyncio.Event().wait()
+
+    async def fail(*_: Any, **__: Any) -> None:
+        raise RuntimeError("a mistake in the driver")
+
+    job = await client.enqueue(long, Message("a"))
+    settings = own(client, lease_seconds=0.6, report_seconds=0.2)
+    task = asyncio.create_task(Worker(client, jobs, settings=settings).run())
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        await began.wait()
+        monkeypatch.setattr(client.store, broken, fail)
+        with pytest.raises(RuntimeError, match="mistake"):
+            await task
+    given_back = await client.get(job.job_id)
+    assert given_back is not None
+    assert given_back.state is JobState.WAITING
+
+
+async def test_error_in_looking_for_cancellations_ends_a_drain(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs, began, asked = JobRegistry(), asyncio.Event(), asyncio.Event()
+
+    @jobs.job("long", Message)
+    async def long(context: JobContext, payload: Message) -> None:
+        began.set()
+        await asked.wait()
+
+    async def fail(_: str) -> None:
+        asked.set()
+        raise RuntimeError("a mistake in the driver")
+
+    await client.enqueue(long, Message("a"))
+    worker = Worker(client, jobs, settings=own(client, poll_seconds=60))
+    task = asyncio.create_task(worker.run())
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        await began.wait()
+        monkeypatch.setattr(client.store, "cancel_requests", fail)
+        worker.stop()
+        with pytest.raises(RuntimeError, match="mistake"):
+            await task
+
+
+async def test_worker_that_cannot_listen_goes_on(
+    client: Client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    jobs = JobRegistry()
+
+    @jobs.job("short", Message)
+    async def short(context: JobContext, payload: Message) -> None: ...
+
+    async def fail(_: object) -> None:
+        raise RuntimeError("a mistake in the driver")
+
+    monkeypatch.setattr(client.store, "listen", fail)
+    async with running(client, jobs, poll_seconds=0.05):
+        job = await client.enqueue(short, Message("a"), tenant="acme")
+        assert (await finished(client, job.job_id)).state is JobState.SUCCEEDED
+    (record,) = [each for each in caplog.records if each.exc_info]
+    assert "cannot listen for new work" in record.getMessage()
 
 
 async def test_worker_cancelled_while_it_starts_is_not_listed(

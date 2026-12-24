@@ -3,6 +3,8 @@
 import asyncio
 from typing import Any
 
+import pytest
+
 from fairlane import ALL, Cleanup, Retention
 from fairlane.domain.jobs.entities import Job, JobState, JobSubmission
 from fairlane.domain.jobs.ports import JobStore, OperatorAction, Settlement, Submitted
@@ -56,6 +58,14 @@ async def test_each_kind_of_row_has_its_own_age(store: JobStore, clock: ManualCl
             replay = await add(store, "done")
             assert (replay.replayed, replay.job_id) == (True, done.job_id)
     assert not (await add(store, "done")).replayed
+
+
+@pytest.mark.parametrize("days", [30_000, LONGEST_DAYS])
+async def test_age_far_beyond_every_row_deletes_nothing(store: JobStore, days: float) -> None:
+    await end(store, await add(store, "done"), JobState.SUCCEEDED)
+    retention = Retention(succeeded_days=days, failed_days=days, history_days=days, key_days=days)
+    assert await store.preview_cleanup(retention, tenant=ALL) == NOTHING
+    assert await store.clean_up(retention, tenant=ALL) == NOTHING
 
 
 async def test_unfinished_and_uncertain_work_is_never_deleted(

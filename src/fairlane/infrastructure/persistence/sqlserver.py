@@ -31,6 +31,13 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.blocking_pool import BlockingPool, Lent
 from fairlane.infrastructure.persistence.gate import ConnectionGate
+from fairlane.infrastructure.persistence.locking import (
+    claimable_jobs,
+    due_jobs,
+    held_jobs,
+    limited_tenants,
+    lost_job,
+)
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import (
     MissingTablesError,
@@ -41,9 +48,6 @@ from fairlane.infrastructure.persistence.sql_base import (
 )
 from fairlane.infrastructure.persistence.sql_store import (
     SqlStore,
-    claimable_jobs,
-    due_jobs,
-    held_jobs,
 )
 
 DEFAULT_PORT: Final = 1433
@@ -156,6 +160,8 @@ class SqlServerStore(SqlStore):
     claimable_jobs = claimable_jobs(hint=f" WITH (UPDLOCK, READPAST, ROWLOCK, {_BY_ID})")
     held_jobs = held_jobs(hint=f" WITH (UPDLOCK, ROWLOCK, {_BY_ID})")
     due_jobs = due_jobs(hint=" WITH (UPDLOCK, READPAST, ROWLOCK)")
+    lost_job = lost_job(hint=f" WITH (UPDLOCK, READPAST, ROWLOCK, {_BY_ID})")
+    free_tenants = limited_tenants(hint=" WITH (UPDLOCK, READPAST, ROWLOCK)")
     # Finds the committed rows first. A lock on all rows of a tenant would wait for an application
     # that has submitted the first job of the tenant in another lane and has not committed yet.
     limited_tenants = (

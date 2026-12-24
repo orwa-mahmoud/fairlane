@@ -8,7 +8,16 @@ from typing import Any
 
 import pytest
 
-from fairlane.domain.jobs.entities import Job, JobEvent, JobState, JobSubmission, Lane, Progress
+from fairlane import Client
+from fairlane.domain.jobs.entities import (
+    MAX_COUNT,
+    Job,
+    JobEvent,
+    JobState,
+    JobSubmission,
+    Lane,
+    Progress,
+)
 from fairlane.domain.jobs.ports import (
     JobQuery,
     JobStore,
@@ -19,7 +28,7 @@ from fairlane.domain.jobs.ports import (
 )
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.scheduling.tenants import TenantRule
-from fairlane.errors import InvalidTransitionError, StoreError
+from fairlane.errors import InvalidTransitionError, StoreBusyError, StoreError
 from fairlane.infrastructure.persistence.sql_store import SqlStore
 from support.claims import claim_one, settle_one
 from support.clock import ManualClock
@@ -131,6 +140,14 @@ async def test_retry_keeps_its_place_in_the_conversation(
     assert (retried.attempts, retried.generation) == (2, 2)
     assert await settle_one(store, retried, Settlement(state=JobState.FAILED, error="still busy"))
     assert await ready_ids(store) == [second]
+
+
+async def test_failure_with_the_largest_number_of_attempts_can_be_retried(store: JobStore) -> None:
+    job_id = await add(store, max_attempts=MAX_COUNT)
+    broken = Settlement(state=JobState.FAILED, error="broken")
+    assert await settle_one(store, await claim(store, job_id), broken)
+    await store.retry(job_id, tenant="acme", generation=1, action=OperatorAction(actor="orla"))
+    assert (await claim(store, job_id)).attempts == 2
 
 
 @pytest.mark.parametrize("by_tenant", [True, False])
@@ -332,6 +349,55 @@ async def test_reclaimed_job_is_reported_even_when_the_next_one_fails(
     assert reports == [(first, JobState.FAILED)]
     await store.reclaim(limit=10, report=report)
     assert reports == [(first, JobState.FAILED), (second, JobState.FAILED)]
+
+
+@pytest.mark.engine("postgres", "mysql", "sqlserver")
+async def test_lost_job_in_a_transaction_that_hangs_holds_up_no_other_work(
+    store: JobStore, database: Database, clock: ManualClock
+) -> None:
+    """A worker may freeze while it renews its leases. SQLite has one writer at a time."""
+    held, free = [await add(store) for _ in range(2)]
+    for job_id in (held, free):
+        await claim(store, job_id)
+    clock.advance(LEASE)
+    frozen = await database.begin()
+    try:
+        renewal = ("UPDATE fairlane_jobs SET revision = revision + 1 WHERE id = '", held, "'")
+        await frozen.run("".join(renewal))
+        assert await store.reclaim(limit=10) == [free]
+        await frozen.rollback()
+    finally:
+        await frozen.close()
+    assert await store.reclaim(limit=10) == [held]
+
+
+@pytest.mark.engine("postgres", "mysql", "sqlserver")
+@pytest.mark.parametrize(
+    "rules", [None, {"acme": TenantRule(jobs=5), "globex": TenantRule(jobs=5)}]
+)
+async def test_tenant_of_a_claim_that_hangs_holds_up_no_other_tenant(
+    client: Client, database: Database, rules: dict[str | None, TenantRule] | None
+) -> None:
+    """A worker may lose its network in the middle of a claim. SQLite has one writer at a time."""
+    jobs = [await add(client.store, tenant=tenant) for tenant in ("acme", "globex")]
+    settings = replace(client.settings, database_wait_seconds=1)
+    async with Client.connect(database.url, settings=settings) as impatient:
+        frozen = await database.begin()
+        try:
+            await frozen.run(
+                "UPDATE fairlane_tenants SET last_started_at = 1 WHERE tenant = 'acme'"
+            )
+            with pytest.raises(StoreBusyError):
+                await claim_all(impatient.store, jobs, rules=rules)
+            assert list(await claim_all(impatient.store, jobs, rules=rules)) == [jobs[1]]
+            await frozen.rollback()
+        finally:
+            await frozen.close()
+        assert list(await claim_all(impatient.store, jobs, rules=rules)) == [jobs[0]]
+
+
+async def claim_all(store: JobStore, job_ids: list[str], **options: Any) -> Mapping[str, Job]:
+    return await store.claim(job_ids, owner="worker", lease_seconds=LEASE, **options)
 
 
 async def test_tenant_limit_holds_across_workers(store: JobStore, other_store: JobStore) -> None:

@@ -1,4 +1,4 @@
-"""Reads one row of the table of jobs."""
+"""Turns a row of the table of jobs into a job, and a job into what identifies its attempt."""
 
 import json
 
@@ -10,6 +10,7 @@ from fairlane.domain.jobs.entities import (
     Outcome,
     Progress,
 )
+from fairlane.errors import LeaseLostError
 from fairlane.infrastructure.persistence.schema import from_micros
 from fairlane.infrastructure.persistence.sql_base import (
     MissingTablesError,
@@ -69,3 +70,10 @@ def _job(row: Row, now: int) -> Job:
         progress=None if row["progress"] is None else Progress(**json.loads(row["progress"])),
         outcome=Outcome(result=row["result"], error=row["error"], error_code=row["error_code"]),
     )
+
+
+def fence(job: Job) -> tuple[str, str, int]:
+    """Identify one attempt: the job, its owner and the generation of its lease."""
+    if job.lease is None:
+        raise LeaseLostError(job.id)
+    return job.id, job.lease.owner, job.lease.generation

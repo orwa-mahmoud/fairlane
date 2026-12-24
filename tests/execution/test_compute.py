@@ -38,6 +38,7 @@ from support.compute_jobs import (
     double,
     doubled,
     hang,
+    hang_beside_a_copy,
     hoard,
     identify,
     inspect,
@@ -274,6 +275,16 @@ async def test_hung_child_is_killed_and_its_slot_freed(client: Client) -> None:
         stuck = await client.enqueue(hang, Order(1), tenant="acme")
         job = await finished(client, stuck.job_id)
         assert job.state is JobState.FAILED
+        following = await client.enqueue(total, Order(2), tenant="acme")
+        assert (await finished(client, following.job_id)).state is JobState.SUCCEEDED
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot fork")
+async def test_killed_child_whose_own_process_lives_on_holds_nothing(client: Client) -> None:
+    async with running(client, jobs, compute_max=1):
+        for _ in range(2):
+            stuck = await client.enqueue(hang_beside_a_copy, Order(12), tenant="acme")
+            assert (await finished(client, stuck.job_id)).state is JobState.FAILED
         following = await client.enqueue(total, Order(2), tenant="acme")
         assert (await finished(client, following.job_id)).state is JobState.SUCCEEDED
 
