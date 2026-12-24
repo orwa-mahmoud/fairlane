@@ -66,10 +66,11 @@ class Browser:
             "query_string": urlencode(query, doseq=True).encode(),
             "headers": [(name.encode(), value.encode()) for name, value in given.items()],
         }
-        content = b"" if body is None else json.dumps(body).encode()
+        if not isinstance(body, bytes):
+            body = b"" if body is None else json.dumps(body).encode()
 
         async def receive() -> dict[str, Any]:
-            return {"type": "http.request", "body": content, "more_body": False}
+            return {"type": "http.request", "body": body, "more_body": False}
 
         async def keep(message: Any) -> None:
             sent.append(message)
@@ -539,6 +540,39 @@ async def test_schedule_is_changed_added_and_run_as_the_guard_allows(client: Cli
         ).status == 400
 
 
+async def test_list_of_schedules_holds_only_those_of_the_named_tenant_and_owner(
+    client: Client,
+) -> None:
+    whose = (("acme", "ada"), ("acme", "bob"), ("globex", "ada"), (None, None))
+    for tenant, owner in whose:
+        name = f"{tenant} {owner}"
+        await client.schedule(
+            reply,
+            Message("a"),
+            name=name,
+            tenant=tenant,
+            owner=owner,
+            rule="0 14 * * *",
+            zone="UTC",
+        )
+
+    def ada_of_acme(_action: Action, tenant: Whose, owner: Whose) -> bool:
+        return (tenant, owner) == ("acme", "ada")
+
+    async def names(guard: Guard, **query: str) -> list[str] | int:
+        answer = await Browser(client, guard).get("/api/schedules", **query)
+        listed = answer.document.get("schedules")
+        return answer.status if listed is None else sorted(each["name"] for each in listed)
+
+    ada, admin = Rules(ada_of_acme), Rules(everything)
+    assert await names(ada, tenant="acme", owner="ada") == ["acme ada"]
+    assert await names(ada, tenant="acme") == 403
+    assert await names(ada, tenant="globex", owner="ada") == 403
+    assert await names(admin, tenant="acme") == ["acme ada", "acme bob"]
+    assert await names(admin, all_tenants="true", owner="ada") == ["acme ada", "globex ada"]
+    assert await names(admin) == ["None None"]
+
+
 async def test_disabled_action_is_refused_and_not_offered(client: Client) -> None:
     await client.schedule(reply, Message("a"), name="files", rule="0 13 * * *", zone="UTC")
     browser = Browser(client, Rules(everything), disabled=("change_schedule", "add_schedule"))
@@ -614,6 +648,28 @@ async def test_wrong_fields_are_named_and_change_nothing(
     answer = await Browser(client, guard).send(method, path, body, **query)
     assert answer.status == 400
     assert answer.document["error"]
+
+
+@pytest.mark.parametrize(
+    ("method", "content", "status"),
+    [
+        ("PUT", b"{}", 405),
+        ("POST", b'{"reason": "cut o', 400),
+        ("POST", b"[" * 60_000, 400),
+        ("POST", b'["reason"]', 400),
+        ("POST", b'{"reason": "' + b"a" * 70_000 + b'"}', 413),
+    ],
+)
+async def test_request_that_cannot_be_read_is_refused_and_changes_nothing(
+    client: Client, method: str, content: bytes, status: int
+) -> None:
+    job_id = (await client.enqueue(reply, Message("a"))).job_id
+    browser = Browser(client, Rules(everything))
+    answer = await browser.send(method, "/api/job/cancel", content, id=job_id)
+    assert (answer.status, bool(answer.document["error"])) == (status, True)
+    job = await client.get(job_id)
+    assert job is not None
+    assert job.state is JobState.WAITING
 
 
 async def test_database_that_is_away_is_logged_and_explained(
