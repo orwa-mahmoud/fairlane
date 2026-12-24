@@ -1290,17 +1290,18 @@ export class FairlaneUi extends Element {
   _shortcut(event) {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const focused = this._root.activeElement?.closest("tr")?.querySelector("[data-choose]");
-    switch (event.key) {
+    const key = event.key.toLowerCase(); // Also with Shift or Caps Lock.
+    switch (key) {
       case "/":
         this._goToFilters();
         break;
       case "j":
       case "k":
-        this._move(event.key === "j" ? 1 : -1);
+        this._move(key === "j" ? 1 : -1);
         break;
       case "n":
       case "p": {
-        const name = event.key === "n" ? "Next page" : "Previous page";
+        const name = key === "n" ? "Next page" : "Previous page";
         const turn = this._root.querySelector(`.pager [aria-label="${name}"]`);
         if (turn instanceof HTMLElement) turn.click();
         break;
