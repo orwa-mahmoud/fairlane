@@ -264,7 +264,10 @@ export class FairlaneUi extends Element {
     this._dropQuestion();
     this._job = this._schedule = undefined;
     if (!this._sections().includes(this._section)) this._section = "jobs";
-    if (this.isConnected) this.reload();
+    // Attributes written in the HTML come before the address has been read.
+    if (!this.isConnected || this._clock === undefined) return;
+    this._keepAddress(false);
+    this.reload();
   }
 
   /** Load again what the page shows. Filters, the open job and the place in the list stay. */
