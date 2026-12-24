@@ -288,6 +288,10 @@ class SqlStore(
             jobs = await self._as_jobs(session, rows)
         return jobs[0] if jobs else None
 
+    async def is_due(self, job: Job) -> bool:
+        async with self._read() as session:
+            return job.due_at <= from_micros(await self._now(session))
+
     @for_tenant
     async def find(self, kind: str, idempotency_key: str, *, tenant: str | None) -> Job | None:
         async with self._read() as session:

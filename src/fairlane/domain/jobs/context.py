@@ -7,7 +7,7 @@ from typing import Any, Protocol, cast
 
 from fairlane.domain.jobs.codec import JsonInput
 from fairlane.domain.jobs.entities import Job, Progress, validate_name
-from fairlane.domain.jobs.operations import Access, Operation, require_plain
+from fairlane.domain.jobs.operations import Access, Operation, require_plain, require_registered
 from fairlane.domain.jobs.ports import Step
 from fairlane.errors import (
     ConfigurationError,
@@ -164,6 +164,7 @@ class JobContext:
         *,
         ends: bool = False,
     ) -> ResultT:
+        require_registered(operation)
         if operation.access is not access:
             raise ConfigurationError(
                 f"{operation.name!r} is a {operation.access} operation. "

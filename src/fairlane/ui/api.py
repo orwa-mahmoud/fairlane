@@ -1,5 +1,6 @@
 """What each address of the API does, through the same client an application uses."""
 
+import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields, replace
@@ -24,6 +25,7 @@ from fairlane.errors import (
     ScheduleConflictError,
     ScheduleNotFoundError,
     StaleJobError,
+    StoreError,
 )
 from fairlane.sdk.audit import audit_logger, whose_work
 from fairlane.sdk.client import Client
@@ -41,6 +43,8 @@ from fairlane.ui.fields import Body, ChosenJob, Query
 from fairlane.ui.live import Live, Stream
 from fairlane.ui.reasons import reasons
 from fairlane.ui.web import RequestError
+
+logger = logging.getLogger("fairlane.ui")
 
 JOB_ACTIONS: Final = (
     Action.VIEW_DATA,
@@ -252,7 +256,11 @@ async def cancel_jobs(call: Call) -> Document:
 async def _each(
     chosen: Sequence[ChosenJob], change: Callable[[ChosenJob], Awaitable[Job]]
 ) -> Document:
-    """Change one job after the other. One that is refused does not keep the others from it."""
+    """Change one job after the other. One that is refused does not keep the others from it.
+
+    When the database fails half way, the answer has the jobs up to there, so that the caller can go
+    on with the next one.
+    """
     ended: list[Document] = []
     for each in chosen:
         state, error = None, None
@@ -262,6 +270,11 @@ async def _each(
             error = str(exc)
         except tuple(REFUSALS) as exc:
             error = next(text for kind, text in REFUSALS.items() if isinstance(exc, kind))
+        except StoreError:
+            if not ended:
+                raise
+            logger.exception("Only %d of %d chosen jobs were changed", len(ended), len(chosen))
+            break
         ended.append({"id": each.id, "state": state, "error": error})
     return {"jobs": ended}
 

@@ -32,11 +32,15 @@ them.
 
 ```python
 connection = sqlite3.connect("jobs.sqlite3")
-connection.execute("INSERT INTO orders ...")
 await client.enqueue(confirm, Order(1), tenant="acme", connection=connection)
+connection.execute("INSERT INTO orders ...")
 connection.commit()
 client.wake()
 ```
+
+Submit the job before your own writes. `enqueue` lets the event loop go on while another connection writes, and
+the transaction is the only writer from then on. A write of your own stops the loop while it waits. If a worker or
+a client in the same process is writing, it cannot finish either, and you get `database is locked` after 5 seconds.
 
 In Python's default mode the transaction starts by itself. With `isolation_level=None` run `BEGIN` first.
 

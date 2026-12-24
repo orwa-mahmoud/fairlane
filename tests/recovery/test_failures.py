@@ -205,6 +205,37 @@ async def test_any_wait_that_a_handler_asks_for_ends_the_attempt(client: Client,
     assert job.state in (JobState.RETRYING, JobState.SUCCEEDED)
 
 
+@pytest.mark.parametrize(
+    ("raised", "state", "attempts", "note"),
+    [
+        (JobFailedError("no such customer", retry=False), JobState.FAILED, 1, "no such customer"),
+        (UncertainOutcomeError("no answer"), JobState.UNCERTAIN, 1, "no answer"),
+        (JobFailedError("rate limited"), JobState.FAILED, 2, "rate limited"),
+    ],
+)
+async def test_error_of_a_task_group_keeps_what_it_says_about_the_job(
+    client: Client, raised: Exception, state: JobState, attempts: int, note: str
+) -> None:
+    jobs = JobRegistry()
+
+    async def fail(error: Exception) -> None:
+        raise error
+
+    async def handler(context: JobContext) -> None:
+        async with asyncio.TaskGroup() as outer:
+            outer.create_task(fail(ValueError("private")))
+            async with asyncio.TaskGroup() as inner:
+                inner.create_task(fail(raised))
+
+    task = define(jobs, handler, attempts=2)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (state, attempts)
+    assert job.outcome.error is not None
+    assert note in job.outcome.error
+
+
 async def test_job_that_succeeds_after_an_error_has_no_code(client: Client) -> None:
     jobs = JobRegistry()
 
@@ -612,6 +643,23 @@ async def test_worker_stops_a_job_it_can_no_longer_prove_it_owns(
         job = await finished(client, submitted.job_id)
     assert (job.state, attempts) == (JobState.SUCCEEDED, [1, 2])
     assert await events(client, job.id) == [JobEvent.LEASE_LOST, JobEvent.SUCCEEDED]
+
+
+@pytest.mark.parametrize("wait", [float("nan"), float("inf"), 1.7e12, "30"])
+async def test_wait_that_is_no_time_leaves_the_next_attempt_to_the_retry_policy(
+    client: Client, wait: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def handler(context: JobContext) -> None:
+        if context.attempt == 1:
+            raise JobFailedError("rate limited", retry_after_seconds=wait)
+
+    jobs = JobRegistry()
+    task = define(jobs, handler)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 2)
+    assert repr(wait) in caplog.text
 
 
 def test_backoff_grows_to_its_cap_and_spreads() -> None:

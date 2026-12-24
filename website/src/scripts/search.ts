@@ -65,8 +65,8 @@ export function prepareSearch(): void {
     }
     try {
       const answer = await (await index)?.debouncedSearch(words);
-      if (!answer) return; // More was typed in the meantime.
-      const found = await Promise.all(answer.results.slice(0, MOST).map((result) => result.data()));
+      const found = await Promise.all((answer?.results ?? []).slice(0, MOST).map((result) => result.data()));
+      if (!answer || input.value.trim() !== words) return; // The field has changed in the meantime.
       const pages = answer.results.length === 1 ? "page" : "pages";
       status.textContent = found.length
         ? `${answer.results.length} ${pages} found`

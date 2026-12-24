@@ -159,7 +159,7 @@ const chosen = (/** @type {View} */ view) => {
     ["retry", "Run again", "primary"],
     ["cancel", "Cancel", ""],
   ].filter(([action]) => may.includes(action) && fit(action));
-  const all = total === undefined ? "All" : `All ${total}`;
+  const all = total === undefined ? "All" : `All ${number(total)}`;
   const summary = everything
     ? `${all} jobs of this list are chosen.`
     : `${number(chosen.size)} chosen.`;

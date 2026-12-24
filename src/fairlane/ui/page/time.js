@@ -35,7 +35,7 @@ export function between({ time, since, until }, now = Date.now()) {
 }
 
 /** What a field for a date and a time shows, which has no zone. @param {string} time */
-export function toField(time) {
+function toField(time) {
   if (!time) return "";
   const date = new Date(time);
   return iso(date.getTime() - date.getTimezoneOffset() * 60_000).slice(

@@ -48,6 +48,9 @@ class Worker:
     lanes, limits and ordering keys are checked as always. It is called often and holds up the
     worker while it runs, so it must be quick and must not ask a database.
 
+    ``name`` is what the list of workers and the metrics call it. Workers with the same name show up
+    as one there, so give each its own, or leave it out.
+
     ``observers`` receive typed events, for example a ``Metrics`` object. They run in the
     background and can neither delay nor fail a job.
     """
@@ -107,6 +110,8 @@ class Worker:
             executors=executors,
         )
         self._warn_of_jobs_too_large(registry)
+        self._has_handlers = bool(registry.options)
+        self._running = False
 
     @property
     def capacity(self) -> Capacity:
@@ -120,8 +125,21 @@ class Worker:
 
     async def run(self) -> None:
         """Run jobs until ``stop`` is called. Cancelling it returns unfinished jobs at once."""
-        with self._server_to_itself():
-            await self._run()
+        if self._running:
+            raise ConfigurationError(
+                f"Worker {self.name} runs already. Create another Worker to run a second one."
+            )
+        if self.stopping:
+            logger.warning(
+                "Worker %s was stopped, so it takes no jobs. Create a new Worker to run jobs.",
+                self.name,
+            )
+        self._running = True
+        try:
+            with self._server_to_itself():
+                await self._run()
+        finally:
+            self._running = False
 
     @contextmanager
     def _server_to_itself(self) -> Iterator[None]:
@@ -153,6 +171,12 @@ class Worker:
                 "Worker %s has no handler for %s and leaves these jobs to other workers.",
                 self.name,
                 ", ".join(self._without_handler),
+            )
+        if not self._has_handlers:
+            logger.warning(
+                "Worker %s has no handler at all, so it runs no job. Import the modules of your "
+                "handlers where the job registry is loaded.",
+                self.name,
             )
         counts_jobs = self._capacity.mode is Mode.FIFO
         if self._processes and counts_jobs and self._capacity.compute_most is None:

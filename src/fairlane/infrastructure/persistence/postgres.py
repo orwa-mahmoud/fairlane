@@ -10,6 +10,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
+from functools import partial
 from inspect import isawaitable
 from typing import Any, Final, cast, override
 
@@ -31,13 +32,14 @@ from fairlane.errors import (
     StoreError,
 )
 from fairlane.infrastructure.persistence.candidate_queries import passed_over
-from fairlane.infrastructure.persistence.gate import ConnectionGate
+from fairlane.infrastructure.persistence.gate import CLOSED_POOL, ConnectionGate, OneLoop
 from fairlane.infrastructure.persistence.postgres_guard import keep_guards, settings_to_name
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.silent_server import end_when_silent
 from fairlane.infrastructure.persistence.sql_base import (
     KEY_WAIT_SECONDS,
     UNSAID,
+    MissingTablesError,
     ReadOnlyServerError,
     Row,
     Session,
@@ -171,6 +173,7 @@ class PostgresPool:
         self._pool = pool
         self.gate = ConnectionGate(size if pool is None else pool.get_max_size())
         self._opening = asyncio.Lock()
+        self._loop = OneLoop()
         self._changed: set[int] = set()
         """Server processes whose session an application's own code has used."""
 
@@ -191,6 +194,7 @@ class PostgresPool:
 
     async def close(self) -> None:
         if self._given is None and self._pool is not None:
+            self._loop.check()
             await self._pool.close()
 
     async def connect(self, on_end: Callable[[], None]) -> "asyncpg.Connection[Any]":
@@ -200,6 +204,7 @@ class PostgresPool:
         return connection
 
     async def _open(self) -> "asyncpg.Pool[Any]":
+        self._loop.check()
         async with self._opening:
             if self._pool is None:
                 self._pool = await asyncpg.create_pool(
@@ -211,6 +216,8 @@ class PostgresPool:
                     init=_limit_silence,
                     reset=self._reset,
                 )
+        if self._pool.is_closing():
+            raise StoreError(CLOSED_POOL)
         return self._pool
 
     async def _reset(self, connection: "asyncpg.Connection[Any]") -> None:
@@ -615,28 +622,58 @@ async def _until_ended(connection: "asyncpg.Connection[Any]", ended: asyncio.Eve
             await connection.execute("SELECT 1", timeout=LISTENER_CHECK_SECONDS)
 
 
+_MEANINGS: Final[tuple[tuple[tuple[type[Exception], ...], Callable[[], StoreError]], ...]] = (
+    (
+        (asyncpg.UniqueViolationError,),
+        partial(DuplicateRowError, "PostgreSQL refused a duplicate row."),
+    ),
+    (
+        (asyncpg.DeadlockDetectedError, asyncpg.SerializationError),
+        partial(StoreConflictError, "PostgreSQL undid a transaction that met another one."),
+    ),
+    # The tables gained a column. The driver has forgotten its statements, so a repeat works.
+    (
+        (asyncpg.InvalidCachedStatementError,),
+        partial(StoreConflictError, "PostgreSQL undid a transaction as the tables changed."),
+    ),
+    (
+        (asyncpg.LockNotAvailableError, asyncpg.TooManyConnectionsError),
+        partial(StoreBusyError, "PostgreSQL could not serve the request in time."),
+    ),
+    (
+        (TimeoutError,),
+        partial(StoreBusyError, "No PostgreSQL connection was free or answered in time."),
+    ),
+    ((asyncpg.UndefinedTableError, asyncpg.UndefinedColumnError), MissingTablesError),
+    ((asyncpg.ReadOnlySQLTransactionError,), partial(ReadOnlyServerError, "PostgreSQL")),
+    (
+        (asyncpg.InsufficientPrivilegeError,),
+        partial(
+            StoreError,
+            "PostgreSQL refused the operation. Its user lacks a right for it, or is guarded and "
+            "the transaction does not name the tenant of this work.",
+        ),
+    ),
+)
+"""What an error of the driver means. The first that fits counts."""
+
+
 @contextmanager
 def _store_errors() -> Iterator[None]:
     try:
         yield
-    except asyncpg.UniqueViolationError as exc:
-        raise DuplicateRowError("PostgreSQL refused a duplicate row.") from exc
-    except (asyncpg.DeadlockDetectedError, asyncpg.SerializationError) as exc:
-        raise StoreConflictError("PostgreSQL undid a transaction that met another one.") from exc
-    except asyncpg.InvalidCachedStatementError as exc:
-        # The tables gained a column. The driver has forgotten its statements, so a repeat works.
-        raise StoreConflictError("PostgreSQL undid a transaction as the tables changed.") from exc
-    except (asyncpg.LockNotAvailableError, asyncpg.TooManyConnectionsError) as exc:
-        raise StoreBusyError("PostgreSQL could not serve the request in time.") from exc
-    except TimeoutError as exc:
-        raise StoreBusyError("No PostgreSQL connection was free or answered in time.") from exc
-    except asyncpg.ReadOnlySQLTransactionError as exc:
-        raise ReadOnlyServerError("PostgreSQL") from exc
-    except asyncpg.InsufficientPrivilegeError as exc:
-        raise StoreError(
-            "PostgreSQL refused the operation. Its user lacks a right for it, or is guarded and "
-            "the transaction does not name the tenant of this work."
-        ) from exc
     except _FAILURES as exc:
-        name = type(exc).__name__
-        raise StoreError(f"PostgreSQL could not complete the operation: {name}.") from exc
+        raise _translated(exc) from exc
+
+
+def _translated(error: Exception) -> StoreError:
+    for kinds, meaning in _MEANINGS:
+        if isinstance(error, kinds):
+            return meaning()
+    name = type(error).__name__
+    if isinstance(error, OSError):
+        return StoreError(
+            f"PostgreSQL cannot be reached: {name}. Check that it runs, and the host and the port "
+            "in the URL."
+        )
+    return StoreError(f"PostgreSQL could not complete the operation: {name}.")

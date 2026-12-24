@@ -11,11 +11,24 @@ from fairlane.domain.jobs.entities import (
     Progress,
 )
 from fairlane.infrastructure.persistence.schema import from_micros
-from fairlane.infrastructure.persistence.sql_base import Row, demand, instant, tenant_name
+from fairlane.infrastructure.persistence.sql_base import (
+    MissingTablesError,
+    Row,
+    demand,
+    instant,
+    tenant_name,
+)
 
 
 def stored_job(row: Row, *, now: int) -> Job:
     """Describe a row as it is at ``now``, a time of the database's clock."""
+    try:
+        return _job(row, now)
+    except KeyError as exc:  # The row is of an older release, without all of its columns.
+        raise MissingTablesError from exc
+
+
+def _job(row: Row, now: int) -> Job:
     submission = JobSubmission(
         tenant=tenant_name(row["tenant"]),
         owner=row["owner"],

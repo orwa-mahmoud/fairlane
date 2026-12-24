@@ -21,6 +21,9 @@ answer: "Register each task as a Fairlane job with a dataclass payload, send new
 | celery beat | `client.schedule(...)`, no extra process |
 | `AsyncResult(id).get()` | `await client.wait(job_id, tenant="shop")` |
 
+As in Celery, do not wait for a job inside a handler. The job that waits keeps its place, and when every place holds one that waits,
+nothing runs. Let the handler submit what comes next as its last step.
+
 ## A task, before and after
 
 A Celery task takes loose arguments. A Fairlane job takes one dataclass, so a wrong field fails when you submit and not

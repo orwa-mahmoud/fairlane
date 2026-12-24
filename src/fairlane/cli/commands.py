@@ -1,6 +1,7 @@
 """What each command does, through the same client an application uses."""
 
 import asyncio
+import logging
 import os
 import signal
 import sys
@@ -30,7 +31,7 @@ from fairlane.sdk.documents import (
     worker_document,
 )
 from fairlane.sdk.worker import Worker
-from fairlane.ui.alone import Admin, open_socket, protected_page, web_server
+from fairlane.ui.alone import Admin, address_of, open_socket, protected_page, web_server
 from fairlane.ui.live import Live
 
 ADMIN_VARIABLES: Final = ("FAIRLANE_UI_USER", "FAIRLANE_UI_PASSWORD")
@@ -62,6 +63,13 @@ WORKER_SETTINGS = (
 )
 """The settings that the worker command takes as options, which win over the environment."""
 
+
+def chosen_settings(arguments: Namespace) -> Settings:
+    """Read the settings from the environment and the options that the command was given."""
+    given = {name: getattr(arguments, name, None) for name in WORKER_SETTINGS}
+    return Settings.load(**{name: value for name, value in given.items() if value is not None})
+
+
 type Command = Callable[[Client, Namespace], Awaitable[Answer]]
 
 
@@ -85,9 +93,7 @@ async def check(client: Client, _: Namespace) -> Answer:
 
 async def work(client: Client, arguments: Namespace) -> Answer:
     """Run a worker until the process is told to stop."""
-    given = {name: getattr(arguments, name) for name in WORKER_SETTINGS}
-    settings = Settings.load(**{name: value for name, value in given.items() if value is not None})
-    worker = Worker(client, load_registry(arguments.jobs), settings=settings, name=arguments.name)
+    worker = Worker(client, load_registry(arguments.jobs), name=arguments.name)
     running = asyncio.create_task(worker.run())
 
     def stop() -> None:
@@ -125,7 +131,7 @@ async def serve_ui(client: Client, arguments: Namespace) -> Answer:
         client.watch.end()  # The open pages would otherwise hold their connections.
 
     _on_stop_signal(stop)
-    address = f"http://{arguments.host}:{arguments.port}/"
+    address = address_of(arguments.host, listening)
     print(f"The admin page is at {address}", file=sys.stderr, flush=True)
     await server.serve(sockets=[listening])
     return Answer({"address": address, "stopped": True}, "The admin page stopped.")
@@ -390,19 +396,35 @@ def preview_schedule(arguments: Namespace) -> Answer:
     return Answer({"runs": runs}, "\n".join(runs))
 
 
+def write_log() -> None:
+    """Send the log to standard error, unless the application has set up its log already."""
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
 def load_registry(path: str) -> JobRegistry:
-    """Import the registry an operator named as ``module:attribute``."""
+    """Import the registry an operator named as ``module:attribute``, and begin the log."""
     module, _, attribute = path.partition(":")
-    if not module or not attribute:
+    if not module or not attribute or module.startswith("."):
         raise ConfigurationError(f"{path!r} does not look like module:attribute.")
     if (here := str(Path.cwd())) not in sys.path:
         sys.path.insert(0, here)
     try:
-        found = getattr(import_module(module), attribute, None)
+        loaded = import_module(module)
     except ModuleNotFoundError as exc:
-        raise ConfigurationError(f"Cannot import {exc.name!r} from {here}.") from exc
+        hint = " Write the name of the module without .py." if module.endswith(".py") else ""
+        raise ConfigurationError(f"Cannot import {exc.name!r} from {here}.{hint}") from exc
+    except RuntimeError as exc:  # asyncio.run raises it, because the command has a loop already.
+        exc.add_note(
+            f"If {module} starts your program when it is imported, put that line below "
+            "if __name__ == '__main__': so that the command can import the module."
+        )
+        raise
+    write_log()
+    found = getattr(loaded, attribute, None)
     if not isinstance(found, JobRegistry):
-        raise ConfigurationError(f"{path!r} is not a JobRegistry.")
+        meant = [name for name, value in vars(loaded).items() if isinstance(value, JobRegistry)]
+        hint = f"Did you mean {module}:{meant[0]}?" if meant else f"There is none in {module}."
+        raise ConfigurationError(f"{path!r} is not a JobRegistry. {hint}")
     return found
 
 

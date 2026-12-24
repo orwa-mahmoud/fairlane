@@ -1,6 +1,6 @@
 """Job submissions, payloads and lifecycle rules."""
 
-from dataclasses import dataclass, field, make_dataclass
+from dataclasses import dataclass, field, make_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import Enum, StrEnum
@@ -144,8 +144,14 @@ def test_oversized_payload_is_refused_by_encoded_bytes() -> None:
 
 def test_id_as_text_is_refused() -> None:
     text: Any = str(UUID(int=7))
-    with pytest.raises(InvalidPayloadError, match=r"value\.id must be a UUID\."):
+    with pytest.raises(InvalidPayloadError, match=r"value\.id must be a UUID, not str"):
         Codec(Attachment).encode(Attachment(text, 1.5), max_bytes=LIMIT)
+
+
+def test_time_without_a_zone_is_refused_by_the_name_of_its_field() -> None:
+    reply = replace(REPLY, sent_at=REPLY.sent_at.replace(tzinfo=None))
+    with pytest.raises(InvalidPayloadError, match=r"value\.sent_at .* time zone"):
+        Codec(Reply).encode(reply, max_bytes=LIMIT)
 
 
 @pytest.mark.parametrize(("hint", "named"), [(object, "object"), (Literal[b"raw"], "raw")])
@@ -156,6 +162,14 @@ def test_unsupported_payload_type_fails_at_registration(hint: Any, named: str) -
 
     with pytest.raises(ConfigurationError, match=named):
         JobRegistry().job("unsafe", unsafe)(handle)
+
+
+def test_type_hint_that_only_a_type_checker_knows_is_named() -> None:
+    async def handle(context: JobContext, payload: Reply) -> None: ...
+
+    handle.__annotations__["context"] = "OnlyForTheTypeChecker"
+    with pytest.raises(ConfigurationError, match=r"handle .*'OnlyForTheTypeChecker'"):
+        JobRegistry().job("reply", Reply)(handle)
 
 
 def test_unknown_kind_and_version_say_what_is_handled() -> None:
@@ -214,6 +228,7 @@ def test_profile_must_match_the_handler() -> None:
         {"payload_version": True},
         {"lane": "two words"},
         {"due_at": datetime.fromisoformat("2026-01-01T00:00:00")},
+        {"due_at": datetime.max.replace(tzinfo=ZoneInfo("America/New_York"))},
         {"due_at": datetime(2026, 3, 29, 1, 30, tzinfo=ZoneInfo("Europe/London"))},
     ],
 )

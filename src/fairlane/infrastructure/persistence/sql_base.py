@@ -18,7 +18,7 @@ from fairlane import _jitter
 from fairlane.domain.jobs.entities import All, validate_tenant
 from fairlane.domain.jobs.ports import Clock
 from fairlane.domain.scheduling.resources import Resources
-from fairlane.errors import StoreConflictError, StoreError
+from fairlane.errors import SchemaError, StoreConflictError, StoreError
 from fairlane.infrastructure.persistence.schema import from_micros, to_micros
 
 type Row = Mapping[str, Any]
@@ -33,6 +33,17 @@ KEY_WAIT_SECONDS: Final = 0.05
 
 It is for databases that cannot tell a key that is being saved from a lock held for a moment.
 """
+
+
+class MissingTablesError(SchemaError):
+    """A statement named a table or a column that the database does not have."""
+
+    def __init__(self) -> None:
+        StoreError.__init__(
+            self,
+            "The database does not have the tables that this release needs. "
+            "Run 'fairlane migrate' first.",
+        )
 
 
 class Unsaid(Enum):

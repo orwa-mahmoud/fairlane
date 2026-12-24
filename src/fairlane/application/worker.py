@@ -112,6 +112,8 @@ class WorkerRunner:
         self._ledger = ResourceLedger(capacity, smallest=least(each.demand for each in runnable))
         self._capacity_freed = asyncio.Event()
         self.stopping = False
+        self._ending = False
+        """Whether this run is over, also when it was cancelled and the worker may run again."""
         self._upkeep_at = 0.0
         self._last_upkeep = 0.0
         self._failed_rounds = 0
@@ -165,6 +167,7 @@ class WorkerRunner:
     async def run(self) -> None:
         """Work until stopped, then drain. Nothing is touched when the schema does not fit."""
         await self._store.check_schema()
+        self._ending = False
         self._events.start()
         background: list[asyncio.Task[Any]] = []
         try:
@@ -181,7 +184,7 @@ class WorkerRunner:
                 await self._signal.wait(await self._round())
             await self._drain()
         finally:
-            self.stopping = True  # Also when it is cancelled: a job that ends lets no other start.
+            self._ending = True  # A job that ends now lets no other start.
             if self._scheduling is not None:
                 background.append(self._scheduling)
             working = [task for job_id, task in self._tasks.items() if job_id not in self._leaving]
@@ -202,7 +205,15 @@ class WorkerRunner:
 
     async def _report(self) -> None:
         """Tell operators how this worker is doing. A failed report never stops work."""
-        report = WorkerReport(
+        report = self._load()
+        self._sample(report)
+        try:
+            await self._store.report_worker(report, next_in_seconds=self._options.report_seconds)
+        except StoreError:
+            logger.warning("Worker %s could not report its state.", self.name, exc_info=True)
+
+    def _load(self) -> WorkerReport:
+        return WorkerReport(
             name=self.name,
             running=len(self._tasks),
             stopping=self.stopping,
@@ -214,6 +225,9 @@ class WorkerRunner:
             demands=self._demands,
             memory=None if self._memory is None else self._memory.look(),
         )
+
+    def _sample(self, report: WorkerReport) -> None:
+        """Tell observers the same, and which jobs the last round passed over."""
         self._events.emit(
             WorkerSampled(
                 worker=self.name,
@@ -228,12 +242,10 @@ class WorkerRunner:
                 events_dropped=self._events.dropped,
             )
         )
-        try:
-            await self._store.report_worker(report, next_in_seconds=self._options.report_seconds)
-        except StoreError:
-            logger.warning("Worker %s could not report its state.", self.name, exc_info=True)
 
     async def _sign_off(self) -> None:
+        self._intake.forget_waits()
+        self._sample(self._load())
         try:
             await self._store.remove_worker(self.name)
         except StoreError:
@@ -389,7 +401,7 @@ class WorkerRunner:
         self._announce_capacity()
 
     def _start_ahead(self) -> None:
-        if not self.stopping:
+        if not (self.stopping or self._ending):
             for job, kept_seconds in self._intake.start_ahead():
                 self._begin(job, kept_seconds=kept_seconds)
 

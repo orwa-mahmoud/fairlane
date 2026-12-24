@@ -28,6 +28,8 @@ as well, set [`FAIRLANE_KEEP_ERROR_MESSAGES=true`](/features/job-history/#what-s
 A text changes, and a code stays:
 
 ```python
+from fairlane.errors import JobFailedError
+
 raise JobFailedError("the card ended in March", code="CARD_EXPIRED", retry=False)
 ```
 
@@ -53,9 +55,12 @@ and why.
 from fairlane import JobState
 
 failed = [JobState.FAILED]
-for job in await client.jobs(tenant="acme", states=failed, error_code="CARD_EXPIRED"):
+for job in await client.jobs(tenant="acme", states=failed, error_code="CARD_EXPIRED", limit=500):
     await client.retry(job, actor="orla", reason="server repaired")
 ```
+
+One call lists up to 500 jobs, and 50 without `limit`. Repeat it until the list is empty, or let the
+[admin page](/features/admin-page/#repair-many-jobs-at-once) work through a list of any length.
 
 ## Hear about them
 

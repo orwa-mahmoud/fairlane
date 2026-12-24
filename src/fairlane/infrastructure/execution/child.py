@@ -14,9 +14,14 @@ from typing import Any, Final
 
 from fairlane.domain.jobs.context import ComputeContext
 from fairlane.domain.jobs.failures import describe
-from fairlane.domain.jobs.operations import Operation
+from fairlane.domain.jobs.operations import Operation, require_registered
 from fairlane.domain.jobs.registration import JobDefinition
-from fairlane.errors import ConfigurationError, OperationError
+from fairlane.errors import (
+    ConfigurationError,
+    JobFailedError,
+    OperationError,
+    UncertainOutcomeError,
+)
 from fairlane.infrastructure.execution import stop_signals
 from fairlane.infrastructure.execution.memory import peak_mib
 from fairlane.infrastructure.execution.messages import (
@@ -42,8 +47,8 @@ def locate(path: HandlerPath) -> JobDefinition[Any, Any]:
     found = getattr(import_module(module), name, None)
     if not isinstance(found, JobDefinition):
         raise ConfigurationError(
-            f"Compute job {module}.{name} must be defined at the top level of its module, "
-            "because a child process imports it by name."
+            f"Compute job {module}.{name} must be a function at the top level of its module that "
+            "is decorated with job(...) there, because a child process imports it by name."
         )
     return found
 
@@ -82,6 +87,7 @@ def _run(connection: Pipe, definition: JobDefinition[Any, Any], job: Run, max_by
         keywords: Mapping[str, object],
         ends: bool,
     ) -> Any:
+        require_registered(operation)
         call = Call(
             operation=operation.name,
             access=operation.access,
@@ -91,7 +97,13 @@ def _run(connection: Pipe, definition: JobDefinition[Any, Any], job: Run, max_by
         )
         send(connection, call, max_bytes=max_bytes)
         answer = receive(connection, max_bytes=max_bytes)
-        if not isinstance(answer, Answer) or answer.failed:
+        if not isinstance(answer, Answer):
+            raise OperationError(operation.name)
+        if answer.uncertain is not None:
+            raise UncertainOutcomeError(answer.uncertain)
+        if answer.refusal is not None:
+            raise JobFailedError(**answer.refusal)
+        if answer.failed:
             raise OperationError(operation.name)
         return answer.value
 

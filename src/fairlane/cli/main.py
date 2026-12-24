@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import logging
 import os
 import platform
 import sys
@@ -12,9 +11,11 @@ from datetime import datetime
 from importlib.metadata import version
 from typing import Final
 
+from fairlane._numbers import LARGEST_NUMBER
 from fairlane.bootstrap.backends import BACKEND_DRIVERS, REDIS_DRIVER, WEB_SERVER, parse_backend
+from fairlane.bootstrap.stores import file_of
 from fairlane.cli import commands
-from fairlane.cli.output import as_json
+from fairlane.cli.output import as_json, writable
 from fairlane.configuration.settings import AUTO
 from fairlane.domain.jobs.entities import JobState, Resolution
 from fairlane.domain.jobs.ports import LARGEST_PAGE
@@ -28,6 +29,7 @@ from fairlane.errors import (
     JobNotFoundError,
     ScheduleConflictError,
     ScheduleNotFoundError,
+    SchemaError,
     StaleJobError,
     StoreError,
     UnknownJobError,
@@ -47,6 +49,9 @@ EXIT_NOT_FOUND: Final = 3
 EXIT_REFUSED: Final = 4
 EXIT_DATABASE: Final = 5
 EXIT_TIMED_OUT: Final = 6
+EXIT_INTERRUPTED: Final = 130
+
+INTERRUPTED: Final = "Interrupted. What the command had done by then stays done."
 
 _EXIT_CODES: Final[tuple[tuple[type[Exception], int], ...]] = (
     (TimeoutError, EXIT_TIMED_OUT),
@@ -66,13 +71,42 @@ _EXIT_CODES: Final[tuple[tuple[type[Exception], int], ...]] = (
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one command and return its exit code."""
     arguments = command_parser().parse_args(argv)
-    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if "jobs" not in arguments:  # An application that is loaded may set up a log of its own.
+        commands.write_log()
     try:
+        _require_text(arguments)
         answer = _run(arguments)
     except (FairlaneError, TimeoutError) as exc:
         return _report(exc, json=arguments.json)
-    print(as_json(answer.document) if arguments.json else answer.text)
+    except KeyboardInterrupt:
+        print(f"fairlane: {INTERRUPTED}", file=sys.stderr)
+        return EXIT_INTERRUPTED
+    _print(as_json(answer.document) if arguments.json else answer.text)
     return EXIT_OK if answer.succeeded else EXIT_NOT_SUCCEEDED
+
+
+def _require_text(arguments: Namespace) -> None:
+    """Refuse a name whose bytes are no UTF-8, as a terminal with another encoding sends them."""
+    for name, value in vars(arguments).items():
+        try:
+            # The path of a database file may have any bytes.
+            if isinstance(value, str) and name != "database":
+                value.encode()
+        except UnicodeEncodeError as exc:
+            raise ConfigurationError(
+                f"{name} is not valid UTF-8 text. Check the encoding of the terminal."
+            ) from exc
+
+
+def _print(text: str) -> None:
+    """Print an answer. Its reader may leave early, as ``head`` does."""
+    if sys.stdout is None:  # The command was started with its output closed.
+        return
+    try:
+        print(writable(text, sys.stdout.encoding), flush=True)
+    except BrokenPipeError:
+        # Python flushes once more when it ends, and would report the closed pipe then.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
 
 
 def _run(arguments: Namespace) -> commands.Answer:
@@ -87,13 +121,22 @@ async def _with_client(arguments: Namespace) -> commands.Answer:
     url = arguments.database or os.environ.get(DATABASE_VARIABLE)
     if not url:
         raise ConfigurationError(f"Name the database with --database or {DATABASE_VARIABLE}.")
-    async with Client.connect(url, redis_url=os.environ.get(REDIS_VARIABLE)) as client:
+    settings = commands.chosen_settings(arguments)
+    redis_url = os.environ.get(REDIS_VARIABLE)
+    async with Client.connect(url, settings=settings, redis_url=redis_url) as client:
         run: commands.Command = arguments.run
-        return await run(client, arguments)
+        try:
+            return await run(client, arguments)
+        except SchemaError as exc:
+            # SQLite makes an empty file when a command starts in another folder than the app.
+            if file := file_of(url):
+                exc.add_note(f"The database is the file {file}. Name another one if it is wrong.")
+            raise
 
 
 def _report(error: Exception, *, json: bool) -> int:
     message = str(error) or "The job did not settle in time. It is not affected."
+    message = " ".join([message, *getattr(error, "__notes__", ())])
     kind = type(error).__name__
     text = as_json({"error": {"type": kind, "message": message}}) if json else message
     print(text if json else f"fairlane: {text}", file=sys.stderr)
@@ -176,7 +219,9 @@ def _add_migrate(group: "Group") -> None:
 def _add_worker(group: "Group") -> None:
     worker = _add(group, "worker", commands.work, "run jobs until stopped")
     worker.add_argument("jobs", metavar="MODULE:REGISTRY", help=REGISTRY_HELP)
-    worker.add_argument("--name", help="defaults to the host, the process and a random part")
+    worker.add_argument(
+        "--name", help="its own name, by default the host, the process and a random part"
+    )
     room = worker.add_argument_group(
         "what may run at once", "a number of jobs, or CPU and memory. 50 jobs when nothing is set"
     )
@@ -204,6 +249,14 @@ def _add_worker(group: "Group") -> None:
     room.add_argument(
         "--compute-max", help="the most calculation jobs, such as 2 or 50%% of the CPU and memory"
     )
+
+
+def _from_one(text: str) -> int:
+    """Read a whole number from 1 that every database can compare with."""
+    number = int(text)
+    if not 1 <= number <= LARGEST_NUMBER:
+        raise argparse.ArgumentTypeError(f"{text} is not a whole number from 1")
+    return number
 
 
 def _number_or_auto(text: str) -> int | str:
@@ -253,7 +306,7 @@ def _add_jobs(group: "Group") -> None:
         "--error-code", metavar="CODE", help="only jobs whose latest error has exactly this code"
     )
     jobs.add_argument(
-        "--before", type=int, metavar="SEQUENCE", help="only jobs submitted before this one"
+        "--before", type=_from_one, metavar="SEQUENCE", help="only jobs submitted before this one"
     )
     jobs.add_argument("--limit", type=int, default=50, help=f"at most {LARGEST_PAGE}")
     _scope(jobs, "the jobs")
@@ -302,7 +355,7 @@ def _add_schedules(group: "Group") -> None:
         "preview", help="show when a rule would run", description="show when a rule would run"
     )
     _rule(preview)
-    preview.add_argument("--count", type=int, default=5, help="how many runs to show")
+    preview.add_argument("--count", type=_from_one, default=5, help="how many runs to show")
     preview.set_defaults(run=None)
 
 
@@ -361,7 +414,7 @@ def _add_ui(group: "Group") -> None:
     page.add_argument(
         "--hide-data",
         action="store_true",
-        help="never send the payload, the result or the error messages of a job",
+        help="never send the payload, the result or the kept error messages of a job",
     )
     page.add_argument(
         "--live",

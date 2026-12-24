@@ -487,7 +487,8 @@
      "name": "wait",
      "text": [
       "Return the job once it has finished or needs an operator.",
-      "Raises ``TimeoutError`` when that takes longer than ``timeout_seconds``. The job itself is not affected."
+      "Raises ``TimeoutError`` when that takes longer than ``timeout_seconds``. The job itself is not affected.",
+      "Do not wait for a job inside a handler. The waiting job keeps its place, and nothing runs once every place of the workers is taken like this."
      ],
      "signature": "await wait(\n    job_id: str,\n    *,\n    tenant: str | None = None,\n    timeout_seconds: float | None = None,\n) -> Job"
     },
@@ -2339,6 +2340,7 @@
     "Takes jobs from a client's queue and runs their registered handlers.",
     "The worker uses the client's connections and leaves them open when it stops. ``settings`` are its own numbers and lanes, so one process can run several workers that differ. Without them it uses those of the client.",
     "``pick`` is your own rule for which job goes first. It gets some of the waiting jobs, the oldest first, and returns them in the order you want, for example ``pick=lambda jobs: reversed(jobs)`` for the newest first. Without it the mode decides. Room, lanes, limits and ordering keys are checked as always. It is called often and holds up the worker while it runs, so it must be quick and must not ask a database.",
+    "``name`` is what the list of workers and the metrics call it. Workers with the same name show up as one there, so give each its own, or leave it out.",
     "``observers`` receive typed events, for example a ``Metrics`` object. They run in the background and can neither delay nor fail a job."
    ],
    "attributes": [],
@@ -2411,7 +2413,7 @@
     {
      "name": "VIEW_DATA",
      "value": "view_data",
-     "text": "See what a job was given, what it returned and the messages of its errors."
+     "text": "See what a job was given, what it returned and the kept messages of its errors. The text of a ``JobFailedError`` and of the progress is for everybody who may ``view``. "
     },
     {
      "name": "RETRY",
@@ -2758,7 +2760,7 @@
     "The page is at that address, and the API is below ``api/``. The page's files hold no jobs, so they are sent to everybody. Everything about a job comes from the API.",
     "``guard`` is asked before every action whether the user behind the request may take it. An error that it raises goes on to your framework, so it can also send a user to your login.",
     "``disabled`` names actions that nobody may take, whatever the guard says, such as ``[\"change_schedule\", \"add_schedule\", \"run_schedule\"]``. The page does not show them.",
-    "Requests that a page of another website sends are refused. When your own pages have another address than the API, name theirs in ``origins``, such as ``https://app.example.com``.",
+    "Requests that a page of another website sends are refused. When your own pages have another address than the API, name theirs in ``origins``, such as ``https://app.example.com``. Your framework has to send the CORS headers that allow those pages to read the answers.",
     "``live`` says how an open page learns about changes. ``Live.SSE`` keeps one connection open for each visible page. A server that stops waits for open connections, so give it a limit, for example ``uvicorn --timeout-graceful-shutdown 5``. The pages connect again by themselves."
    ],
    "signature": "fairlane_ui(\n    client: Client,\n    *,\n    guard: Guard,\n    disabled: Collection[Action | str] = (),\n    origins: Collection[str] = (),\n    live: Live = Live.POLL,\n) -> Application"
@@ -2881,7 +2883,8 @@
    "name": "OperationResultError",
    "base": "FairlaneError",
    "text": [
-    "A database operation returned something tied to its connection."
+    "A database operation returned something tied to its connection.",
+    "In a compute job it also says that an operation took or returned a value that cannot pass between two processes."
    ]
   },
   {
@@ -3077,7 +3080,7 @@
     },
     {
      "name": "--name",
-     "text": "defaults to the host, the process and a random part",
+     "text": "its own name, by default the host, the process and a random part",
      "required": false,
      "value": "NAME"
     },
@@ -3817,7 +3820,7 @@
     },
     {
      "name": "--hide-data",
-     "text": "never send the payload, the result or the error messages of a job",
+     "text": "never send the payload, the result or the kept error messages of a job",
      "required": false
     },
     {

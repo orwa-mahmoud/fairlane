@@ -54,10 +54,11 @@ export function dialogView({ question, busy }) {
   `;
 }
 
-const reason = html`
+/** @param {NonNullable<View["question"]>} question */
+const reason = ({ reason }) => html`
   <label class="wide">
     <span>Reason, for the job's history (optional)</span>
-    <input name="reason" maxlength="200" autocomplete="off" />
+    <input name="reason" value="${reason}" maxlength="200" autocomplete="off" />
   </label>
 `;
 
@@ -65,7 +66,8 @@ const reason = html`
 const jobs = (amount) => (amount === 1 ? "1 job" : `${number(amount)} jobs`);
 
 /** Many jobs: the question, how far it is, and how each one ended. */
-const manyJobs = (/** @type {NonNullable<View["question"]>} */ { action, many, about = "" }) => {
+const manyJobs = (/** @type {NonNullable<View["question"]>} */ question) => {
+  const { action, many, about = "" } = question;
   if (!many) throw new TypeError("Nothing was chosen.");
   if (many.running || many.finished || many.done > 0) return outcomeOfMany(action, many);
   const them = many.total === undefined ? "all these jobs" : jobs(many.total);
@@ -73,13 +75,13 @@ const manyJobs = (/** @type {NonNullable<View["question"]>} */ { action, many, a
     ? {
         title: `Run ${them} again?`,
         text: `${about} Each job gets new attempts and starts when it is its turn.`,
-        body: reason,
+        body: reason(question),
         confirm: "Run them again",
       }
     : {
         title: `Cancel ${them}?`,
         text: `${about} Running jobs are asked to stop. The others will not run.`,
-        body: reason,
+        body: reason(question),
         confirm: "Cancel them",
         danger: true,
       };
@@ -172,26 +174,26 @@ const QUESTIONS = {
     </dl>`,
     back: "Close",
   }),
-  retry: ({ job }) => ({
+  retry: (question) => ({
     title: "Run this job again?",
-    text: `${job?.kind} gets new attempts and starts when it is its turn.`,
-    body: reason,
+    text: `${question.job?.kind} gets new attempts and starts when it is its turn.`,
+    body: reason(question),
     confirm: "Run again",
   }),
-  run_now: ({ job }) => ({
+  run_now: (question) => ({
     title: "Run this job now?",
-    text: `${job?.kind} starts as soon as there is room, and does not run again at its old time.`,
-    body: reason,
+    text: `${question.job?.kind} starts as soon as there is room, and does not run again at its old time.`,
+    body: reason(question),
     confirm: "Run now",
   }),
-  cancel: ({ job }) => ({
+  cancel: (question) => ({
     title: "Cancel this job?",
-    text: whatCancelDoes(job),
-    body: reason,
+    text: whatCancelDoes(question.job),
+    body: reason(question),
     confirm: "Cancel job",
     danger: true,
   }),
-  resolve: () => ({
+  resolve: (question) => ({
     title: "What happened?",
     text: "The last attempt stopped in a step that must not happen twice. Check whether it took effect.",
     body: html`
@@ -205,7 +207,7 @@ const QUESTIONS = {
           `,
         )}
       </div>
-      ${reason}
+      ${reason(question)}
     `,
     confirm: "Save",
   }),
@@ -215,7 +217,7 @@ const QUESTIONS = {
       : {
           title: question.choices ? "Run a job now" : `Run ${question.schedule?.name} now?`,
           text: "It runs once, with the input that your app gave it. Its schedule stays as it is.",
-          body: html`${chooseSchedule(question)} ${reason}`,
+          body: html`${chooseSchedule(question)} ${reason(question)}`,
           confirm: "Run now",
         },
   change_schedule: ({ schedule, times, runs, wrong }) => ({

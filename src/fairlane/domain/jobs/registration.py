@@ -3,10 +3,10 @@
 import inspect
 from collections.abc import Awaitable, Callable, Collection, Coroutine
 from dataclasses import dataclass, field, is_dataclass
-from typing import Any, Concatenate, cast, get_type_hints, overload
+from typing import Any, Concatenate, cast, overload
 
 from fairlane._numbers import is_positive
-from fairlane.domain.jobs.codec import Codec
+from fairlane.domain.jobs.codec import Codec, type_hints
 from fairlane.domain.jobs.context import ComputeContext, JobContext
 from fairlane.domain.jobs.entities import JobSubmission, Lane, Profile
 from fairlane.domain.jobs.operations import Access, Operation
@@ -282,7 +282,7 @@ class Registration[PayloadT]:
                 f"Job {options.kind!r} needs an async handler for the io profile "
                 "and a plain function for the compute profile."
             )
-        hints = get_type_hints(handler)
+        hints = type_hints(handler)
         if "return" not in hints:
             raise ConfigurationError(
                 f"The handler of job {options.kind!r} must declare its return type."

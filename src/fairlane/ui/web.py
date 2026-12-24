@@ -1,16 +1,19 @@
 """Reads requests and writes answers for any server that speaks ASGI."""
 
 import json
+import logging
 from collections.abc import Awaitable, Callable, Collection, MutableMapping
 from dataclasses import dataclass
 from http import HTTPMethod, HTTPStatus
 from typing import Any, Final
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 type Message = MutableMapping[str, Any]
 type Receive = Callable[[], Awaitable[Message]]
 type Send = Callable[[Message], Awaitable[None]]
 type Application = Callable[[Message, Receive, Send], Awaitable[None]]
+
+logger = logging.getLogger("fairlane.ui")
 
 LARGEST_BODY: Final = 64 * 1024
 """The most bytes a request may send. Every body holds a few short fields."""
@@ -52,14 +55,23 @@ class Request:
         """The path below the address that the application is mounted at."""
         path, mounted_at = str(self.scope["path"]), str(self.scope.get("root_path") or "")
         below = path.removeprefix(mounted_at)
-        # Some frameworks have already taken the address of the mount off the path.
-        return below if below.startswith("/") or not below else path
+        if below and not below.startswith("/"):
+            below = path  # Some frameworks have already taken the address of the mount off.
+        if below == "/" and not path_as_sent(self.scope).endswith(b"/"):
+            return ""
+        # Some frameworks end every path with a slash, and no address of the page has one.
+        return below.rstrip("/") or below
 
     def header(self, name: str) -> str | None:
         """Return a header, whatever the case of its name, or None when it was not sent."""
         wanted = name.lower().encode("latin-1")
         values = [value for key, value in self.scope["headers"] if key.lower() == wanted]
         return b", ".join(values).decode("latin-1") if values else None
+
+
+def path_as_sent(scope: Message) -> bytes:
+    """Return the whole path as the browser wrote it."""
+    return scope.get("raw_path") or quote(str(scope["path"])).encode()
 
 
 def refuse_other_websites(request: Request, origins: Collection[str]) -> None:
@@ -77,6 +89,14 @@ def refuse_other_websites(request: Request, origins: Collection[str]) -> None:
     else:
         same = origin is None or urlsplit(origin).netloc == (request.header("host") or "").lower()
     if not same:
+        logger.warning(
+            "Refused %s %s from the website %r, because the page is served as %r. If both are "
+            "yours, let the proxy pass the Host header on, or name the website in origins.",
+            request.method,
+            request.path,
+            origin,
+            request.header("host"),
+        )
         raise RequestError(HTTPStatus.FORBIDDEN, "Another website sent this request.")
 
 

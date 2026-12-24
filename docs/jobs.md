@@ -11,7 +11,9 @@ async def send_invoice(context: JobContext, invoice: Invoice) -> str: ...
 ```
 
 When a payload changes shape, register the new one with `version=2` beside the old one. Queued jobs
-of version 1 keep running, and a worker never takes a version it has no handler for.
+of version 1 keep running, and a worker never takes a version it has no handler for. A new field with
+a default value needs no new version, but deploy the workers before the callers: a worker with the old
+class fails a job that has the field.
 
 ### Submit without the handler
 
@@ -116,6 +118,8 @@ Another transaction may have saved the same idempotency key without committing y
 waits for it to end. To go on at once instead:
 
 ```python
+from fairlane.errors import IdempotencyKeyBusyError
+
 try:
     await client.enqueue(
         confirm, Order(1), idempotency_key="order-1", connection=connection, wait_for_key=False
@@ -165,7 +169,7 @@ read it, pass the `generation` you read. `cancel` then raises `StaleJobError` an
 ```python
 job = await client.get(job_id, tenant="acme")
 ...
-await client.cancel(job.job_id, tenant="acme", generation=job.generation, actor="orla")
+await client.cancel(job.id, tenant="acme", generation=job.generation, actor="orla")
 ```
 
 ## Use the database in a handler
@@ -190,9 +194,16 @@ An exception leads to another attempt after a growing, capped delay. Change that
 `retry=RetryPolicy(...)`. To decide in the handler:
 
 ```python
+from fairlane.errors import JobFailedError
+
 raise JobFailedError("no such customer", retry=False)
 raise JobFailedError("rate limited", retry_after_seconds=60)
 ```
+
+A wait that is not a number, or is longer than 100 years, is written to the worker's log, and the
+retry policy decides.
+
+The error keeps this meaning when a task of an `asyncio.TaskGroup` raises it.
 
 The text of a `JobFailedError` is stored for operators. Other exceptions are stored by type only,
 because their text may be private. The worker's log has the full error.
@@ -304,7 +315,10 @@ def render(context: ComputeContext, report: Report) -> int: ...
 ```
 
 Define compute jobs at the top level of a module that can be imported. The child gets the job's
-identity and payload, and asks its worker to run registered operations.
+identity and payload, and asks its worker to run registered operations. These take and return plain
+values, lists, tuples, sets and dictionaries. Pass the fields of a dataclass and the value of an enum.
+Each call may carry about as much as a payload, which is 64 KiB unless `FAIRLANE_MAX_PAYLOAD_BYTES` says
+otherwise. Read more than that in several calls.
 
 [FAIRLANE_COMPUTE_MAX](workers.md#calculation-jobs) sets how many of these jobs run at once. On a worker
 with CPU and memory, [say what the job needs](workers.md#cpu-and-memory):

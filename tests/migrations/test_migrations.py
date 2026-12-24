@@ -222,3 +222,14 @@ async def test_database_that_cannot_guard_rows_refuses_before_it_changes_anythin
             await client.migrate(guard=TenantGuard(user="app", setting="app.tenant"))
         with pytest.raises(SchemaError, match="schema version 0"):
             await client.check_schema()
+
+
+async def test_work_on_missing_or_old_tables_names_the_command(database: Database) -> None:
+    async with Client.connect(database.url) as client:
+        with pytest.raises(SchemaError, match="fairlane migrate"):
+            await client.enqueue(reply, Message("first"))
+        await client.migrate()
+        await client.enqueue(reply, Message("second"))
+        await database.rows("ALTER TABLE fairlane_jobs DROP COLUMN error_code")
+        with pytest.raises(SchemaError, match="fairlane migrate"):
+            await client.jobs()

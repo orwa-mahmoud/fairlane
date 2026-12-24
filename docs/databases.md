@@ -3,6 +3,9 @@
 Jobs, leases, schedules and history live in tables whose names start with `fairlane_`. Create them
 with `fairlane migrate`.
 
+A migration tool that compares the database with your own models does not know these tables and may
+propose to drop them. Leave names that start with `fairlane_` out of its comparison.
+
 Version 0.2 is verified on SQLite, PostgreSQL 17, MySQL 8.4 and SQL Server 2022, with and without
 Redis.
 
@@ -125,6 +128,11 @@ With `pool_mode = transaction`, two more things apply:
 
 One file, on a local disk, for processes on one host. It uses write-ahead logging, so there are two
 more files beside it. Do not put it on a network drive.
+
+In a transaction of your own, submit the job before your own writes. `enqueue` waits for another
+writer without stopping the event loop, and after it your transaction is the only writer. `sqlite3`
+itself stops the loop while it waits. A worker or a client of the same process that is writing then
+cannot finish, and you get `database is locked` after 5 seconds.
 
 ## MySQL
 

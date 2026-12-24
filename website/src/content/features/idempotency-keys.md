@@ -61,7 +61,7 @@ would silently drop work.
 ## Find the job by its key
 
 ```python
-job = await client.find(create_invoice, idempotency_key="invoice-7", tenant="shop")
+job = await client.find("create-invoice", idempotency_key="invoice-7", tenant="shop")
 ```
 
 It returns the job, or `None` if there is none. In the handler, `context.idempotency_key` holds the key.

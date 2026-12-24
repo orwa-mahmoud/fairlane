@@ -91,7 +91,14 @@ def test_settings_that_cannot_work_are_refused_with_what_to_change(
         Settings.load({}, **settings)
 
 
-@pytest.mark.parametrize(("text", "kept"), [("true", True), ("False", False)])
+def test_empty_variables_count_as_not_set() -> None:
+    names = ("JOBS_AT_ONCE", "CPU_MILLICORES", "LANES", "COMPUTE_MAX", "KEEP_ERROR_MESSAGES")
+    for empty in ("", " "):
+        environment = {f"FAIRLANE_{name}": empty for name in names}
+        assert Settings.load(environment) == Settings()
+
+
+@pytest.mark.parametrize(("text", "kept"), [("true", True), ("False", False), (" true ", True)])
 def test_error_messages_are_kept_when_the_environment_says_so(text: str, kept: bool) -> None:
     assert Settings.load({}).keep_error_messages is False
     assert Settings.load({"FAIRLANE_KEEP_ERROR_MESSAGES": text}).keep_error_messages is kept
@@ -100,3 +107,10 @@ def test_error_messages_are_kept_when_the_environment_says_so(text: str, kept: b
 def test_unclear_switch_is_refused() -> None:
     with pytest.raises(ConfigurationError, match="FAIRLANE_KEEP_ERROR_MESSAGES must be true or"):
         Settings.load({"FAIRLANE_KEEP_ERROR_MESSAGES": "maybe"})
+
+
+@pytest.mark.parametrize("name", ["FAIRLANE_JOBS_AT_ONCE", "FAIRLANE_KEEP_ERROR_MESSAGES"])
+def test_refused_variable_is_shown_with_the_quotes_it_came_with(name: str) -> None:
+    """Docker passes on the quotes of an environment file as a part of the value."""
+    with pytest.raises(ConfigurationError, match=f'{name}.*"10"'):
+        Settings.load({name: '"10"'})

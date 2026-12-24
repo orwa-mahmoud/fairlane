@@ -32,10 +32,11 @@ from fairlane.errors import (
     StoreConflictError,
     StoreError,
 )
-from fairlane.infrastructure.persistence.gate import ConnectionGate
+from fairlane.infrastructure.persistence.gate import CLOSED_POOL, ConnectionGate, OneLoop
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.silent_server import end_when_silent
 from fairlane.infrastructure.persistence.sql_base import (
+    MissingTablesError,
     ReadOnlyServerError,
     Row,
     Session,
@@ -60,6 +61,9 @@ NO_SUCH_INDEX: Final = 1091
 LOCK_WAIT_TIMEOUT: Final = 1205
 DEADLOCK: Final = 1213
 READ_ONLY: Final = (1290, 1836)
+UNREACHABLE: Final = 2003
+NO_SUCH_TABLE: Final = 1146
+NO_SUCH_COLUMN: Final = 1054
 LOCKED_ROW: Final = 3572
 """A locking read with NOWAIT met a row that another transaction holds."""
 
@@ -98,14 +102,18 @@ class MysqlPool:
         self._pool = pool
         self.gate = ConnectionGate(size if pool is None else pool.maxsize)
         self._opening = asyncio.Lock()
+        self._loop = OneLoop()
 
     @asynccontextmanager
     async def lend(self, *, urgent: bool = False) -> AsyncIterator[Connection]:
         """Lend a connection. The pool discards one that comes back inside a transaction."""
         async with self.gate.enter(urgent=urgent):
             pool = await self._open()
-            async with asyncio.timeout(self.wait_seconds):
-                connection = await pool.acquire()
+            try:
+                async with asyncio.timeout(self.wait_seconds):
+                    connection = await pool.acquire()
+            except RuntimeError as exc:
+                raise StoreError(CLOSED_POOL) from exc
             try:
                 if self._given is None:
                     # The driver has no public way to its transport, and none to prepare a new one.
@@ -136,10 +144,12 @@ class MysqlPool:
 
     async def close(self) -> None:
         if self._given is None and self._pool is not None:
+            self._loop.check()
             self._pool.close()
             await self._pool.wait_closed()
 
     async def _open(self) -> Pool:
+        self._loop.check()
         async with self._opening:
             if self._pool is None:
                 lock_wait = max(1, int(self.wait_seconds))  # MySQL accepts whole seconds only.
@@ -483,6 +493,10 @@ _MEANINGS: Final[dict[object, tuple[type[StoreError], str]]] = {
     LOCK_WAIT_TIMEOUT: (StoreBusyError, "A MySQL row stayed locked by another transaction."),
     LOCKED_ROW: (StoreBusyError, "A MySQL row is locked by another transaction."),
     DEADLOCK: (StoreConflictError, "MySQL undid a transaction to end a deadlock."),
+    UNREACHABLE: (
+        StoreError,
+        "MySQL cannot be reached. Check that it runs, and the host and the port in the URL.",
+    ),
     KEY_RETRIEVAL_REFUSED: (
         StoreError,
         "MySQL wants an encrypted connection for this login. Add ?encrypt=yes to the URL, or "
@@ -617,6 +631,8 @@ def _translated(error: Exception) -> StoreError:
     code = error.args[0] if error.args else None
     if code in READ_ONLY:
         return ReadOnlyServerError("MySQL")
+    if code in (NO_SUCH_TABLE, NO_SUCH_COLUMN):
+        return MissingTablesError()
     if code in _MEANINGS:
         kind, message = _MEANINGS[code]
         return kind(message)

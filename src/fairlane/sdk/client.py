@@ -1,6 +1,8 @@
 """Submits jobs and reads them back."""
 
 import asyncio
+import math
+import time
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from datetime import datetime
 from types import TracebackType
@@ -35,6 +37,7 @@ from fairlane.domain.jobs.ports import (
     PageQuery,
     RunNow,
     Submitted,
+    validate_period,
 )
 from fairlane.domain.jobs.registration import JobKind
 from fairlane.domain.jobs.retention import Cleanup, Retention, TenantDeletion
@@ -47,6 +50,8 @@ from fairlane.errors import InvalidJobError, JobNotFoundError
 from fairlane.sdk.audit import AuditLog, audit_logger, whose_work
 
 FIRST_PAUSE_SECONDS = 0.01
+LAST_LOOK_SECONDS = 0.1
+"""How long before its time runs out a wait looks once more, however long its pauses are by then."""
 
 
 class Client:
@@ -284,6 +289,7 @@ class Client:
         ``until`` count only the jobs that were submitted in that time.
         """
         validate_owner(owner)
+        validate_period(since, until)
         if stop_at is not None and stop_at < 1:
             raise InvalidJobError("stop_at must be at least 1.")
         return await self.store.counts(
@@ -318,6 +324,7 @@ class Client:
         workers = await self.store.workers()
         return explain(
             job,
+            is_due=await self.store.is_due(job),
             blocker=await self.store.blocker(job),
             workers=[w.report for w in workers if w.health is WorkerHealth.RUNNING],
             tenant_running=await self.store.running_of(tenant),
@@ -637,8 +644,12 @@ class Client:
 
         Raises ``TimeoutError`` when that takes longer than ``timeout_seconds``. The job itself
         is not affected.
+
+        Do not wait for a job inside a handler. The waiting job keeps its place, and nothing runs
+        once every place of the workers is taken like this.
         """
         pause = FIRST_PAUSE_SECONDS
+        ends_at = math.inf if timeout_seconds is None else time.monotonic() + timeout_seconds
         async with asyncio.timeout(timeout_seconds):
             while True:
                 job = await self.get(job_id, tenant=tenant)
@@ -646,7 +657,8 @@ class Client:
                     raise JobNotFoundError(job_id, tenant=tenant)
                 if job.state in SETTLED:
                     return job
-                await asyncio.sleep(pause)
+                last_look_in = ends_at - LAST_LOOK_SECONDS - time.monotonic()
+                await asyncio.sleep(min(pause, last_look_in) if last_look_in > 0 else pause)
                 pause = min(2 * pause, self.settings.poll_seconds)
 
     def _submission[PayloadT](

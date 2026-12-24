@@ -83,6 +83,15 @@ const Element = globalThis.HTMLElement ?? /** @type {typeof HTMLElement} */ (cla
 /** @type {CSSStyleSheet | undefined} */
 let sheet;
 
+/** What the filters offer. It grows with the jobs that were seen. */
+const nothingKnown = () => ({
+  kind: new Set(),
+  error: new Set(),
+  error_code: new Set(),
+  tenant: new Set(),
+  owner: new Set(),
+});
+
 export class FairlaneUi extends Element {
   static observedAttributes = ["api", "tenant", "owner"];
 
@@ -118,13 +127,7 @@ export class FairlaneUi extends Element {
   _activityAt = 0;
   /** On a narrow screen the filters are folded until they are wanted. */
   _showsFilters = false;
-  _known = {
-    kind: new Set(),
-    error: new Set(),
-    error_code: new Set(),
-    tenant: new Set(),
-    owner: new Set(),
-  };
+  _known = nothingKnown();
   /** The jobs that were chosen, to change them together. @type {Set<string>} */
   _chosen = new Set();
   /** Every job of the list is chosen, those that are not shown too. */
@@ -236,20 +239,25 @@ export class FairlaneUi extends Element {
     removeEventListener("popstate", this._wentBack);
     document.removeEventListener("keydown", this._pressedOutside);
     document.removeEventListener("pointerdown", this._foldTimes);
-    this._question?.many?.stop();
+    this._dropQuestion();
     clearInterval(this._clock);
     clearTimeout(this._typing);
     this._loading?.abort();
     this._live.detach();
   }
 
+  /** The page is about something else now, so nothing of what it showed before may stay. */
   attributeChangedCallback() {
+    this._known = nothingKnown();
+    this._shows = { tenant: false, owner: false };
+    this._error = this._message = undefined;
     this._place = { ...this._place, page: 1 };
     this._found = undefined;
     this._jobs = this._counts = this._schedules = this._workers = this._askedAbout = undefined;
     this._reasons = this._activity = undefined;
     this._activityAt = 0;
     this._chooseNone();
+    this._dropQuestion();
     this._job = this._schedule = undefined;
     if (!this._sections().includes(this._section)) this._section = "jobs";
     if (this.isConnected) this.reload();
@@ -289,7 +297,13 @@ export class FairlaneUi extends Element {
     return this._connection().request(path, options);
   }
 
+  /** An empty name is one that the app does not know yet. It must never stand for everybody. */
   _connection() {
+    for (const name of ["tenant", "owner"]) {
+      if (this.getAttribute(name) === "") {
+        throw new RequestError(403, `Nothing is shown, because the ${name} of this page is empty.`);
+      }
+    }
     const { headers } = this;
     return connect(this.getAttribute("api") ?? "", {
       headers: () => (typeof headers === "function" ? headers() : headers),
@@ -316,6 +330,7 @@ export class FairlaneUi extends Element {
       ]);
       this._schedules = schedules;
       this._see(schedules);
+      if (this._wantedSchedule) this._openWantedSchedule();
       return;
     }
     const query = this._query();
@@ -596,7 +611,10 @@ export class FairlaneUi extends Element {
       case "clearFilters":
         return this._filter(NO_FILTERS);
       case "showReason":
-        return this._filter({ kind: about.kind, error: about.error?.slice(0, LONGEST_FILTER) });
+        return this._filter({
+          kind: about.kind,
+          error: about.error?.slice(0, LONGEST_FILTER).trimEnd(),
+        });
       case "chooseTime":
         this._foldTimes();
         return this._filter({ time: about.time, since: "", until: "" });
@@ -727,15 +745,15 @@ export class FairlaneUi extends Element {
     const jobs = this._jobs ?? [];
     const { total, more } = this._found ?? { total: 0, more: true };
     if (!more && total === jobs.length) {
-      return number(jobs.filter(({ state }) => wanted.includes(state)).length);
+      return jobs.filter(({ state }) => wanted.includes(state)).length;
     }
     if ((listed.length > 0 ? listed : STATES).every((state) => wanted.includes(state))) {
-      return more ? undefined : number(total);
+      return more ? undefined : total;
     }
     const counts = wanted.map((state) => this._counts?.[state] ?? COUNTS_STOP_AT);
     const searches = id || kind || error || error_code;
     if (searches || counts.some((jobs) => jobs >= COUNTS_STOP_AT)) return undefined;
-    return number(counts.reduce((sum, jobs) => sum + jobs, 0));
+    return counts.reduce((sum, jobs) => sum + jobs, 0);
   }
 
   /** @param {string} action */
@@ -744,7 +762,7 @@ export class FairlaneUi extends Element {
     const picked = (this._jobs ?? []).filter(
       (job) => this._chosen.has(job.id) && CHANGEABLE[action].includes(job.state),
     );
-    const total = this._everything ? this._total(states)?.replaceAll(",", "") : picked.length;
+    const total = this._everything ? this._total(states) : picked.length;
     const query = { ...this._query(), state: states };
     /** @type {Question} */
     const question = {
@@ -755,8 +773,11 @@ export class FairlaneUi extends Element {
         this._everything
           ? every((place) => this._request("jobs", { query: { ...query, ...place } }))
           : these(picked),
-        (jobs) => this._request(`jobs/${action}`, { body: { jobs, reason: question.reason } }),
-        total === undefined ? undefined : Number(total),
+        (jobs) => {
+          const reason = question.reason?.trim();
+          return this._request(`jobs/${action}`, { body: { jobs, reason } });
+        },
+        total,
       ),
     };
     this._question = question;
@@ -764,9 +785,8 @@ export class FairlaneUi extends Element {
     this._dialog.showModal();
   }
 
-  /** @param {Question} question @param {Many} many @param {string | undefined} reason */
-  async _changeMany(question, many, reason) {
-    question.reason ??= reason;
+  /** @param {Question} question @param {Many} many */
+  async _changeMany(question, many) {
     question.error = undefined;
     try {
       const running = many.run(() => this._draw());
@@ -784,10 +804,16 @@ export class FairlaneUi extends Element {
   /** @param {string} text */
   async _copy(text) {
     const button = this._root.activeElement;
-    await navigator.clipboard.writeText(text);
+    let outcome = "Copied";
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (error) {
+      console.error("fairlane-ui could not use the clipboard", error);
+      outcome = "Not copied";
+    }
     if (!(button instanceof HTMLElement)) return;
-    const label = button.textContent;
-    button.textContent = "Copied";
+    const label = (button.dataset.label ??= button.textContent ?? "");
+    button.textContent = outcome;
     setTimeout(() => (button.textContent = label), 1_500);
   }
 
@@ -834,6 +860,8 @@ export class FairlaneUi extends Element {
   _wentBack = () => {
     const shown = write(new URL(location.href), this._shown()).href;
     if (shown === location.href) return;
+    // An answer that is being carried out still has to tell how it went.
+    if (!this._busy && !this._question?.many?.running) this._dropQuestion();
     this._restore();
     this.reload();
   };
@@ -842,10 +870,15 @@ export class FairlaneUi extends Element {
   async _openWanted() {
     const id = this._wantedJob;
     const shown = this._jobs?.find((job) => job.id === id);
-    this._wantedJob = "";
-    if (shown) return this._open(shown);
+    if (shown) {
+      this._wantedJob = "";
+      return this._open(shown);
+    }
     await this._try(async () => {
       const { jobs } = await this._request("jobs", { query: { ...this._scope(), id } });
+      if (this._wantedJob !== id) return;
+      // Only an answer ends the search, so the next load tries again after a failure.
+      this._wantedJob = "";
       if (this._job) return;
       if (jobs.length === 0) {
         throw new RequestError(
@@ -855,6 +888,16 @@ export class FairlaneUi extends Element {
       }
       this._open(jobs[0]);
     });
+    this._keepAddress(false);
+  }
+
+  /** Open the schedule that the address names. The list has every schedule. */
+  _openWantedSchedule() {
+    const key = this._wantedSchedule;
+    this._wantedSchedule = "";
+    this._openSchedule(key);
+    if (this._schedule) return;
+    this._error = "The schedule in the address does not exist, or you may not see it.";
     this._keepAddress(false);
   }
 
@@ -938,6 +981,8 @@ export class FairlaneUi extends Element {
   async _askAboutSchedules(action) {
     await this._try(async () => {
       const { schedules } = await this._request("schedules", { query: this._scope() });
+      // By now the page may be gone, or ask about something else.
+      if (!this.isConnected || this._question) return;
       this._schedules = schedules;
       this._question = { action, choices: schedules, periods: PERIODS };
       this._chooseSchedule(schedules[0]);
@@ -967,8 +1012,23 @@ export class FairlaneUi extends Element {
     return `${original ?? name} ${next}`;
   }
 
-  /** Take over what was typed into a question about a schedule. @param {Question} question @param {HTMLFormElement} form @param {string} field */
-  _answered(question, form, field) {
+  /**
+   * Take over what was typed into a question, so that it is still there after a failed request.
+   * @param {Question} question @param {HTMLInputElement | HTMLSelectElement} input
+   */
+  _answered(question, { form, name: field, value }) {
+    if (field === "reason") {
+      question.reason = value;
+      return;
+    }
+    if (question.action === "clean_up") {
+      question.periods = { ...question.periods, [field]: value === "" ? null : Number(value) };
+      // Other numbers of days need to be counted again.
+      question.found = undefined;
+      this._draw();
+      return;
+    }
+    if (!question.schedule || !form) return;
     const said = new FormData(form);
     question.error = undefined;
     if (field === "schedule") {
@@ -978,13 +1038,15 @@ export class FairlaneUi extends Element {
       const typed = said.get("name");
       question.name = typeof typed === "string" ? typed : "";
       question.named = question.name !== "";
-    } else if (question.times && field !== "reason") {
+    } else if (question.times) {
       const before = question.times;
       question.times = readTimes(before, said);
       // Somebody who turns to the rule starts from what the fields said.
       if (field === "often" && question.times.often === "rule") {
         question.times.rule = toRule(before) || before.rule;
       }
+      // The runs are written in the zone, and half of its name is none.
+      if (field === "zone") question.runs = undefined;
       clearTimeout(this._typing);
       this._typing = setTimeout(() => this._checkTimes(question), TYPING_PAUSE);
     }
@@ -1018,15 +1080,23 @@ export class FairlaneUi extends Element {
     this._dialog.close();
   }
 
+  /** End the question without an answer, because what it is about is no longer shown. */
+  _dropQuestion() {
+    this._question?.many?.stop();
+    this._question = undefined;
+    this._dialog.close();
+  }
+
   /** @param {Event} event */
   async _submitted(event) {
     event.preventDefault();
     const form = /** @type {HTMLFormElement} */ (event.target);
     if (form.dataset.submit !== "answer" || !this._question) return;
     const question = this._question;
-    const said = Object.fromEntries(new FormData(form));
-    const reason = typeof said.reason === "string" ? said.reason : undefined;
-    if (question.many) return this._changeMany(question, question.many, reason);
+    if (question.many) return this._changeMany(question, question.many);
+    const said = Object.fromEntries(
+      [...new FormData(form)].map(([name, value]) => [name, String(value).trim()]),
+    );
     this._busy = true;
     question.error = undefined;
     this._draw();
@@ -1054,11 +1124,11 @@ export class FairlaneUi extends Element {
 
   /**
    * Do what the dialog asked about. Without an answer the dialog stays open.
-   * @param {Question} question @param {Record<string, FormDataEntryValue>} said
+   * @param {Question} question @param {Record<string, string>} said
    */
   async _carryOut(question, said) {
     const { action, job, schedule } = question;
-    if (action === "clean_up") return this._cleanUp(question, said);
+    if (action === "clean_up") return this._cleanUp(question);
     if (schedule && action !== "delete_schedule") return this._changeTimes(question, said);
     if (schedule) {
       await this._request("schedule", {
@@ -1093,7 +1163,7 @@ export class FairlaneUi extends Element {
   /** Run a schedule once, change its times or add more. */
   async _changeTimes(
     /** @type {Question} */ { action, schedule, times, name },
-    /** @type {Record<string, FormDataEntryValue>} */ { reason },
+    /** @type {Record<string, string>} */ { reason },
   ) {
     if (!schedule) return undefined;
     const query = { name: schedule.name, tenant: schedule.tenant };
@@ -1106,23 +1176,16 @@ export class FairlaneUi extends Element {
     const wanted = times && { rule: toRule(times), zone: times.zone };
     const { schedule: saved } = await this._request(`schedule/${adds ? "add" : "change"}`, {
       query,
-      body: { ...wanted, ...(adds && { name }) },
+      body: { ...wanted, ...(adds && { name: name?.trim() }) },
     });
     this._schedule = saved;
     return adds ? `Added ${saved.name}.` : "Saved the new times.";
   }
 
   /** Count first, and delete only after the numbers were seen. */
-  async _cleanUp(
-    /** @type {Question} */ question,
-    /** @type {Record<string, FormDataEntryValue>} */ said,
-  ) {
-    const periods = Object.fromEntries(
-      Object.entries(said).map(([name, days]) => [name, days === "" ? null : Number(days)]),
-    );
-    const seen =
-      question.found !== undefined &&
-      Object.entries(periods).every(([name, days]) => question.periods[name] === days);
+  async _cleanUp(/** @type {Question} */ question) {
+    const { periods } = question;
+    const seen = question.found !== undefined;
     const found = await this._request(seen ? "clean-up" : "clean-up/preview", {
       query: this._whose(),
       body: periods,
@@ -1131,8 +1194,8 @@ export class FairlaneUi extends Element {
       `${number(found.succeeded + found.failed)} jobs, ${number(found.history)} entries of ` +
       `history and ${number(found.keys)} idempotency keys`;
     if (seen) return `Deleted ${text}.`;
-    question.periods = periods;
-    question.found = `This deletes ${text}.`;
+    // Numbers that were changed since then have not been counted.
+    if (question.periods === periods) question.found = `This deletes ${text}.`;
     return undefined;
   }
 
@@ -1167,19 +1230,10 @@ export class FairlaneUi extends Element {
   /** @param {Event} event */
   _typed(event) {
     const input = event.target;
-    const about = this._question?.schedule && this._question;
-    if (about && (input instanceof HTMLInputElement || input instanceof HTMLSelectElement)) {
-      if (input.form) this._answered(about, input.form, input.name);
-      return;
-    }
+    const isField = input instanceof HTMLInputElement || input instanceof HTMLSelectElement;
+    if (this._question && isField) return this._answered(this._question, input);
     if (input instanceof HTMLSelectElement) return this._picked(input);
-    if (!(input instanceof HTMLInputElement)) return;
-    if (this._question) {
-      // Other numbers of days need to be counted again.
-      if (this._question.action === "clean_up") this._question.found = undefined;
-      return;
-    }
-    if (!(input.name in NO_FILTERS)) return;
+    if (!(input instanceof HTMLInputElement) || !(input.name in NO_FILTERS)) return;
     clearTimeout(this._typing);
     const isDate = input.type === "datetime-local";
     this._filters = {

@@ -157,6 +157,13 @@ class Step:
     result: str | None = field(default=None, repr=False)
 
 
+def validate_period(since: datetime | None, until: datetime | None) -> None:
+    """Refuse a time that does not say which time zone it is in."""
+    for name, moment in (("since", since), ("until", until)):
+        if moment is not None and moment.tzinfo is None:
+            raise InvalidJobError(f"{name} needs a time zone.")
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class JobQuery:
     """One page of the jobs of a tenant, of no tenant or of ALL, newest first."""
@@ -184,9 +191,7 @@ class JobQuery:
     limit: int = 50
 
     def __post_init__(self) -> None:
-        for name, moment in (("since", self.since), ("until", self.until)):
-            if moment is not None and moment.tzinfo is None:
-                raise InvalidJobError(f"{name} needs a time zone.")
+        validate_period(self.since, self.until)
         if not isinstance(self.tenant, All):
             validate_tenant(self.tenant)
         validate_owner(self.owner)
@@ -296,6 +301,10 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         ...
 
     async def get(self, job_id: str, *, tenant: str | None) -> Job | None: ...
+
+    async def is_due(self, job: Job) -> bool:
+        """Tell whether the job's time has come, by the clock of the database."""
+        ...
 
     async def find(self, kind: str, idempotency_key: str, *, tenant: str | None) -> Job | None:
         """Read the job a repeated submission with this key would return."""

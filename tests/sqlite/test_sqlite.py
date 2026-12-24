@@ -21,6 +21,7 @@ from fairlane.errors import (
     StoreBusyError,
     StoreError,
 )
+from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import SqliteDatabase
@@ -72,6 +73,29 @@ async def test_connection_that_returns_dictionaries_is_joined(
     assert (again.job_id, again.replayed) == (first.job_id, True)
 
 
+async def test_caller_waits_for_a_writer_that_needs_the_event_loop(
+    client: Client, database: SqliteDatabase
+) -> None:
+    """A worker or a client of the same process is one."""
+    connection = sqlite3.connect(database.path, timeout=1)
+    pool = SqlitePool(database.path, size=2, busy_timeout_seconds=1)
+    writes = asyncio.Event()
+
+    async def write() -> None:
+        async with pool.write():
+            writes.set()
+            await asyncio.sleep(0.05)
+
+    async with asyncio.TaskGroup() as group:
+        group.create_task(write())
+        await writes.wait()
+        job = await client.enqueue(reply, Message("hi"), tenant="acme", connection=connection)
+    connection.commit()
+    connection.close()
+    await pool.close()
+    assert await client.get(job.job_id, tenant="acme") is not None
+
+
 async def test_long_writer_gives_a_retryable_error(database: SqliteDatabase) -> None:
     settings = Settings(database_wait_seconds=0.05)
     async with Client.connect(database.url, settings=settings) as client:
@@ -95,7 +119,7 @@ async def test_value_that_sqlite_cannot_take_is_reported(database: SqliteDatabas
 
 async def test_missing_tables_and_newer_schemas_are_reported(database: SqliteDatabase) -> None:
     async with Client.connect(database.url) as client:
-        with pytest.raises(StoreError, match="no such table"):
+        with pytest.raises(SchemaError, match="fairlane migrate"):
             await client.enqueue(reply, Message("hi"), tenant="acme")
         await client.migrate()
         connection = sqlite3.connect(database.path)

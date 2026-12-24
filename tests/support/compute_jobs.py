@@ -7,15 +7,18 @@ import signal
 import sqlite3
 import stat
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from enum import StrEnum
+from typing import Any, cast
 from uuid import UUID
 
 from fairlane import ComputeContext, JobContext, JobRegistry, Lane, Profile, RetryPolicy
-from fairlane.errors import JobFailedError
+from fairlane.errors import JobFailedError, UncertainOutcomeError
 
 jobs = JobRegistry()
 
@@ -124,6 +127,12 @@ def spin(context: ComputeContext, order: Order) -> int:
     return count
 
 
+@jobs.job("leave", Order, profile=Profile.COMPUTE, max_attempts=1)
+def leave(context: ComputeContext, order: Order) -> None:
+    """End as a library does that was written for the command line."""
+    sys.exit(order.number)
+
+
 @jobs.job(
     "crash",
     Order,
@@ -172,6 +181,27 @@ def copy(context: ComputeContext, page: Page) -> Page:
 def refuse_at_length(context: ComputeContext, order: Order) -> None:
     """Pass on the whole answer of another service as the reason."""
     raise JobFailedError("\N{GRINNING FACE}" * order.number, retry=False)
+
+
+class Reason(StrEnum):
+    PAGE_DAMAGED = "PAGE_DAMAGED"
+
+
+@jobs.writes("check")
+def check(connection: sqlite3.Connection, number: int) -> None:
+    if number == 0:
+        raise UncertainOutcomeError("the printer gave no answer")
+    raise JobFailedError(f"page {number} is damaged", code=Reason.PAGE_DAMAGED, retry=False)
+
+
+@jobs.job("refuse-in-write", Order, profile=Profile.COMPUTE)
+def refuse_in_write(context: ComputeContext, order: Order) -> None:
+    context.write(check, order.number)
+
+
+@jobs.job("ask-with-its-payload", Order, profile=Profile.COMPUTE)
+def ask_with_its_payload(context: ComputeContext, order: Order) -> None:
+    context.read(price, cast("Any", order))
 
 
 @jobs.job("misread", Order, profile=Profile.COMPUTE, max_attempts=1)

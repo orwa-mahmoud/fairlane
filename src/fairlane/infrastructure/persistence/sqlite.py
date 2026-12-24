@@ -4,6 +4,7 @@ SQLite allows one writer at a time. Writers wait for each other up to the busy t
 readers are never blocked because the file uses write-ahead logging.
 """
 
+import asyncio
 import sqlite3
 import time
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
@@ -25,13 +26,14 @@ from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames, to_micros
 from fairlane.infrastructure.persistence.sql_base import (
     KEY_WAIT_SECONDS,
+    MissingTablesError,
     Row,
     Session,
     Then,
     expand,
 )
 from fairlane.infrastructure.persistence.sql_store import SqlStore
-from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool, waiting
+from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool, busy_timeout, waiting
 
 
 def _begin_read(connection: sqlite3.Connection) -> None:
@@ -43,6 +45,9 @@ _WRITER_ELSEWHERE: Final = (
     "Another connection is writing to the SQLite file and may be saving this idempotency key"
 )
 """SQLite locks the whole file and does not tell what the other connection writes."""
+_SECONDS_BETWEEN_TRIES: Final = 0.005
+_PRIMARY_CODE: Final = 0xFF
+"""The part of an extended error code that names the kind of error."""
 
 
 class SqliteStore(SqlStore):
@@ -267,7 +272,11 @@ class _PooledSession:
 
 
 class _CallerSession:
-    """A caller's connection, used on the caller's thread as sqlite3 requires."""
+    """A caller's connection, used on the caller's thread as sqlite3 requires.
+
+    That thread runs the event loop. SQLite would stop it while another connection writes, and a
+    connection of the pool needs the loop to end its write. The waiting is therefore done here.
+    """
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
@@ -287,16 +296,26 @@ class _CallerSession:
         self._connection.rollback()
 
     async def run(self, sql: str, *values: object) -> int:
-        with _store_errors():
-            return _run(self._connection, sql, values)
+        return await self._call(lambda: _run(self._connection, sql, values))
 
     async def rows(self, sql: str, *values: object) -> list[Row]:
-        with _store_errors():
-            return _rows(self._connection, sql, values)
+        return await self._call(lambda: _rows(self._connection, sql, values))
 
     async def run_each(self, sql: str, rows: Sequence[Sequence[object]]) -> None:
+        await self._call(lambda: self._connection.executemany(sql, rows))
+
+    async def _call[T](self, work: Callable[[], T]) -> T:
+        """Try until no other connection writes, for as long as this one is set to wait."""
+        ends_at = time.monotonic() + busy_timeout(self._connection)
         with _store_errors():
-            self._connection.executemany(sql, rows)
+            while True:
+                try:
+                    with waiting(self._connection, 0):
+                        return work()
+                except sqlite3.OperationalError as exc:
+                    if not _may_pass(exc) or time.monotonic() >= ends_at:
+                        raise
+                await asyncio.sleep(_SECONDS_BETWEEN_TRIES)
 
 
 def _run(connection: sqlite3.Connection, sql: str, values: tuple[object, ...]) -> int:
@@ -309,6 +328,13 @@ def _rows(connection: sqlite3.Connection, sql: str, values: tuple[object, ...]) 
     cursor.execute(*expand(sql, values))
     names = [column[0] for column in cursor.description]
     return [dict(zip(names, row, strict=True)) for row in cursor]
+
+
+def _may_pass(exc: sqlite3.Error) -> bool:
+    """Tell whether the error is over once the other connection has written."""
+    code = _code(exc)
+    is_busy = code & _PRIMARY_CODE == sqlite3.SQLITE_BUSY
+    return is_busy and code != sqlite3.SQLITE_BUSY_SNAPSHOT
 
 
 def _code(exc: sqlite3.Error) -> int:
@@ -336,6 +362,8 @@ def _store_errors() -> Iterator[None]:
     except sqlite3.OperationalError as exc:
         if _code(exc) & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise StoreBusyError("SQLite stayed locked by another writer.") from exc
+        if str(exc).startswith(("no such table", "no such column")):
+            raise MissingTablesError from exc
         raise StoreError(f"SQLite could not complete the operation: {exc}") from exc
     except sqlite3.DatabaseError as exc:
         if _code(exc) in _DUPLICATE_ROW:

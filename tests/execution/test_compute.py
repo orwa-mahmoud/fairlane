@@ -23,11 +23,14 @@ from fairlane import (
     Settings,
     Worker,
 )
+from fairlane.domain.events import AttemptEnded, WorkerEvent
+from fairlane.domain.jobs.registration import JobKind
 from fairlane.errors import ConfigurationError
 from support.compute_jobs import (
     Order,
     Page,
     answer,
+    ask_with_its_payload,
     copy,
     count,
     crash,
@@ -40,12 +43,14 @@ from support.compute_jobs import (
     inspect,
     jobs,
     keyed,
+    leave,
     misread,
     outlast_stop,
     panic,
     record_and_finish,
     refuse,
     refuse_at_length,
+    refuse_in_write,
     spin,
     total,
 )
@@ -137,6 +142,16 @@ async def test_event_loop_stays_responsive_during_cpu_work(client: Client) -> No
     assert longest_pause < 0.5
 
 
+async def test_job_that_exits_is_not_taken_for_a_crash(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(leave, Order(2), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.outcome.error) == (JobState.FAILED, "SystemExit")
+    assert "sys.exit(order.number)" in caplog.text
+
+
 async def test_crashed_child_is_replaced_and_the_job_retried(client: Client) -> None:
     async with running(client, jobs, compute_max=1):
         submitted = await client.enqueue(crash, Order(1), tenant="acme")
@@ -181,11 +196,12 @@ async def test_child_takes_and_returns_the_largest_payload(client: Client, lette
     assert copy.results.decode(job.outcome.result or "") == page
 
 
+@pytest.mark.parametrize("kind", [refuse, refuse_in_write], ids=["handler", "operation"])
 async def test_child_errors_keep_their_meaning(
-    client: Client, caplog: pytest.LogCaptureFixture
+    client: Client, caplog: pytest.LogCaptureFixture, kind: JobKind[Order]
 ) -> None:
     async with running(client, jobs, compute_max=1):
-        submitted = await client.enqueue(refuse, Order(1), tenant="acme")
+        submitted = await client.enqueue(kind, Order(3), tenant="acme")
         job = await finished(client, submitted.job_id)
     assert (job.state, job.attempts) == (JobState.FAILED, 1)
     assert job.outcome.error == "JobFailedError: page 3 is damaged"
@@ -203,6 +219,23 @@ async def test_child_that_gives_a_very_long_reason_is_not_tried_again(client: Cl
         "JobFailedError",
     )
     assert (job.outcome.error or "").startswith("JobFailedError: \N{GRINNING FACE}")
+
+
+async def test_value_that_cannot_leave_the_child_is_refused_with_what_can(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(ask_with_its_payload, Order(1), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.FAILED, 1)
+    assert "'Order' cannot pass" in caplog.text
+
+
+async def test_uncertain_operation_of_a_child_waits_for_an_operator(client: Client) -> None:
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(refuse_in_write, Order(0), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.UNCERTAIN, 1)
 
 
 async def test_long_message_of_an_error_in_a_child_is_kept(client: Client) -> None:
@@ -325,3 +358,29 @@ async def test_child_ends_its_job_with_its_change(client: Client, database: Sqli
         ended = await finished(client, submitted.job_id)
     assert (ended.state, ended.attempts, ended.outcome.result) == (JobState.SUCCEEDED, 1, "7")
     assert await database.rows("SELECT number FROM orders") == [(7,)]
+
+
+async def test_worker_whose_run_was_cancelled_can_run_again(client: Client) -> None:
+    events: list[WorkerEvent] = []
+    worker = Worker(client, jobs, observers=[events.append])
+    for number in (1, 2):
+        run = asyncio.create_task(worker.run())
+        submitted = await client.enqueue(double, Order(number), tenant="acme")
+        job = await finished(client, submitted.job_id)
+        run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+        assert (job.state, job.outcome.result) == (JobState.SUCCEEDED, str(2 * number))
+        assert submitted.job_id in {
+            event.job.job_id for event in events if isinstance(event, AttemptEnded)
+        }
+
+
+async def test_worker_that_runs_already_is_not_started_twice(client: Client) -> None:
+    worker = Worker(client, jobs)
+    run = asyncio.create_task(worker.run())
+    submitted = await client.enqueue(double, Order(1), tenant="acme")
+    with pytest.raises(ConfigurationError, match="runs already"):
+        await asyncio.wait_for(worker.run(), 5)
+    assert (await finished(client, submitted.job_id)).state is JobState.SUCCEEDED
+    worker.stop()
+    await run

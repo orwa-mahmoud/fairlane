@@ -17,7 +17,7 @@ async def read_document(context: JobContext, document: Document) -> None:
         context.progress(100 * number / len(document.pages), f"Reading page {number}")
 ```
 
-Give a percent from 0 to 100, a text of at most 200 characters, or both. When nobody knows how much work there is, give only the text:
+Give a percent from 0 to 100, a text of at most 200 characters, or both. Any other value raises an error in the handler. When nobody knows how much work there is, give only the text:
 
 ```python
 context.progress(text="Reading the mailbox")

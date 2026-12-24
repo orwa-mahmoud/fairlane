@@ -70,13 +70,18 @@ export function duration(milliseconds) {
     .join(" ");
 }
 
+/** @param {string} word @returns {(time: string, now: number) => string} */
+const coming = (word) => (time, now) =>
+  // A job that nobody has started yet stays delayed after its time.
+  `${Date.parse(time) > now ? word : "due"} ${ago(time, now)}`;
+
 /** How a time is said. Whole seconds only, so that the text of a running job does not flicker. */
 const SAYS = {
   ago,
   exact,
   onClock,
-  starts: (/** @type {string} */ time, /** @type {number} */ now) => `starts ${ago(time, now)}`,
-  again: (/** @type {string} */ time, /** @type {number} */ now) => `again ${ago(time, now)}`,
+  starts: coming("starts"),
+  again: coming("again"),
   for: (/** @type {string} */ time, /** @type {number} */ now) =>
     `for ${duration(Math.floor((now - Date.parse(time)) / 1000) * 1000)}`,
 };

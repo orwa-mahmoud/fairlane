@@ -32,8 +32,8 @@ class Admin:
     name: str
     password: str = field(repr=False)
     sees_data: bool = True
-    """Whether the server ever sends what jobs were given, what they returned and what their
-    errors said."""
+    """Whether the server ever sends what jobs were given, what they returned and the kept
+    messages of their errors."""
 
     def __post_init__(self) -> None:
         if not self.password:
@@ -98,6 +98,12 @@ def open_socket(host: str, port: int) -> socket.socket:
         return socket.create_server(address[:2], family=family)
     except (OSError, OverflowError) as exc:
         raise ConfigurationError(f"{host} port {port} cannot be used: {exc}") from exc
+
+
+def address_of(host: str, listening: socket.socket) -> str:
+    """Return the address to open in a browser. Port 0 let the system choose the port."""
+    port = listening.getsockname()[1]
+    return f"http://[{host}]:{port}/" if ":" in host else f"http://{host}:{port}/"
 
 
 def web_server(application: Application) -> Any:
