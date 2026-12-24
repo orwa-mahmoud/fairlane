@@ -1,5 +1,6 @@
 """Submitting jobs in the transaction of a SQLAlchemy session or connection."""
 
+import os
 import subprocess
 import sys
 from collections.abc import AsyncIterator
@@ -157,6 +158,6 @@ asyncio.run(main())
         [sys.executable, "-c", program],
         capture_output=True,
         text=True,
-        env={"PYTHONPATH": str(Path(__file__).parents[1])},
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1])},
     )
     assert (done.stdout.strip(), done.stderr) == ("1", "")
