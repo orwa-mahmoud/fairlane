@@ -310,10 +310,21 @@ A step without `repeatable=False` is a checkpoint: later attempts reuse its resu
 
 Fairlane cannot detect or undo effects in other systems. It can only refuse to repeat one blindly.
 
+## Calls that block
+
+All async handlers of a worker share one event loop. A call that waits without `await`, such as
+`requests.get(...)` or `time.sleep(...)`, stops every other job of the worker. When it lasts longer
+than `FAIRLANE_LEASE_SECONDS`, the worker cannot say that it is alive, and its jobs count as lost. Use
+an async library, or run the call in a thread:
+
+```python
+answer = await asyncio.to_thread(requests.get, url, timeout=30)
+```
+
 ## CPU work
 
-Async handlers share one event loop, so a long computation in one holds up all of them. Give it the
-compute profile and it runs in a child process:
+A long computation in an async handler holds up all the others, and in a thread it still slows them
+down. Give it the compute profile and it runs in a child process:
 
 ```python
 @jobs.job("render", Report, profile=Profile.COMPUTE, lane=Lane.HEAVY)

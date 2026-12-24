@@ -181,12 +181,14 @@ Nothing has to be repaired: workers reconnect and then look for work they missed
 **A job stays `running` after its worker died.** It is taken over when the lease ends, at most
 `FAIRLANE_LEASE_SECONDS` after the last renewal. If no worker is running, nothing takes it over.
 
-**"This worker no longer holds the lease."** The worker was cut off from the database or paused for
-longer than a lease. Its result was discarded and another attempt runs. If it happens often, look
-for code that blocks the event loop.
+**`WORKER_LOST` "The worker stopped responding", although the worker runs.** Its log then says "This
+worker no longer holds the lease" or that a job "changed hands". The worker was cut off from the
+database or paused for longer than a lease. Its result was discarded and another attempt runs, if one
+is left. If it happens often, look for a [call that blocks](jobs.md#calls-that-block) in a handler.
 
 **"SQLite stayed locked by another writer."** Another process holds a write transaction open. Keep
 your own transactions short. Trying again is safe.
 
 **A child process "ended unexpectedly".** It crashed or the system stopped it for using too much
-memory. Raise the job's `memory_mib` and the container's limit.
+memory. Raise the job's `memory_mib` and the container's limit. When it happens to every calculation
+job, look at the lines before it in the log: the child could not import your program.
