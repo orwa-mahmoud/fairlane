@@ -66,6 +66,15 @@ class Resources:
             processes=max(0, self.processes - other.processes),
         )
 
+    def least(self, other: "Resources") -> "Resources":
+        """Return the smaller amount in each dimension."""
+        return Resources(
+            cpu_millicores=min(self.cpu_millicores, other.cpu_millicores),
+            memory_mib=min(self.memory_mib, other.memory_mib),
+            tasks=min(self.tasks, other.tasks),
+            processes=min(self.processes, other.processes),
+        )
+
     def shortage(self, available: "Resources") -> tuple[Dimension, ...]:
         """Name every dimension in which ``available`` cannot cover this amount."""
         if (

@@ -1,0 +1,71 @@
+"""What a worker may run is read from one place, and settings that contradict are refused."""
+
+import pytest
+
+from fairlane import Settings
+from fairlane.domain.scheduling.capacity import Mode
+from fairlane.domain.scheduling.resources import Resources
+from fairlane.errors import ConfigurationError
+
+
+def test_a_worker_runs_fifty_jobs_first_in_first_out_when_nothing_is_set() -> None:
+    capacity = Settings.load({}).capacity
+    assert (capacity.mode, capacity.total) == (Mode.FIFO, Resources(tasks=50))
+    assert capacity.served == ("interactive", "standard", "heavy")
+
+
+def test_cpu_and_memory_alone_choose_weighted_mode() -> None:
+    environment = {"FAIRLANE_CPU_MILLICORES": "4000", "FAIRLANE_MEMORY_MIB": "8000"}
+    capacity = Settings.load({**environment, "FAIRLANE_LANES": "replies:20%-50%"}).capacity
+    assert capacity.mode is Mode.WEIGHTED
+    assert capacity.total == Resources(cpu_millicores=4000, memory_mib=8000)
+    assert capacity.lanes["replies"].kept == Resources(cpu_millicores=800, memory_mib=1600)
+    assert capacity.obtainable("replies") == Resources(cpu_millicores=2000, memory_mib=4000)
+    assert capacity.obtainable("standard") == Resources(cpu_millicores=3200, memory_mib=6400)
+
+
+def test_code_wins_over_the_environment() -> None:
+    assert Settings.load({"FAIRLANE_JOBS_AT_ONCE": "7"}, jobs_at_once=9).capacity.total.tasks == 9
+
+
+@pytest.mark.parametrize(
+    ("lanes", "order"),
+    [
+        ("replies,emails", ("interactive", "replies", "emails", "standard", "heavy")),
+        ("replies,standard,emails", ("interactive", "replies", "standard", "emails", "heavy")),
+        ("heavy:0-0", ("interactive", "standard")),
+        ("replies:50-50", ("replies",)),
+    ],
+)
+def test_lanes_keep_their_order_and_those_without_room_are_not_served(
+    lanes: str, order: tuple[str, ...]
+) -> None:
+    assert Settings(lanes=lanes).capacity.served == order
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        ({"jobs_at_once": 5, "cpu_millicores": 1, "memory_mib": 1}, "Remove jobs_at_once"),
+        ({"cpu_millicores": 1000}, "Set memory_mib too"),
+        ({"memory_mib": 1000}, "Set cpu_millicores too"),
+        ({"jobs_at_once": 0}, "greater than zero"),
+        ({"lanes": "replies:10"}, "the most it may use"),
+        ({"lanes": "replies:many-few"}, "the most it may use"),
+        ({"lanes": "replies:10%-20%"}, "numbers of jobs"),
+        ({"lanes": "replies:20-10"}, "keeps more than its most"),
+        ({"lanes": "replies:30-50,emails:30-50"}, "keeps more free than the worker has"),
+        ({"lanes": "replies,replies"}, "twice"),
+        ({"lanes": "my lane"}, "letters, digits"),
+        ({"lanes": "interactive:0-0,standard:0-0,heavy:0-0"}, "no room for any lane"),
+        ({"compute_max": "50%"}, "a number of jobs"),
+        ({"compute_max": 2, "cpu_millicores": 1, "memory_mib": 1}, "a percent"),
+        ({"lanes": "a:1-2", "cpu_millicores": 1, "memory_mib": 1}, "percents of the worker"),
+        ({"lanes": "a:0%-101%", "cpu_millicores": 1, "memory_mib": 1}, "percents of the worker"),
+    ],
+)
+def test_settings_that_cannot_work_are_refused_with_what_to_change(
+    settings: dict[str, int | str], message: str
+) -> None:
+    with pytest.raises(ConfigurationError, match=message):
+        Settings.load({}, **settings)
