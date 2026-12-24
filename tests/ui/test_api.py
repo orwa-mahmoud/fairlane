@@ -334,6 +334,7 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
         ("POST", "/api/schedule/run", None, {"name": "a/b"}),
         ("GET", "/api/schedule/preview", None, {"name": "a/b", **TIMES}),
         ("POST", "/api/clean-up", {"failed_days": 0}, {"all_tenants": "true"}),
+        ("POST", "/api/clean-up/preview", {"failed_days": 0}, {"all_tenants": "true"}),
         ("GET", "/api/jobs", None, {"tenant": "acme"}),
         ("GET", "/api/jobs/page", None, {"tenant": "acme"}),
         ("GET", "/api/counts", None, {"tenant": "acme"}),
@@ -359,7 +360,8 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
     async def read(*_: object, **__: object) -> None:
         raise AssertionError("The database was read before the guard allowed it.")
 
-    for name in ("jobs", "page", "span", "counts", "schedules", "workers", "clean_up", "activity"):
+    reads = ("jobs", "page", "span", "counts", "schedules", "workers", "activity")
+    for name in (*reads, "clean_up", "preview_cleanup"):
         monkeypatch.setattr(client.store, name, read)
     for method, path, body, query in requests[11:]:
         assert (await refused.send(method, path, body, **query)).status == 403
@@ -395,6 +397,25 @@ async def test_message_of_an_error_cannot_be_guessed_through_the_search(client: 
     browser = Browser(client, Rules(lambda action, *_: action is not Action.VIEW_DATA))
     assert len((await browser.get("/api/jobs", error="Broken")).document["jobs"]) == 1
     assert (await browser.get("/api/jobs", error=PRIVATE)).document["jobs"] == []
+
+
+async def test_user_who_may_only_look_repairs_nothing(client: Client) -> None:
+    failed = await failed_job(client)
+    uncertain = await failed_job(client, state=JobState.UNCERTAIN)
+    browser = Browser(client, Rules(lambda action, *_: action is Action.VIEW))
+    chosen = {"jobs": [{"id": failed.id, "tenant": None, "generation": failed.generation}]}
+    many = [await browser.post(f"/api/jobs/{action}", chosen) for action in ("retry", "cancel")]
+    single = [
+        await browser.post("/api/job/retry", {"generation": failed.generation}, id=failed.id),
+        await browser.post(
+            "/api/job/resolve",
+            {"generation": uncertain.generation, "outcome": "succeeded"},
+            id=uncertain.id,
+        ),
+    ]
+    assert [answer.document["jobs"][0]["state"] for answer in many] == [None, None]
+    assert [answer.status for answer in single] == [403, 403]
+    assert [await client.get(job.id) for job in (failed, uncertain)] == [failed, uncertain]
 
 
 async def test_user_who_may_retry_cannot_cancel(client: Client) -> None:
