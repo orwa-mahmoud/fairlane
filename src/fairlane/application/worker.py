@@ -13,6 +13,7 @@ from fairlane import _jitter
 from fairlane.application.claim import Intake
 from fairlane.application.execute import Executor, run_attempt, unconfirmed
 from fairlane.application.observe import EventStream
+from fairlane.application.own_order import OwnOrder, Pick
 from fairlane.application.progress import ProgressKeeper
 from fairlane.application.recover import RECLAIMED_PER_ROUND, LeaseKeeper
 from fairlane.application.settle import OutcomeWriter
@@ -33,6 +34,7 @@ from fairlane.domain.jobs.ports import JobStore, Settlement, Step, WorkFilter
 from fairlane.domain.jobs.registration import JobOptions, JobRegistry
 from fairlane.domain.scheduling.budget import ResourceLedger
 from fairlane.domain.scheduling.capacity import Capacity, Mode
+from fairlane.domain.scheduling.order import order_for
 from fairlane.domain.scheduling.picker import Picker
 from fairlane.domain.scheduling.ports import SchedulingPolicy
 from fairlane.domain.scheduling.resources import least
@@ -83,6 +85,7 @@ class WorkerRunner:
         executors: Mapping[Profile, Executor],
         max_result_bytes: int,
         jobs_ahead: int = 0,
+        pick: Pick | None = None,
         transport: WakeTransport | None = None,
         observers: Sequence[Observer] = (),
     ) -> None:
@@ -117,9 +120,12 @@ class WorkerRunner:
         self._leases = LeaseKeeper(store, lease_seconds=timing.lease_seconds, on_lost=self._abandon)
         self._progress = ProgressKeeper(store)
         self._outcomes = OutcomeWriter(store)
+        order = order_for(capacity, policy)
+        if pick is not None:
+            order = OwnOrder(pick, otherwise=order, worker=name)
         self._intake = Intake(
             store=store,
-            scheduler=Picker(capacity, policy),
+            scheduler=Picker(capacity, policy, order=order),
             ledger=self._ledger,
             policy=policy,
             work=WorkFilter(

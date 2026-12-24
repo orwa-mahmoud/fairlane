@@ -72,6 +72,33 @@ right after. For that moment a list of running jobs can show more than the limit
 Behind 1,500 waiting jobs of 100 ms, the job of a second tenant then started after 12 ms instead of
 85 ms on PostgreSQL. The free place stays unused while only one tenant has work.
 
+## Your own order
+
+Pass `pick=` to decide yourself which waiting job goes first. It works in both modes:
+
+```python
+def newest_first(waiting: Sequence[WaitingJob]) -> Iterable[WaitingJob]:
+    return sorted(waiting, key=lambda job: job.sequence, reverse=True)
+
+
+worker = Worker(client, jobs, pick=newest_first)
+```
+
+The function gets plain facts about each job, such as its tenant, kind, lane, priority and how long
+it has waited, but not its payload. It returns the jobs in the order you want.
+
+- It decides only the order, so the order of lanes, the turns and weights of tenants, and priority
+  no longer apply. Room, lane numbers, limits and ordering keys do. When a job may not start, the
+  next one in your order is tried.
+- It sees a short list and not the whole queue. The list is chosen by priority and age, so in a long
+  queue the newest job may not be on it yet.
+- A job you leave out comes after the others. A job you return twice counts once.
+- With CPU and memory, room is collected for the first job in your order that does not fit and has
+  waited `hold_after_seconds`. Jobs you put before it may still take the room.
+- When the function raises an error, the worker logs it in full and uses the usual order until the
+  function works again.
+- It is called often and the worker waits for it. Keep it quick, and do not ask a database in it.
+
 ## Take jobs ahead
 
 A worker whose places are all taken looks at the queue again when a job ends. With

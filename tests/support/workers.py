@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import Any
 
 from fairlane import Client, Job, JobRegistry, SchedulingPolicy, Settings, Worker
+from fairlane.application.own_order import Pick
 from fairlane.domain.events import Observer
 
 DEADLINE_SECONDS = 10
@@ -23,12 +24,15 @@ async def running(
     registry: JobRegistry,
     *,
     policy: SchedulingPolicy | None = None,
+    pick: Pick | None = None,
     observers: Sequence[Observer] = (),
     **changes: Any,
 ) -> AsyncIterator[Worker]:
     """Run a worker with ``changes`` to its settings for the length of a block, then drain it."""
     settings = own(client, **changes)
-    worker = Worker(client, registry, settings=settings, policy=policy, observers=observers)
+    worker = Worker(
+        client, registry, settings=settings, policy=policy, pick=pick, observers=observers
+    )
     task = asyncio.create_task(worker.run())
     try:
         yield worker

@@ -29,22 +29,13 @@ class Order(Protocol):
 type OrderFactory = Callable[[Sequence[Candidate], WorkerLoad], Order]
 
 
-class FirstIn:
-    """First in, first out, over all lanes and tenants.
-
-    A higher priority goes before, and a waiting job moves up one step per ``aging_seconds``, so
-    each one reaches the highest priority in the end and none waits for ever.
-    """
+class Fixed:
+    """Jobs in an order that a start does not change."""
 
     changes: ClassVar[bool] = False
 
-    def __init__(
-        self, candidates: Sequence[Candidate], load: WorkerLoad, policy: SchedulingPolicy
-    ) -> None:
-        self._jobs = sorted(
-            candidates,
-            key=lambda c: (-effective_priority(c, load.now, policy.aging_seconds), c.sequence),
-        )
+    def __init__(self, jobs: Sequence[Candidate]) -> None:
+        self._jobs = jobs
 
     def __iter__(self) -> Iterator[Candidate]:
         return iter(self._jobs)
@@ -54,6 +45,24 @@ class FirstIn:
 
     def drop(self, candidate: Candidate) -> None:
         """Each job is proposed once."""
+
+
+class FirstIn(Fixed):
+    """First in, first out, over all lanes and tenants.
+
+    A higher priority goes before, and a waiting job moves up one step per ``aging_seconds``, so
+    each one reaches the highest priority in the end and none waits for ever.
+    """
+
+    def __init__(
+        self, candidates: Sequence[Candidate], load: WorkerLoad, policy: SchedulingPolicy
+    ) -> None:
+        super().__init__(
+            sorted(
+                candidates,
+                key=lambda c: (-effective_priority(c, load.now, policy.aging_seconds), c.sequence),
+            )
+        )
 
 
 class LanesAndTurns:

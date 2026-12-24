@@ -4,9 +4,11 @@ import logging
 import os
 import socket
 from collections.abc import Sequence
+from inspect import iscoroutinefunction
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from fairlane.application.own_order import Pick
 from fairlane.application.wakeup import WakeSignal
 from fairlane.application.worker import WorkerRunner, WorkerTiming
 from fairlane.configuration.settings import Settings
@@ -34,6 +36,12 @@ class Worker:
     are its own numbers and lanes, so one process can run several workers that differ. Without
     them it uses those of the client.
 
+    ``pick`` is your own rule for which job goes first. It gets some of the waiting jobs, the
+    oldest first, and returns them in the order you want, for example
+    ``pick=lambda jobs: reversed(jobs)`` for the newest first. Without it the mode decides. Room,
+    lanes, limits and ordering keys are checked as always. It is called often and holds up the
+    worker while it runs, so it must be quick and must not ask a database.
+
     ``observers`` receive typed events, for example a ``Metrics`` object. They run in the
     background and can neither delay nor fail a job.
     """
@@ -45,9 +53,14 @@ class Worker:
         *,
         settings: Settings | None = None,
         policy: SchedulingPolicy | None = None,
+        pick: Pick | None = None,
         name: str | None = None,
         observers: Sequence[Observer] = (),
     ) -> None:
+        if iscoroutinefunction(pick):
+            raise ConfigurationError(
+                "The pick function must be a plain function, not an async one."
+            )
         chosen = settings or client.settings
         self._capacity = chosen.capacity
         _require_known(registry, self._capacity)
@@ -68,6 +81,7 @@ class Worker:
             registry=registry,
             capacity=self._capacity,
             policy=policy or SchedulingPolicy(),
+            pick=pick,
             timing=WorkerTiming(
                 lease_seconds=chosen.lease_seconds,
                 poll_seconds=chosen.poll_seconds,
