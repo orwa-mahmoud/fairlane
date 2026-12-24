@@ -20,6 +20,20 @@ def as_json(value: object) -> str:
     return json.dumps(value, indent=2, ensure_ascii=False)
 
 
+def writable(text: str, encoding: str | None) -> str:
+    """Write what an encoding lacks, such as an emoji on Windows, the way JSON escapes it."""
+    if encoding is None:  # A stream in memory takes every character.
+        return text
+    try:
+        text.encode(encoding)
+    except UnicodeEncodeError:
+        return "".join(
+            character if character.encode(encoding, "ignore") else json.dumps(character).strip('"')
+            for character in text
+        )
+    return text
+
+
 def details(document: Document) -> str:
     """One line per field that has a value."""
     shown = {name: value for name, value in document.items() if value not in (None, "", [])}

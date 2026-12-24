@@ -15,7 +15,7 @@ from typing import Final
 from fairlane._numbers import LARGEST_NUMBER
 from fairlane.bootstrap.backends import BACKEND_DRIVERS, REDIS_DRIVER, WEB_SERVER, parse_backend
 from fairlane.cli import commands
-from fairlane.cli.output import as_json
+from fairlane.cli.output import as_json, writable
 from fairlane.configuration.settings import AUTO
 from fairlane.domain.jobs.entities import JobState, Resolution
 from fairlane.domain.jobs.ports import LARGEST_PAGE
@@ -85,7 +85,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 def _print(text: str) -> None:
     """Print an answer. Its reader may leave early, as ``head`` does."""
     try:
-        print(text, flush=True)
+        print(writable(text, sys.stdout.encoding), flush=True)
     except BrokenPipeError:
         # Python flushes once more when it ends, and would report the closed pipe then.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())

@@ -257,6 +257,16 @@ async def test_error_of_several_lines_stays_in_its_row(operator: Operator, clien
     assert len(out.decode().splitlines()) == 2
 
 
+async def test_text_that_the_terminal_cannot_write_is_escaped(
+    database: Database, client: Client
+) -> None:
+    tenant = "Müller 😀 شركة"
+    submitted = await client.enqueue(reply, Message("a"), tenant=tenant)
+    terminal = Operator(database.url, PYTHONIOENCODING="ascii")
+    (job,) = (await terminal.ok("list", "--all-tenants"))["jobs"]
+    assert (job["id"], job["tenant"]) == (submitted.job_id, tenant)
+
+
 async def test_listing_pages_through_every_job_once(operator: Operator, client: Client) -> None:
     for number in range(7):
         await client.enqueue(reply if number % 2 else export, Message("a"), tenant="acme")
