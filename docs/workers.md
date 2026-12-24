@@ -287,6 +287,8 @@ greater than zero. A short time starts large jobs sooner and leaves room unused 
 - It is called often and the worker waits for it. Keep it quick, and do not ask a database in it.
 - When it raises an error or returns something that is not a time, the worker logs the full error, at
   most once a minute, and uses 30 seconds for that job.
+- A job held back by the most of its lane, or of calculation jobs, keeps room under that limit only.
+  The other lanes use the rest.
 - It does not change the order. A lane that started nothing for 30 seconds gets a turn before the
   lanes in front of it. A number changes that time too, a function does not.
 - It has no effect on a worker that only counts jobs, because there every free place fits the next job.
