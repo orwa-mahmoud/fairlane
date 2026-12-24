@@ -28,6 +28,7 @@ from fairlane.domain.schedules.ports import ScheduleStore
 from fairlane.domain.scheduling.ports import Candidate
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.scheduling.tenants import Scope, TenantRule
+from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.domain.workers import WorkerStore
 from fairlane.errors import InvalidJobError
 
@@ -262,8 +263,12 @@ class PoolUsage:
 class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
     """Durable job storage. Each call is one short transaction unless a connection is given."""
 
-    async def migrate(self) -> None:
-        """Create or upgrade the tables. Safe to run from several processes at once."""
+    async def migrate(self, guard: TenantGuard | None = None) -> None:
+        """Create or upgrade the tables. Safe to run from several processes at once.
+
+        ``guard`` also guards the rows of each tenant for one more database user. Users that are
+        guarded already stay so, on new tables too.
+        """
         ...
 
     async def check_schema(self) -> None:
@@ -297,7 +302,9 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
 
     async def page(self, wanted: PageQuery) -> JobPage: ...
 
-    async def span(self, since: datetime | None, until: datetime | None) -> tuple[int, int]:
+    async def span(
+        self, since: datetime | None, until: datetime | None, *, tenant: str | All | None
+    ) -> tuple[int, int]:
         """Return two sequence numbers. The jobs submitted in this time are between them."""
         ...
 

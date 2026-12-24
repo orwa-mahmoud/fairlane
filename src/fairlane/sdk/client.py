@@ -41,6 +41,7 @@ from fairlane.domain.jobs.retention import Cleanup, Retention, TenantDeletion
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
 from fairlane.domain.scheduling.explain import Explanation, explain
+from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.domain.workers import StoredWorker, WorkerHealth
 from fairlane.errors import InvalidJobError, JobNotFoundError
 from fairlane.sdk.audit import AuditLog, audit_logger, whose_work
@@ -93,9 +94,14 @@ class Client:
         transport = open_redis(redis_url, namespace=redis_namespace) if redis_url else None
         return cls(open_store(url, chosen, pool=pool, clock=clock), chosen, transport)
 
-    async def migrate(self) -> None:
-        """Create or upgrade Fairlane's tables."""
-        await self.store.migrate()
+    async def migrate(self, *, guard: TenantGuard | None = None) -> None:
+        """Create or upgrade Fairlane's tables.
+
+        On PostgreSQL, ``guard`` makes the database show one of its users only the rows of the
+        tenant that the transaction names. It stays in force, and every later call completes it on
+        new tables, also without ``guard``.
+        """
+        await self.store.migrate(guard)
 
     async def enqueue[PayloadT](
         self,

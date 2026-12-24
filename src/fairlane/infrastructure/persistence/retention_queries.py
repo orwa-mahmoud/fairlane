@@ -6,7 +6,13 @@ from typing import Final
 
 from fairlane.domain.jobs.entities import ALL, All
 from fairlane.domain.jobs.retention import Cleanup, Retention
-from fairlane.infrastructure.persistence.sql_base import Session, SqlBase, micros, tenant_value
+from fairlane.infrastructure.persistence.sql_base import (
+    Session,
+    SqlBase,
+    for_tenant,
+    micros,
+    tenant_value,
+)
 
 ROWS_PER_TRANSACTION: Final = 200
 SECONDS_PER_DAY: Final = 86_400
@@ -46,6 +52,7 @@ _KEYS: Final = _Expiry(
 class RetentionQueries(SqlBase):
     """Counts and deletes expired rows."""
 
+    @for_tenant
     async def preview_cleanup(self, retention: Retention, *, tenant: str | All | None) -> Cleanup:
         async def count(expiry: _Expiry, cutoff: int) -> int:
             condition, values = _condition(expiry, cutoff, tenant)
@@ -59,6 +66,7 @@ class RetentionQueries(SqlBase):
 
         return await self._each(retention, count)
 
+    @for_tenant
     async def clean_up(self, retention: Retention, *, tenant: str | All | None) -> Cleanup:
         async def delete(expiry: _Expiry, cutoff: int) -> int:
             total = 0
@@ -105,13 +113,20 @@ class RetentionQueries(SqlBase):
             deleted = 0
             for row in found:
                 key = [row[name] for name in expiry.keys]
-                gone = await session.run(delete, *values, *key)
-                if gone and expiry.table == "fairlane_jobs":
-                    await session.run("DELETE FROM fairlane_steps WHERE job_id = ?", *key)
-                deleted += gone
+                if expiry.table == "fairlane_jobs":
+                    deleted += await self._delete_job(session, delete, *values, *key)
+                else:
+                    deleted += await session.run(delete, *values, *key)
             return len(found), deleted
 
         return await self._transact(work)
+
+    async def _delete_job(self, session: Session, delete: str, *values: object) -> int:
+        """Delete a job with its steps if it still fits. Its id is the last value."""
+        gone = await session.run(delete, *values)
+        if gone:
+            await session.run("DELETE FROM fairlane_steps WHERE job_id = ?", values[-1])
+        return gone
 
     def delete_from(self, table: str) -> str:
         """Start a DELETE that calls its table ``x``."""

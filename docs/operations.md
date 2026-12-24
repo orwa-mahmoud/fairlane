@@ -143,8 +143,7 @@ they have ended. Do the same if it was interrupted: it goes on with what is left
 In code, `client.preview_tenant_deletion("acme")` counts and
 `client.delete_tenant("acme", actor="orla")` deletes. Repeat the call until `left` is 0. The
 `fairlane.audit` log of your application then records who deleted which tenant. The command keeps no
-such record, because the history goes too. A worker's report may name the tenant until
-the next one, which comes within seconds. The last report of a lost worker is deleted later.
+such record, because the history goes too.
 
 ## Upgrade
 

@@ -4,8 +4,8 @@ import asyncio
 
 import pytest
 
-from fairlane import Client, JobState, Worker
-from fairlane.errors import SchemaError, StoreError
+from fairlane import Client, JobState, TenantGuard, Worker
+from fairlane.errors import ConfigurationError, SchemaError, StoreError
 from fairlane.infrastructure.persistence import schema, sql_store
 from support.databases import Database
 from support.jobs import Message, registry, reply
@@ -20,6 +20,7 @@ TABLES = (
     "fairlane_schedules",
     "fairlane_tenants",
     "fairlane_workers",
+    "fairlane_worker_tenants",
     "fairlane_idempotency_keys",
 )
 
@@ -210,3 +211,14 @@ async def test_empty_database_is_reported_before_work_starts(database: Database)
     async with Client.connect(database.url) as client:
         with pytest.raises(SchemaError, match="fairlane migrate"):
             await Worker(client, registry, settings=own(client)).run()
+
+
+@pytest.mark.engine("sqlite", "mysql", "sqlserver")
+async def test_database_that_cannot_guard_rows_refuses_before_it_changes_anything(
+    database: Database,
+) -> None:
+    async with Client.connect(database.url) as client:
+        with pytest.raises(ConfigurationError, match="Only PostgreSQL"):
+            await client.migrate(guard=TenantGuard(user="app", setting="app.tenant"))
+        with pytest.raises(SchemaError, match="schema version 0"):
+            await client.check_schema()

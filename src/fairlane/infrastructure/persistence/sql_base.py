@@ -5,9 +5,13 @@ Statements use ``?`` for values. A tuple value fills an ``IN (?)`` list.
 
 from abc import ABC, abstractmethod
 from asyncio import sleep
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager
+from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
+from enum import Enum
+from functools import wraps
+from inspect import signature
 from typing import Any, ClassVar, Final, Protocol
 
 from fairlane import _jitter
@@ -29,6 +33,44 @@ KEY_WAIT_SECONDS: Final = 0.05
 
 It is for databases that cannot tell a key that is being saved from a lock held for a moment.
 """
+
+
+class Unsaid(Enum):
+    """The type of ``UNSAID``."""
+
+    UNSAID = "unsaid"
+
+
+UNSAID: Final = Unsaid.UNSAID
+"""Work that reads nothing of a tenant, or that does not say whose work it reads."""
+acting_tenant: Final[ContextVar[str | All | Unsaid | None]] = ContextVar(
+    "fairlane_acting_tenant", default=UNSAID
+)
+"""Whose work the present call is about, for a database that guards the rows of each tenant."""
+
+
+@contextmanager
+def acting_for(tenant: str | All | None) -> Iterator[None]:
+    """Say whose work the block is about. Its own transactions then name that tenant."""
+    token = acting_tenant.set(tenant)
+    try:
+        yield
+    finally:
+        acting_tenant.reset(token)
+
+
+def for_tenant[**P, T](
+    method: Callable[P, Coroutine[Any, Any, T]],
+) -> Callable[P, Coroutine[Any, Any, T]]:
+    """Let a method act for the tenant in its argument ``tenant``."""
+    parameters = signature(method)
+
+    @wraps(method)
+    async def acting(*args: P.args, **kwargs: P.kwargs) -> T:
+        with acting_for(parameters.bind(*args, **kwargs).arguments["tenant"]):
+            return await method(*args, **kwargs)
+
+    return acting
 
 
 class Session(Protocol):

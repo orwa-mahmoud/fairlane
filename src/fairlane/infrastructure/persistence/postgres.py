@@ -17,9 +17,10 @@ import asyncpg
 from asyncpg.pool import PoolConnectionProxy
 
 from fairlane import _jitter
-from fairlane.domain.jobs.entities import Job, JobEvent, JobState, JobSubmission
+from fairlane.domain.jobs.entities import ALL, All, Job, JobEvent, JobState, JobSubmission
 from fairlane.domain.jobs.operations import Access, Operation
 from fairlane.domain.jobs.ports import Clock, Settlement, WorkFilter
+from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.errors import (
     ConfigurationError,
     DuplicateRowError,
@@ -31,12 +32,16 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.candidate_queries import passed_over
 from fairlane.infrastructure.persistence.gate import ConnectionGate
+from fairlane.infrastructure.persistence.postgres_guard import keep_guards, settings_to_name
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import (
     KEY_WAIT_SECONDS,
+    UNSAID,
     Row,
     Session,
     Then,
+    acting_for,
+    acting_tenant,
     expand,
     micros,
     tenant_value,
@@ -233,9 +238,13 @@ class PostgresStore(SqlStore):
         "postgresql+asyncpg", in_transaction=lambda connection: connection.is_in_transaction()
     )
 
+    can_guard = True
+
     def __init__(self, pool: PostgresPool, *, clock: Clock | None = None) -> None:
         super().__init__(clock)
         self._pool = pool
+        self._to_name: tuple[str, ...] | None = None
+        """The settings that have to name the tenant, once they are known."""
 
     @property
     @override
@@ -300,7 +309,21 @@ class PostgresStore(SqlStore):
     async def _read(self) -> AsyncIterator[Session]:
         with _store_errors():
             async with self._pool.lend() as connection:
-                yield _Session(connection)
+                session = _Session(connection)
+                named = await self._settings_with_tenant(session)
+                if not named:
+                    yield session
+                    return
+                async with connection.transaction(isolation="read_committed"):
+                    await _name_tenant(session, named)
+                    yield session
+
+    @override
+    @asynccontextmanager
+    async def _read_queue(self) -> AsyncIterator[Session]:
+        with acting_for(ALL):
+            async with self._read() as session:
+                yield session
 
     @override
     @asynccontextmanager
@@ -310,7 +333,28 @@ class PostgresStore(SqlStore):
                 self._pool.lend(urgent=urgent) as connection,
                 connection.transaction(isolation="read_committed"),
             ):
-                yield _Session(connection)
+                session = _Session(connection)
+                await _name_tenant(session, await self._settings_with_tenant(session))
+                yield session
+
+    async def _settings_with_tenant(self, session: Session) -> Mapping[str, str]:
+        """Return what to set so that a guarded user sees the tenant that the call is about.
+
+        It is empty for a user who sees the rows without it.
+        """
+        tenant = acting_tenant.get()
+        if tenant is UNSAID:
+            return {}
+        if self._to_name is None:
+            self._to_name = await settings_to_name(session)
+        if not self._to_name:
+            return {}
+        if tenant is None or isinstance(tenant, All):
+            raise ConfigurationError(
+                "The database shows this user the work of one tenant at a time, so name the "
+                "tenant. Workers, and work for all tenants or without one, need another user."
+            )
+        return dict.fromkeys(self._to_name, tenant_value(tenant))
 
     @override
     def _names(self, names: Sequence[str]) -> object:
@@ -359,6 +403,22 @@ class PostgresStore(SqlStore):
                 "CREATE TABLE IF NOT EXISTS fairlane_schema (version INTEGER NOT NULL PRIMARY KEY)"
             )
             yield session
+
+    @override
+    async def _keep_guards(self, session: Session, guard: TenantGuard | None) -> None:
+        await keep_guards(session, guard)
+        self._to_name = None
+
+    @override
+    async def _delete_job(self, session: Session, delete: str, *values: object) -> int:
+        """Do it in one statement, in which the row rule of the steps still finds their job."""
+        statement = (
+            "WITH gone AS (",
+            delete,
+            " RETURNING x.id), steps AS (DELETE FROM fairlane_steps"
+            " WHERE job_id IN (SELECT id FROM gone)) SELECT id FROM gone",
+        )
+        return len(await session.rows("".join(statement), *values))
 
     @override
     async def _has_schema(self, session: Session) -> bool:
@@ -516,8 +576,16 @@ class _Session:
             await self._connection.executemany(text, rows)
 
 
+async def _name_tenant(session: Session, settings: Mapping[str, str]) -> None:
+    """Set the tenant until the transaction ends."""
+    for setting, tenant in settings.items():
+        await session.rows("SELECT set_config(?, ?, true)", setting, tenant)
+
+
 def _numbered(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
     """Write a statement and its values as PostgreSQL expects them."""
+    if not values:  # A name in it may hold a question mark.
+        return sql, []
     text, flat = expand(sql, values)
     return _placeholders(text), flat
 
@@ -553,6 +621,11 @@ def _store_errors() -> Iterator[None]:
         raise StoreBusyError("PostgreSQL could not serve the request in time.") from exc
     except TimeoutError as exc:
         raise StoreBusyError("No PostgreSQL connection was free or answered in time.") from exc
+    except asyncpg.InsufficientPrivilegeError as exc:
+        raise StoreError(
+            "PostgreSQL refused the operation. Its user lacks a right for it, or is guarded and "
+            "the transaction does not name the tenant of this work."
+        ) from exc
     except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
         name = type(exc).__name__
         raise StoreError(f"PostgreSQL could not complete the operation: {name}.") from exc

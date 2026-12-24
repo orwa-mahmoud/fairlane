@@ -52,7 +52,9 @@ from fairlane.domain.scheduling.limits import TenantLimits
 from fairlane.domain.scheduling.ports import Candidate
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.scheduling.tenants import Scope, TenantRule
+from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.errors import (
+    ConfigurationError,
     DuplicateRowError,
     FairlaneError,
     IdempotencyConflictError,
@@ -82,7 +84,9 @@ from fairlane.infrastructure.persistence.sql_base import (
     Row,
     Session,
     Then,
+    acting_for,
     demand,
+    for_tenant,
     instant,
     micros,
     repeated,
@@ -246,6 +250,8 @@ class SqlStore(
     waiting_tenants: ClassVar[str] = waiting_tenants()
     sqlalchemy_driver: ClassVar[SharedDriver | None] = None
     """The driver whose connection a SQLAlchemy session can share, when there is one."""
+    can_guard: ClassVar[bool] = False
+    """Whether the database can show a user the rows of one tenant only."""
 
     async def enqueue(
         self,
@@ -262,14 +268,19 @@ class SqlStore(
             lend = self._write_once
         elif not wait_for_key:
             lend = self._write_at_once
-        return await repeated(lend, lambda session: self._enqueue(session, submission, keep_key))
+        with acting_for(submission.tenant):
+            return await repeated(
+                lend, lambda session: self._enqueue(session, submission, keep_key)
+            )
 
+    @for_tenant
     async def get(self, job_id: str, *, tenant: str | None) -> Job | None:
         async with self._read() as session:
             rows = await self._job_rows(session, job_id, tenant)
             jobs = await self._as_jobs(session, rows)
         return jobs[0] if jobs else None
 
+    @for_tenant
     async def find(self, kind: str, idempotency_key: str, *, tenant: str | None) -> Job | None:
         async with self._read() as session:
             rows = await session.rows(
@@ -552,6 +563,7 @@ class SqlStore(
         check = _unchanged(generation, JobState.UNCERTAIN, target)
         return await self._act(job_id, tenant, check, change, connection)
 
+    @for_tenant
     async def history(
         self, job_id: str, *, tenant: str | None, connection: object | None = None
     ) -> Sequence[HistoryEntry]:
@@ -639,7 +651,11 @@ class SqlStore(
 
         await self._transact(work)
 
-    async def migrate(self) -> None:
+    async def migrate(self, guard: TenantGuard | None = None) -> None:
+        if guard is not None and not self.can_guard:
+            raise ConfigurationError(
+                "Only PostgreSQL can guard the rows of each tenant. Run migrate without the guard."
+            )
         await self._prepare_database()
         async with self._migrating() as session:
             current = await self._schema_version(session)
@@ -649,6 +665,10 @@ class SqlStore(
                 for statement in statements(version, self.types):
                     await self._change_schema(session, statement)
                 await self._record_version(session, version)
+            await self._keep_guards(session, guard)
+
+    async def _keep_guards(self, session: Session, guard: TenantGuard | None) -> None:
+        """Complete the row rules of every guarded user, if the database has such rules."""
 
     @abstractmethod
     async def operate[ResultT](
@@ -697,9 +717,11 @@ class SqlStore(
             )
             return await self._as_jobs(session, rows)
 
-        blockers = await self._look(work)
+        with acting_for(job.submission.tenant):
+            blockers = await self._look(work)
         return blockers[0] if blockers and blockers[0].id != job.id else None
 
+    @for_tenant
     async def running_of(self, tenant: str | None) -> Mapping[str, Resources]:
         statement = "".join((_RUNNING_OF_TENANTS, _BY_SCOPE))
         async with self._read() as session:
@@ -1028,6 +1050,7 @@ class SqlStore(
             raise LeaseLostError(job.id)
         return now
 
+    @for_tenant
     async def _act(
         self,
         job_id: str,

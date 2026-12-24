@@ -50,6 +50,58 @@ Fairlane never repeats it for you.
 On MySQL, changing a job in your transaction also uses one of the client's
 own connections for a moment. If the client shares your pool, leave room for it.
 
+## Let PostgreSQL keep tenants apart
+
+Every call of the client names its tenant, and your own SQL on the `fairlane_` tables has to do the
+same. PostgreSQL can check it: a guarded database user sees and changes only the rows of the tenant
+that its transaction names. This is off by default, and other databases refuse it.
+
+Create the user yourself, and give it its rights after the first `migrate`:
+
+```sql
+CREATE ROLE app LOGIN PASSWORD '...';
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app;
+```
+
+Then turn on the guard, with the user that owns the tables. `app.tenant` is a setting whose name you
+choose:
+
+```sh
+fairlane migrate --guard-user app --guard-setting app.tenant
+```
+
+In code it is `client.migrate(guard=TenantGuard(user="app", setting="app.tenant"))`. The guard stays
+in force, and every later `migrate` adds it to new tables without the option. Several users can be
+guarded, each with a call of its own. Restart the application afterwards, because a client looks up
+only once whether its user is guarded.
+
+The guarded user must not own the tables, be a superuser or have `BYPASSRLS`, because PostgreSQL does
+not guard those. `migrate` refuses such a user.
+
+**In your own transactions, name the tenant each time.** It then ends with the transaction:
+
+```python
+async with connection.transaction():
+    await connection.execute("SELECT set_config('app.tenant', $1, true)", "acme")
+    await client.enqueue(confirm, Order(1), tenant="acme", connection=connection)
+```
+
+A job for another tenant is refused. Calls without `connection` need nothing: the client names the
+tenant that you give it.
+
+**What a transaction without a tenant sees** is your choice:
+
+| | Nothing (default) | Every tenant, with `--unset-means-all` |
+| --- | --- | --- |
+| A forgotten tenant | shows no rows | shows the rows of all tenants |
+| Workers | need another user | can use the same user |
+| `tenant=ALL`, jobs without a tenant, `client.changes()` | need another user | work |
+
+By default, run the workers and the admin page as a second user with the same rights and no guard. A worker with the guarded user stops at its start and says so.
+
+To end the guard, drop the policies whose names start with `fairlane_guard_` on every table.
+
 ## SQLite
 
 One file, on a local disk, for processes on one host. It uses write-ahead logging, so there are two

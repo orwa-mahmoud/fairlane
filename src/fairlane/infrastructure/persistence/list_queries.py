@@ -13,6 +13,8 @@ from fairlane.infrastructure.persistence.sql_base import (
     Row,
     Session,
     SqlBase,
+    acting_for,
+    for_tenant,
     micros,
     only,
     starting_with,
@@ -96,15 +98,23 @@ class ListQueries(SqlBase):
             newest = sorted(rows, key=lambda row: row["sequence"], reverse=True)
             return await self._as_jobs(session, newest[: query.limit])
 
-        return await self._look(work)
+        with acting_for(query.tenant):
+            return await self._look(work)
 
-    async def span(self, since: datetime | None, until: datetime | None) -> tuple[int, int]:
+    @for_tenant
+    async def span(
+        self, since: datetime | None, until: datetime | None, *, tenant: str | All | None
+    ) -> tuple[int, int]:
         """Return the places in the queue between which the jobs of a time are."""
         return await self._look(lambda session: self._span(session, since, until))
 
     async def page(self, wanted: PageQuery) -> JobPage:
+        with acting_for(wanted.jobs.tenant):
+            return await self._page(wanted)
+
+    async def _page(self, wanted: PageQuery) -> JobPage:
         query = wanted.jobs
-        after, before = await self.span(query.since, query.until)
+        after, before = await self.span(query.since, query.until, tenant=query.tenant)
         reached = None
         if query.job_id is None and query.without_index:
             found, after, before, reached = await self._search(wanted, after, before)
@@ -338,6 +348,7 @@ class ListQueries(SqlBase):
                 low = max(low, job["sequence"])
         return low, high
 
+    @for_tenant
     async def counts(
         self,
         *,
@@ -371,6 +382,7 @@ class ListQueries(SqlBase):
 
         return {states[row["place"]]: row["jobs"] for row in await self._look(work)}
 
+    @for_tenant
     async def activity(
         self, *, tenant: str | All | None, owner: str | None, stop_at: int
     ) -> Sequence[Activity]:

@@ -10,7 +10,7 @@ from fairlane.domain.jobs.entities import Job, JobState, validate_name
 from fairlane.domain.jobs.ports import OperatorAction
 from fairlane.domain.jobs.retention import TenantDeletion
 from fairlane.errors import InvalidTransitionError, JobNotFoundError
-from fairlane.infrastructure.persistence.sql_base import Row, Session, SqlBase
+from fairlane.infrastructure.persistence.sql_base import Row, Session, SqlBase, for_tenant
 
 ROWS_PER_TRANSACTION: Final = 200
 
@@ -61,6 +61,7 @@ class TenantQueries(SqlBase):
     async def _remember_tenant(self, session: Session, tenant: str, lane: str) -> None:
         """Insert a tenant and lane that have no row yet."""
 
+    @for_tenant
     async def preview_tenant_deletion(self, tenant: str) -> TenantDeletion:
         validate_name("tenant", tenant)
         counts: dict[str, int] = {}
@@ -71,6 +72,7 @@ class TenantQueries(SqlBase):
             counts[name] = rows[0]["found"]
         return TenantDeletion(**counts)
 
+    @for_tenant
     async def delete_tenant(self, tenant: str, *, action: OperatorAction) -> TenantDeletion:
         validate_name("tenant", tenant)
         # Schedules go first, because they submit new jobs. The jobs that wait go before the
@@ -201,7 +203,7 @@ class TenantQueries(SqlBase):
         return deleted
 
     async def _forget_tenant(self, tenant: str) -> int:
-        """Forget the tenant's turns unless it still has jobs, and return how many those are."""
+        """Forget its limits, and its turns unless it still has jobs. Return how many those are."""
         delete = " ".join(
             (
                 self.delete_from("fairlane_tenants"),
@@ -212,6 +214,7 @@ class TenantQueries(SqlBase):
 
         async def forget(session: Session) -> None:
             await session.run(delete, tenant)
+            await session.run("DELETE FROM fairlane_worker_tenants WHERE tenant = ?", tenant)
 
         async def count(session: Session) -> int:
             lanes = await session.rows(

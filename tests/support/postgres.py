@@ -1,6 +1,8 @@
 """A schema of its own in a PostgreSQL database set aside for tests."""
 
 from typing import Any, override
+from urllib.parse import urlsplit, urlunsplit
+from uuid import uuid4
 
 import asyncpg
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -43,6 +45,22 @@ class PostgresDatabase(Database):
         return create_async_engine(
             "postgresql+asyncpg://", async_creator=lambda: asyncpg.connect(self.url)
         )
+
+    async def create_user(self, name: str) -> str:
+        """Create a user with an application's rights on the tables, and return its URL."""
+        password = uuid4().hex
+        await self._administer(
+            f"CREATE ROLE {name} LOGIN PASSWORD '{password}';"
+            f'GRANT USAGE ON SCHEMA "{self.schema}" TO {name};'
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES"
+            f' IN SCHEMA "{self.schema}" TO {name}'
+        )
+        parts = urlsplit(self.url)
+        server = parts.netloc.rpartition("@")[2]
+        return urlunsplit(parts._replace(netloc=f"{name}:{password}@{server}"))
+
+    async def drop_user(self, name: str) -> None:
+        await self._administer(f"DROP OWNED BY {name}; DROP ROLE {name}")
 
     async def _administer(self, sql: str) -> None:
         connection = await asyncpg.connect(self._server_url)

@@ -431,7 +431,7 @@ async def _wanted_jobs(call: Call, limit: int) -> tuple[Sequence[Job], int | Non
     if job_id is not None or (kind is None and error is None and error_code is None):
         jobs = await search(before=before, limit=limit)
         return jobs, jobs[-1].sequence if len(jobs) == limit else None
-    first, end = await call.client.store.span(since, until)
+    first, end = await call.client.store.span(since, until, tenant=whose.tenant)
     before = end if before is None else min(before, end)
     ends_at = time.monotonic() + SEARCH_SECONDS
     found: list[Job] = []
