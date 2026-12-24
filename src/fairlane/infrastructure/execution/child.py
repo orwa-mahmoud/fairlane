@@ -108,7 +108,7 @@ def _run(connection: Pipe, definition: JobDefinition[Any, Any], job: Run, max_by
         payload = definition.payloads.decode(job.payload)
         value = definition.compute_handler(context, payload)
         return Done(result=definition.results.encode(value, max_bytes=max_bytes))
-    except Exception as exc:
+    except (Exception, SystemExit) as exc:
         trace = _end_of(traceback.format_exc(), max_bytes)
         return Done(failure=describe(exc), traceback=trace)
 

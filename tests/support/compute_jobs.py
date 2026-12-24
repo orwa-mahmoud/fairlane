@@ -4,6 +4,7 @@ import asyncio
 import os
 import sqlite3
 import stat
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -131,6 +132,12 @@ def crash(context: ComputeContext, order: Order) -> None:
 @jobs.job("refuse", Order, profile=Profile.COMPUTE)
 def refuse(context: ComputeContext, order: Order) -> None:
     raise JobFailedError("page 3 is damaged", code="PAGE_DAMAGED", retry=False)
+
+
+@jobs.job("leave", Order, profile=Profile.COMPUTE, max_attempts=1)
+def leave(context: ComputeContext, order: Order) -> None:
+    """End as a library does that was written for the command line."""
+    sys.exit(order.number)
 
 
 @jobs.job("misread", Order, profile=Profile.COMPUTE, max_attempts=1)
