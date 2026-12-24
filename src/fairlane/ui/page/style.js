@@ -383,7 +383,7 @@ dialog form > h2 { margin-top: 1.25rem; margin-bottom: -0.375rem; }
 dialog form > p:not(.notice) { color: var(--_quiet); text-wrap: pretty; }
 dialog footer { display: flex; justify-content: end; gap: 0.5rem; margin: 0.375rem 0 0; padding: 0.75rem 1.25rem;
   border-top: 1px solid var(--_line); background: color-mix(in oklab, var(--_page) 55%, var(--_panel)); }
-.wide, .periods label { display: grid; gap: 0.3125rem; }
+.wide, .periods label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.3125rem; }
 :is(.wide, .periods) span { font-weight: 500; }
 .choices { display: grid; border: 1px solid var(--_line); border-radius: var(--_radius); overflow: hidden; }
 .choices label { display: flex; gap: 0.75rem; padding: 0.625rem 0.75rem; cursor: pointer; }
@@ -499,7 +499,10 @@ dialog .coming.wrong { color: var(--_bad); }
 }
 @media (pointer: coarse) {
   button, input:not([type="checkbox"], [type="radio"]) { min-height: 2.75rem !important; }
-  input { font-size: 1rem; }
+  /* Phones zoom in on a field with smaller text. */
+  :is(select, input:not([type="checkbox"], [type="radio"])) { font-size: 1rem; }
+  .recurrence { grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); }
+  .recurrence > .wide:first-child { grid-column: 1 / -1; }
   :is(.kind, .copy) { min-height: 0 !important; }
 }
 @media (prefers-reduced-motion: reduce) {
