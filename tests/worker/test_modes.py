@@ -184,3 +184,11 @@ async def test_worker_says_once_how_many_processes_it_may_start(
     lines = [line for line in caplog.messages if "FAIRLANE_COMPUTE_MAX" in line]
     assert len(lines) == told
     assert all("60 processes" in line for line in lines)
+
+
+async def test_worker_without_any_handler_says_so(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with running(client, JobRegistry()) as worker:
+        await eventually(lambda: bool(caplog.records))
+    assert [worker.name in record.getMessage() for record in caplog.records] == [True]

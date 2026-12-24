@@ -107,6 +107,7 @@ class Worker:
             executors=executors,
         )
         self._warn_of_jobs_too_large(registry)
+        self._has_handlers = bool(registry.options)
         self._running = False
 
     @property
@@ -167,6 +168,12 @@ class Worker:
                 "Worker %s has no handler for %s and leaves these jobs to other workers.",
                 self.name,
                 ", ".join(self._without_handler),
+            )
+        if not self._has_handlers:
+            logger.warning(
+                "Worker %s has no handler at all, so it runs no job. Import the modules of your "
+                "handlers where the job registry is loaded.",
+                self.name,
             )
         counts_jobs = self._capacity.mode is Mode.FIFO
         if self._processes and counts_jobs and self._capacity.compute_most is None:
