@@ -163,23 +163,30 @@ class WorkerRunner:
         self._signal.wake()
 
     async def run(self) -> None:
-        """Work until stopped, then drain. Nothing is touched when the schema does not fit."""
+        """Work until stopped, then drain. Nothing is touched when the schema does not fit.
+
+        An error that nobody expected, also one in the background, ends the worker and is raised.
+        """
         await self._store.check_schema()
         self._events.start()
         background: list[asyncio.Task[Any]] = []
         try:
             await self._report()
-            background += [
+            needed = [
                 asyncio.create_task(self._keep_reporting()),
                 asyncio.create_task(self._leases.run()),
                 asyncio.create_task(self._progress.run()),
-                asyncio.create_task(self._store.listen(self._signal.wake)),
             ]
+            for task in needed:
+                task.add_done_callback(lambda _: self._signal.wake())
+            background += [*needed, asyncio.create_task(self._hear(self._store.listen))]
             if self._transport is not None:
-                background.append(asyncio.create_task(self._transport.listen(self._signal.wake)))
+                background.append(asyncio.create_task(self._hear(self._transport.listen)))
             while not self.stopping:
                 await self._signal.wait(await self._round())
+                _raise_failure(needed)
             await self._drain()
+            _raise_failure(needed)
         finally:
             self.stopping = True  # Also when it is cancelled: a job that ends lets no other start.
             if self._scheduling is not None:
@@ -194,6 +201,15 @@ class WorkerRunner:
                 await executor.close()
             await self._sign_off()
             await self._events.close()
+
+    async def _hear(self, listen: Callable[[Callable[[], None]], Awaitable[None]]) -> None:
+        """Listen for new work. A worker finds it without that too, only later."""
+        try:
+            await listen(self._signal.wake)
+        except Exception:
+            logger.exception(
+                "Worker %s cannot listen for new work any more. Polling goes on.", self.name
+            )
 
     async def _keep_reporting(self) -> None:
         while True:
@@ -600,6 +616,13 @@ def _settlement_when_stopped(reason: StopReason, context: JobContext) -> Settlem
     if reason is StopReason.CANCELLED:
         return Settlement(state=JobState.CANCELLED)
     return Settlement(state=JobState.WAITING)
+
+
+def _raise_failure(endless: Sequence[asyncio.Task[None]]) -> None:
+    """Raise the error that ended a task which only an error can end."""
+    for task in endless:
+        if task.done():
+            task.result()
 
 
 def _cancel(task: asyncio.Task[Any]) -> None:
