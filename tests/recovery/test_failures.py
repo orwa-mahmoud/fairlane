@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from enum import StrEnum
 from typing import Any
@@ -103,6 +104,26 @@ async def test_error_that_a_retry_cannot_fix_fails_at_once(client: Client) -> No
         submitted = await client.enqueue(task, Message("a"), tenant="acme")
         job = await finished(client, submitted.job_id)
     assert (job.state, job.attempts) == (JobState.FAILED, 1)
+
+
+async def await_cancelled_task(context: JobContext) -> None:
+    fetching = asyncio.create_task(asyncio.Event().wait())
+    fetching.cancel()
+    await fetching
+
+
+async def exit_the_program(context: JobContext) -> None:
+    sys.exit("usage: convert FILE")
+
+
+@pytest.mark.parametrize("end", [await_cancelled_task, exit_the_program])
+async def test_handler_that_ends_itself_uses_up_its_attempts(client: Client, end: Handler) -> None:
+    jobs = JobRegistry()
+    task = define(jobs, end, attempts=2)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.FAILED, 2)
 
 
 NOT_TEXT: Any = 429
