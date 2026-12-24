@@ -854,6 +854,8 @@ export class FairlaneUi extends Element {
   _wentBack = () => {
     const shown = write(new URL(location.href), this._shown()).href;
     if (shown === location.href) return;
+    // An answer that is being carried out still has to tell how it went.
+    if (!this._busy && !this._question?.many?.running) this._dropQuestion();
     this._restore();
     this.reload();
   };
