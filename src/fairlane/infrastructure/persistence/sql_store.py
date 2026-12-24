@@ -42,19 +42,15 @@ from fairlane.domain.jobs.ports import (
     PoolUsage,
     RunNow,
     Settlement,
-    Step,
     Submitted,
 )
-from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.errors import (
-    ConfigurationError,
     FairlaneError,
     IdempotencyConflictError,
     InvalidTransitionError,
     JobNotFoundError,
     JobRunningError,
     LeaseLostError,
-    SchemaError,
     StaleJobError,
     StoreConflictError,
 )
@@ -69,13 +65,10 @@ from fairlane.infrastructure.persistence.locking import (
 from fairlane.infrastructure.persistence.retention_queries import RetentionQueries
 from fairlane.infrastructure.persistence.schedule_queries import ScheduleQueries
 from fairlane.infrastructure.persistence.schema import (
-    SCHEMA_VERSION,
-    WORKS_WITH,
-    TypeNames,
     from_micros,
-    statements,
     to_micros,
 )
+from fairlane.infrastructure.persistence.schema_queries import SchemaQueries
 from fairlane.infrastructure.persistence.sql_base import (
     Row,
     Session,
@@ -92,7 +85,8 @@ from fairlane.infrastructure.persistence.sqlalchemy_connection import (
     SharedDriver,
     driver_connection,
 )
-from fairlane.infrastructure.persistence.stored_jobs import stored_job
+from fairlane.infrastructure.persistence.step_queries import StepQueries
+from fairlane.infrastructure.persistence.stored_jobs import fence, stored_job
 from fairlane.infrastructure.persistence.tenant_queries import TenantQueries
 from fairlane.infrastructure.persistence.worker_queries import WorkerQueries
 
@@ -126,16 +120,15 @@ class SqlStore(
     TenantQueries,
     WorkerQueries,
     ChangeQueries,
+    StepQueries,
+    SchemaQueries,
 ):
     """Job storage over any database that provides sessions."""
 
-    types: ClassVar[TypeNames]
     held_jobs: ClassVar[str] = held_jobs()
     lost_job: ClassVar[str] = lost_job()
     sqlalchemy_driver: ClassVar[SharedDriver | None] = None
     """The driver whose connection a SQLAlchemy session can share, when there is one."""
-    can_guard: ClassVar[bool] = False
-    """Whether the database can show a user the rows of one tenant only."""
 
     async def enqueue(
         self,
@@ -407,83 +400,6 @@ class SqlStore(
             for row in rows
         ]
 
-    async def step(self, job: Job, name: str) -> Step | None:
-        async with self._read() as session:
-            rows = await session.rows(
-                "SELECT finished_at, result FROM fairlane_steps WHERE job_id = ? AND name = ?",
-                job.id,
-                name,
-            )
-        return (
-            Step(done=rows[0]["finished_at"] is not None, result=rows[0]["result"])
-            if rows
-            else None
-        )
-
-    async def start_step(self, job: Job, name: str) -> None:
-        async def work(session: Session) -> None:
-            now = await self._hold_lease(session, job)
-            await session.run(
-                "INSERT INTO fairlane_steps (job_id, name, started_at) VALUES (?, ?, ?)",
-                job.id,
-                name,
-                now,
-            )
-
-        await self._transact(work)
-
-    async def finish_step(self, job: Job, name: str, result: str) -> None:
-        async def work(session: Session) -> None:
-            now = await self._hold_lease(session, job)
-            updated = await session.run(
-                "UPDATE fairlane_steps SET finished_at = ?, result = ?"
-                " WHERE job_id = ? AND name = ?",
-                now,
-                result,
-                job.id,
-                name,
-            )
-            if not updated:
-                await session.run(
-                    "INSERT INTO fairlane_steps (job_id, name, started_at, finished_at, result)"
-                    " VALUES (?, ?, ?, ?, ?)",
-                    job.id,
-                    name,
-                    now,
-                    now,
-                    result,
-                )
-
-        await self._transact(work)
-
-    async def clear_step(self, job: Job, name: str) -> None:
-        async def work(session: Session) -> None:
-            await self._hold_lease(session, job)
-            await session.run(
-                "DELETE FROM fairlane_steps WHERE job_id = ? AND name = ?", job.id, name
-            )
-
-        await self._transact(work)
-
-    async def migrate(self, guard: TenantGuard | None = None) -> None:
-        if guard is not None and not self.can_guard:
-            raise ConfigurationError(
-                "Only PostgreSQL can guard the rows of each tenant. Run migrate without the guard."
-            )
-        await self._prepare_database()
-        async with self._migrating() as session:
-            current = await self._schema_version(session)
-            if current > SCHEMA_VERSION:
-                await self._require_support(session, current)
-            for version in range(current + 1, SCHEMA_VERSION + 1):
-                for statement in statements(version, self.types):
-                    await self._change_schema(session, statement)
-                await self._record_version(session, version)
-            await self._keep_guards(session, guard)
-
-    async def _keep_guards(self, session: Session, guard: TenantGuard | None) -> None:
-        """Complete the row rules of every guarded user, if the database has such rules."""
-
     @abstractmethod
     async def operate[ResultT](
         self,
@@ -540,58 +456,6 @@ class SqlStore(
 
     @abstractmethod
     async def listen(self, wake: Callable[[], None]) -> None: ...
-
-    @abstractmethod
-    async def _prepare_database(self) -> None:
-        """Change settings that must precede the first migration."""
-
-    @abstractmethod
-    def _migrating(self) -> AbstractAsyncContextManager[Session]:
-        """Lend a connection while no other process can migrate the same tables.
-
-        The version table exists. Where the database allows it, everything is one transaction.
-        """
-
-    async def check_schema(self) -> None:
-        async with self._read() as session:
-            exists = await self._has_schema(session)
-            current = await self._schema_version(session) if exists else 0
-            if current < SCHEMA_VERSION:
-                raise SchemaError(current, SCHEMA_VERSION)
-            if current > SCHEMA_VERSION:
-                await self._require_support(session, current)
-
-    async def _require_support(self, session: Session, current: int) -> None:
-        """Raise ``SchemaError`` unless every later change to the tables allows this release."""
-        rows = await session.rows(
-            "SELECT MAX(COALESCE(works_with, version)) AS oldest FROM fairlane_schema"
-            " WHERE version > ?",
-            SCHEMA_VERSION,
-        )
-        oldest: int = rows[0]["oldest"]
-        if oldest > SCHEMA_VERSION:
-            raise SchemaError(current, SCHEMA_VERSION, oldest=oldest)
-
-    @abstractmethod
-    async def _has_schema(self, session: Session) -> bool:
-        """Tell whether the version table exists."""
-
-    async def _schema_version(self, session: Session) -> int:
-        rows = await session.rows("SELECT MAX(version) AS version FROM fairlane_schema")
-        return rows[0]["version"] or 0
-
-    async def _record_version(self, session: Session, version: int) -> None:
-        if version < min(WORKS_WITH):  # The table has no place for it yet.
-            await session.run("INSERT INTO fairlane_schema (version) VALUES (?)", version)
-            return
-        await session.run(
-            "INSERT INTO fairlane_schema (version, works_with) VALUES (?, ?)",
-            version,
-            WORKS_WITH[version],
-        )
-
-    async def _change_schema(self, session: Session, statement: str) -> None:
-        await session.run(statement)
 
     @abstractmethod
     async def _announce(self, session: Session) -> None:
@@ -704,20 +568,6 @@ class SqlStore(
         await self._end_attempts(session, [(job, ended)], now)
         return ended.state
 
-    async def _hold_lease(self, session: Session, job: Job) -> int:
-        """Lock the job's row for a worker that still owns it, and return the time."""
-        now = await self._now(session)
-        held = await session.run(
-            "UPDATE fairlane_jobs SET revision = revision + 1 WHERE id = ?"
-            " AND state = 'running' AND lease_owner = ? AND generation = ?"
-            " AND lease_expires_at > ?",
-            *fence(job),
-            now,
-        )
-        if not held:
-            raise LeaseLostError(job.id)
-        return now
-
     @for_tenant
     async def _act(
         self,
@@ -783,12 +633,6 @@ class SqlStore(
     ) -> list[Row]:
         statement = "".join(("SELECT * FROM fairlane_jobs WHERE id = ? AND tenant = ?", lock))
         return await session.rows(statement, job_id, tenant_value(tenant))
-
-    async def _unfinished_steps(self, session: Session, job_id: str) -> list[str]:
-        rows = await session.rows(
-            "SELECT name FROM fairlane_steps WHERE job_id = ? AND finished_at IS NULL", job_id
-        )
-        return [row["name"] for row in rows]
 
     async def _end_attempts(
         self, session: Session, endings: Sequence[tuple[Job, "_Ended"]], now: int
@@ -960,13 +804,6 @@ def _unchanged(generation: int, state: JobState, target: JobState) -> _Check:
             raise InvalidTransitionError(job.state, target)
 
     return check
-
-
-def fence(job: Job) -> tuple[str, str, int]:
-    """Identify one attempt: the job, its owner and the generation of its lease."""
-    if job.lease is None:
-        raise LeaseLostError(job.id)
-    return job.id, job.lease.owner, job.lease.generation
 
 
 def _ended(job: Job, settlement: Settlement, now: int, *, cancelled: bool) -> _Ended:

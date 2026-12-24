@@ -61,9 +61,9 @@ from fairlane.infrastructure.persistence.sql_store import (
     HISTORY,
     SqlStore,
     as_text,
-    fence,
 )
 from fairlane.infrastructure.persistence.sqlalchemy_connection import SharedDriver
+from fairlane.infrastructure.persistence.stored_jobs import fence
 
 type Connection = asyncpg.Connection[Any] | PoolConnectionProxy[Any]
 
