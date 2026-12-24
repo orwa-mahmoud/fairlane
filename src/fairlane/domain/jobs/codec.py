@@ -186,6 +186,12 @@ def _optional(arguments: tuple[Any, ...], parents: tuple[type, ...]) -> _Shape:
 
 
 def _literal(choices: tuple[Any, ...]) -> _Shape:
+    if any(type(choice) not in (str, int, bool, NoneType) for choice in choices):
+        raise ConfigurationError(
+            "The values of a Literal must be text, whole numbers, booleans or None. For members of "
+            "an enum, use the enum as the type."
+        )
+
     def check(value: Any, path: str) -> Any:
         if not any(type(value) is type(choice) and value == choice for choice in choices):
             raise _wrong(path, "one of the allowed values")

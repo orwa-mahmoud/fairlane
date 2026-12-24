@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -146,6 +146,15 @@ def test_unsupported_payload_type_fails_at_registration() -> None:
 
     with pytest.raises(ConfigurationError, match="object"):
         JobRegistry().job("unsafe", Unsafe)(handle)
+
+
+def test_literal_that_no_worker_could_read_back_fails_at_registration() -> None:
+    @dataclass
+    class Message:
+        channel: Literal[Channel.CHAT]
+
+    with pytest.raises(ConfigurationError, match="Literal"):
+        Codec(Message)
 
 
 def test_unknown_kind_and_version_say_what_is_handled() -> None:
