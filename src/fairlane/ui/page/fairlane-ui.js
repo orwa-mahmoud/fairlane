@@ -1184,16 +1184,18 @@ export class FairlaneUi extends Element {
 
   /** Count first, and delete only after the numbers were seen. */
   async _cleanUp(/** @type {Question} */ question) {
+    const { periods } = question;
     const seen = question.found !== undefined;
     const found = await this._request(seen ? "clean-up" : "clean-up/preview", {
       query: this._whose(),
-      body: question.periods,
+      body: periods,
     });
     const text =
       `${number(found.succeeded + found.failed)} jobs, ${number(found.history)} entries of ` +
       `history and ${number(found.keys)} idempotency keys`;
     if (seen) return `Deleted ${text}.`;
-    question.found = `This deletes ${text}.`;
+    // Numbers that were changed since then have not been counted.
+    if (question.periods === periods) question.found = `This deletes ${text}.`;
     return undefined;
   }
 
