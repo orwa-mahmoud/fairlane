@@ -6,7 +6,6 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
-from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -21,9 +20,9 @@ from fairlane import (
     Worker,
 )
 from fairlane.domain.jobs.entities import JobSubmission
-from fairlane.domain.jobs.ports import ReadyWork, WorkFilter
 from fairlane.domain.scheduling.resources import Dimension, Resources
 from fairlane.domain.scheduling.tenants import TenantRules
+from fairlane.domain.workers import WorkerReport
 from fairlane.errors import ConfigurationError
 from support.databases import Database
 from support.jobs import Message
@@ -269,6 +268,33 @@ async def test_a_job_larger_than_its_tenant_may_use_is_explained_and_hides_nothi
         await until(is_explained)
 
 
+async def test_a_limit_stays_the_reason_while_the_worker_looks_at_the_queue(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rules are asked for again in each look, and a report may be written in the middle."""
+    site, looking, reported = Site(), Counter[str](), set[str]()
+    report = client.store.report_worker
+
+    async def never_ready(*_: Any, **__: Any) -> Any:
+        looking["workers"] += 1
+        await asyncio.Event().wait()
+
+    async def report_worker(said: WorkerReport, **options: Any) -> None:
+        both_look = looking["workers"] == 2
+        await report(said, **options)
+        if both_look:
+            reported.add(said.name)
+
+    async with two_workers(client, site, lambda _: TenantRule(jobs=1), **BY_NUMBER):
+        [_, waiting] = await submit(client, "plain", "acme", 2)
+        await eventually(lambda: site.running["acme"] == 1)
+        monkeypatch.setattr(client.store, "ready", never_ready)
+        monkeypatch.setattr(client.store, "report_worker", report_worker)
+        await eventually(lambda: len(reported) == 2)
+        why = await client.explain(waiting, tenant="acme")
+    assert why.reason is WaitReason.TENANT_LIMIT
+
+
 async def test_a_new_plan_counts_from_the_next_start(client: Client) -> None:
     site = Site()
     plan = {"acme": TenantRule(jobs=4)}
@@ -338,46 +364,3 @@ def test_a_rule_that_cannot_be_kept_is_refused(client: Client) -> None:
 def test_a_limit_that_would_let_nothing_run_is_refused(wrong: dict[str, Any]) -> None:
     with pytest.raises(ConfigurationError, match="at least 1"):
         TenantRule(**wrong)
-
-
-async def test_limits_stay_known_to_operators_while_a_worker_looks_for_jobs(
-    client: Client, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """On a slow database a worker reports its state in the middle of a look."""
-    site = Site()
-    (large,) = await submit(client, "large", "acme")
-    read, may_look, looking = client.store.ready, asyncio.Event(), asyncio.Event()
-    may_look.set()
-
-    async def slowly(work: WorkFilter, *, room: int = 1) -> ReadyWork:
-        if not may_look.is_set():
-            looking.set()
-            await may_look.wait()
-        return await read(work, room=room)
-
-    async def reason() -> WaitReason | None:
-        return (await client.explain(large, tenant="acme")).reason
-
-    async def told_apart() -> bool:
-        return await reason() is WaitReason.OVER_TENANT_LIMIT
-
-    def plan(tenant: str | None) -> TenantRule:
-        return TenantRule(cpu_millicores=1000)
-
-    monkeypatch.setattr(client.store, "ready", slowly)
-    async with two_workers(client, site, plan, **BY_SIZE):
-        await until(told_apart)
-        may_look.clear()
-        await looking.wait()
-        before = {worker.report.name: worker.seen_at for worker in await client.store.workers()}
-
-        async def all_reported_twice() -> bool:
-            workers = await client.store.workers()
-            return all(
-                worker.seen_at > before[worker.report.name] + timedelta(seconds=0.1)
-                for worker in workers
-            )
-
-        await until(all_reported_twice)
-        assert await told_apart()
-        may_look.set()
