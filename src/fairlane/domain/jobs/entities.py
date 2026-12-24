@@ -89,6 +89,8 @@ class JobEvent(StrEnum):
     """An operator decided what an uncertain outcome was."""
     RUN_BY_HAND = "run_by_hand"
     """An operator ran a schedule's job outside its times."""
+    RUN_NOW = "run_now"
+    """An operator moved the time of a delayed job to now."""
 
 
 class Resolution(StrEnum):

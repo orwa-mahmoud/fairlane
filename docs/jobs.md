@@ -79,7 +79,9 @@ await client.enqueue(
 - **`ordering_key`** runs the tenant's jobs with that key one at a time, in order. A retry keeps its
   place. A failed or cancelled job lets the next one go, and an uncertain one blocks until it is
   resolved. A job for later joins the order when it becomes due.
-- **`due_at`** needs a time zone.
+- **`due_at`** needs a time zone. `client.run_now(job_id, tenant="acme", actor="orla")` runs the job
+  before that time, and `context.scheduled_for` still holds the time you asked for. `changed` in the
+  answer is false if the job had already started or ended.
 - **`correlation_id`** appears in events and audit records.
 
 ## Submit inside your own transaction
@@ -134,8 +136,9 @@ committed, and a new one if it rolled back.
 - **SQLite** has one writer at a time and does not say what it writes. The error therefore comes
   whenever another connection keeps writing, whatever its key. If your transaction has read data that
   has changed since, SQLite no longer lets it write: you get `StoreBusyError` and start it again.
-`cancel`, `retry`, `resolve` and `run_schedule` take your connection too. An order and its waiting
-job then go together:
+
+`cancel`, `run_now`, `retry`, `resolve` and `run_schedule` take your connection too. An order and
+its waiting job then go together:
 
 ```python
 async with connection.transaction():
@@ -146,7 +149,7 @@ client.wake()
 
 No worker starts the job while your transaction is open. If you roll back, nothing has happened to
 it. Call `client.wake()` after the commit on every database: the `fairlane.audit` log then records
-the cancel, retry or resolve, once the database confirms the commit.
+the cancel, run now, retry or resolve, once the database confirms the commit.
 
 A running job is not cancelled this way, because your open transaction would keep its worker from
 renewing its jobs. `cancel` raises `JobRunningError`. Commit first, then cancel without

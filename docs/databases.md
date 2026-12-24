@@ -42,12 +42,12 @@ A pool you pass in stays yours and stays open. It needs at least two connections
   also when that has sent no statement yet. An engine with the isolation level `AUTOCOMMIT` is refused.
 
 Keep them short. A submission with an ordering key holds a lock until you commit, and other
-submissions with that key wait for it. The same goes for the first job a new tenant ever submits. A job that you cancel, retry or resolve
+submissions with that key wait for it. The same goes for the first job a new tenant ever submits. A job that you cancel, run now, retry or resolve
 stays locked until you commit, and another change of the same job waits for it. If the database ends
 your transaction because of a deadlock, you get `StoreConflictError` and repeat your own work.
 Fairlane never repeats it for you.
 
-On MySQL, cancelling, retrying or resolving a job in your transaction also uses one of the client's
+On MySQL, changing a job in your transaction also uses one of the client's
 own connections for a moment. If the client shares your pool, leave room for it.
 
 ## SQLite

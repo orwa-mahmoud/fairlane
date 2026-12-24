@@ -33,6 +33,7 @@ from fairlane.domain.jobs.ports import (
     JobStore,
     OperatorAction,
     PageQuery,
+    RunNow,
     Submitted,
 )
 from fairlane.domain.jobs.registration import JobKind
@@ -369,6 +370,37 @@ class Client:
         )
         await self._audit.record("cancel", job, action, connection=connection)
         return job
+
+    async def run_now(
+        self,
+        job_id: str,
+        *,
+        tenant: str | None = None,
+        actor: str,
+        reason: str | None = None,
+        connection: object | None = None,
+    ) -> RunNow:
+        """Run a job now whose time has not come: one with a later ``due_at``, or one that waits
+        for its next attempt.
+
+        It is the same job, so it does not run again at the old time. It starts as soon as there
+        is room, and its handler still finds the time you first asked for in ``scheduled_for``.
+
+        A job that already waits for a worker, runs or has ended stays as it is. That is no error:
+        ``changed`` is then false, and ``summary`` says why in words.
+
+        Pass ``connection`` to do it together with your own writes, and call ``wake`` after the
+        commit.
+        """
+        action = OperatorAction(actor=actor, reason=reason)
+        answer = await self.store.run_now(
+            job_id, tenant=tenant, action=action, connection=connection
+        )
+        if answer.changed:
+            await self._audit.record("run now", answer.job, action, connection=connection)
+            if connection is None:
+                self.wake()
+        return answer
 
     async def retry(
         self,

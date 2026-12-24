@@ -164,6 +164,22 @@ async def test_uncertain_job_is_resolved(
     assert resolved["state"] == "succeeded"
 
 
+async def test_delayed_job_is_run_now(
+    operator: Operator, worker: asyncio.subprocess.Process, tmp_path: Path
+) -> None:
+    flag = tmp_path / "open"
+    flag.touch()
+    payload = json.dumps({"flag": str(flag)})
+    late = ("--due-at", "2100-01-01T21:00+00:00")
+    job_id = (await operator.ok("enqueue", JOBS, "deliver", payload, *late, *TENANT))["job_id"]
+    assert (await operator.ok("run-now", job_id, *TENANT, *ORLA))["changed"]
+    assert (await operator.run("wait", job_id, *TENANT, "--timeout", "10")).code == 0
+    again = await operator.ok("run-now", job_id, *TENANT, *ORLA)
+    assert (again["changed"], again["state"]) == (False, "succeeded")
+    history = (await operator.ok("show", job_id, *TENANT))["history"]
+    assert [entry["actor"] for entry in history] == ["orla", "worker-1"]
+
+
 async def test_worker_is_listed_and_stops_on_a_signal(
     operator: Operator, worker: asyncio.subprocess.Process
 ) -> None:

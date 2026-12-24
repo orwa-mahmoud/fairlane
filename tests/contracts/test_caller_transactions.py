@@ -73,6 +73,13 @@ async def cancel(client: Client, connection: object) -> str:
     return job.id
 
 
+async def run_now(client: Client, connection: object) -> str:
+    (job,) = await client.jobs(tenant="acme", states=[JobState.SCHEDULED])
+    answer = await client.run_now(job.id, tenant="acme", actor="orla", connection=connection)
+    assert (answer.changed, answer.job.state) == (True, JobState.WAITING)
+    return job.id
+
+
 async def retry(client: Client, connection: object) -> str:
     (job,) = await client.jobs(tenant="acme", states=[JobState.FAILED])
     retried = await client.retry(job, actor="orla", connection=connection)
@@ -103,7 +110,7 @@ async def everything(client: Client) -> list[object]:
 
 
 @pytest.mark.parametrize("commit", [True, False])
-@pytest.mark.parametrize("act", [cancel, retry, resolve, run_schedule])
+@pytest.mark.parametrize("act", [cancel, run_now, retry, resolve, run_schedule])
 async def test_an_action_shares_the_fate_of_the_business_row(
     client: Client,
     database: Database,
@@ -113,6 +120,7 @@ async def test_an_action_shares_the_fate_of_the_business_row(
 ) -> None:
     caplog.set_level(logging.INFO, "fairlane.audit")
     await submitted(client)
+    await submitted(client, due_at=datetime.now(UTC) + timedelta(days=1))
     await ended(client, JobState.FAILED)
     await ended(client, JobState.UNCERTAIN)
     await client.schedule(

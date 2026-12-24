@@ -4,6 +4,7 @@ import json
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
@@ -282,6 +283,7 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
     requests: list[tuple[str, str, object, dict[str, Any]]] = [
         ("GET", "/api/job", None, named),
         ("POST", "/api/job/retry", {"generation": job.generation}, named),
+        ("POST", "/api/job/run-now", None, named),
         ("POST", "/api/job/cancel", None, named),
         ("DELETE", "/api/schedule", None, {"name": "a/b"}),
         ("POST", "/api/schedule/pause", None, {"name": "a/b"}),
@@ -316,7 +318,7 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
 
     for name in ("jobs", "page", "span", "counts", "schedules", "workers", "clean_up", "activity"):
         monkeypatch.setattr(client.store, name, read)
-    for method, path, body, query in requests[10:]:
+    for method, path, body, query in requests[11:]:
         assert (await refused.send(method, path, body, **query)).status == 403
 
 
@@ -363,6 +365,28 @@ async def test_user_who_may_retry_cannot_cancel(client: Client) -> None:
     waiting = await client.get(job.id, tenant="acme")
     assert waiting is not None
     assert waiting.state is JobState.WAITING
+
+
+async def test_delayed_job_is_run_now_by_who_may(client: Client) -> None:
+    submitted = await client.enqueue(
+        reply, Message("a"), tenant="acme", due_at=datetime.now(UTC) + timedelta(days=1)
+    )
+    named = {"id": submitted.job_id, "tenant": "acme"}
+    refused = Browser(client, Rules(lambda action, *_: action is not Action.RUN_NOW))
+    assert "run_now" not in (await refused.get("/api/job", **named)).document["actions"]
+    assert (await refused.post("/api/job/run-now", **named)).status == 403
+    untouched = await client.get(submitted.job_id, tenant="acme")
+    assert untouched is not None
+    assert untouched.state is JobState.SCHEDULED
+    browser = Browser(client, Rules(everything))
+    assert "run_now" in (await browser.get("/api/job", **named)).document["actions"]
+    first = await browser.post("/api/job/run-now", {"reason": "They called"}, **named)
+    assert (first.document["job"]["state"], first.document["changed"]) == ("waiting", True)
+    second = await browser.post("/api/job/run-now", **named)
+    assert (second.status, second.document["changed"]) == (200, False)
+    assert second.document["summary"] != first.document["summary"]
+    (entry,) = await client.history(submitted.job_id, tenant="acme")
+    assert (entry.event, entry.actor, entry.note) == ("run_now", "orla", "They called")
 
 
 async def test_user_of_one_tenant_sees_nothing_of_another(client: Client) -> None:

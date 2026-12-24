@@ -20,6 +20,8 @@ class Action(StrEnum):
     """See what a job was given, what it returned and the messages of its errors."""
     RETRY = "retry"
     """Give a failed job new attempts."""
+    RUN_NOW = "run_now"
+    """Run a job now whose time has not come."""
     CANCEL = "cancel"
     """Cancel a job, or ask a running one to stop."""
     RESOLVE = "resolve"

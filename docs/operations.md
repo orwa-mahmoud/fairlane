@@ -79,6 +79,13 @@ whether the effect happened.
 | `succeeded` | Everything the job had to do is done |
 | `failed` | It will not be done |
 
+## Run a delayed job now
+
+`fairlane run-now JOB_ID --tenant acme --actor orla` moves the time of a job to now, whether it was
+saved for later or waits for its next attempt. It starts as soon as there is room and does not run
+again at the old time. The history records who did it. If the job already waits for a worker, runs or
+has ended, nothing changes and the command says so.
+
 ## Cancel
 
 `fairlane cancel JOB_ID --tenant acme --actor orla` cancels a waiting job at once. A running one is

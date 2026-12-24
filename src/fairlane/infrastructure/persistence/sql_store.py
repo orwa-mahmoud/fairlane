@@ -29,6 +29,7 @@ from fairlane.domain.jobs.entities import (
 )
 from fairlane.domain.jobs.operations import Operation
 from fairlane.domain.jobs.policies import (
+    DELAYED,
     EVENT_OF_STATE,
     FINISHED,
     RESOLVED_STATE,
@@ -40,6 +41,7 @@ from fairlane.domain.jobs.ports import (
     OperatorAction,
     PoolUsage,
     ReadyWork,
+    RunNow,
     Settlement,
     Step,
     Submitted,
@@ -48,6 +50,7 @@ from fairlane.domain.jobs.ports import (
 from fairlane.domain.scheduling.ports import Candidate
 from fairlane.errors import (
     DuplicateRowError,
+    FairlaneError,
     IdempotencyConflictError,
     InvalidTransitionError,
     JobNotFoundError,
@@ -428,6 +431,33 @@ class SqlStore(
                 await self._end_lost(session, job.id, now)
 
         return await self._act(job_id, tenant, check, change, connection)
+
+    async def run_now(
+        self,
+        job_id: str,
+        *,
+        tenant: str | None,
+        action: OperatorAction,
+        connection: object | None = None,
+    ) -> RunNow:
+        def check(job: Job) -> None:
+            if job.state not in DELAYED:
+                raise _NotDelayedError(job)
+
+        async def change(session: Session, job: Job, now: int) -> None:
+            await session.run(
+                "UPDATE fairlane_jobs SET state = 'waiting', due_at = ? WHERE id = ?", now, job.id
+            )
+            await self._record(
+                session, job, JobEvent.RUN_NOW, now, action.actor, note=action.reason
+            )
+            await self._announce(session)
+
+        try:
+            job = await self._act(job_id, tenant, check, change, connection)
+        except _NotDelayedError as found:
+            return RunNow(job=found.job, changed=False)
+        return RunNow(job=job, changed=True)
 
     async def cancel_requests(self, owner: str) -> Sequence[str]:
         async with self._read_queue() as session:
@@ -1181,6 +1211,14 @@ class _Ended:
 def _require_generation(job: Job, generation: int) -> None:
     if job.generation != generation:
         raise StaleJobError(job.id)
+
+
+class _NotDelayedError(FairlaneError):
+    """Undoes the lock on a job whose time has come. It never reaches the caller."""
+
+    def __init__(self, job: Job) -> None:
+        super().__init__(f"The time of job {job.id} has come.")
+        self.job = job
 
 
 def _unchanged(generation: int, state: JobState, target: JobState) -> _Check:
