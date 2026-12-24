@@ -141,3 +141,20 @@ async def test_use_of_a_client_in_a_second_event_loop_is_named_as_the_mistake(
     with pytest.raises(StoreError, match="another event loop"):
         await asyncio.to_thread(call_from_synchronous_code)
     assert await client.jobs() == []
+
+
+@pytest.mark.engine("sqlite", "sqlserver")
+def test_client_serves_one_event_loop_after_another(database: Database) -> None:
+    """For example a script with several calls of asyncio.run."""
+    client = Client.connect(database.url)
+
+    async def submit_together() -> None:
+        async with asyncio.TaskGroup() as group:
+            for _ in range(5):
+                group.create_task(client.enqueue(reply, Message("a"), tenant="acme"))
+
+    asyncio.run(client.migrate())
+    for _ in range(2):
+        asyncio.run(submit_together())
+    assert len(asyncio.run(client.jobs(tenant="acme"))) == 10
+    asyncio.run(client.close())

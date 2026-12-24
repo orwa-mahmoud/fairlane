@@ -73,6 +73,24 @@ async def test_connection_that_returns_dictionaries_is_joined(
     assert (again.job_id, again.replayed) == (first.job_id, True)
 
 
+async def test_use_in_two_event_loops_at_once_is_named_as_the_mistake(tmp_path: Path) -> None:
+    pool = SqlitePool(tmp_path / "jobs.db", size=2, busy_timeout_seconds=1)
+
+    async def use() -> None:
+        async with asyncio.timeout(5), pool.write():
+            pass
+
+    def use_in_a_thread() -> None:
+        asyncio.run(use())
+
+    async with pool.write():
+        with pytest.raises(StoreError, match="another event loop"):
+            await asyncio.to_thread(use_in_a_thread)
+    await asyncio.to_thread(use_in_a_thread)
+    await use()
+    await pool.close()
+
+
 async def test_caller_waits_for_a_writer_that_needs_the_event_loop(
     client: Client, database: SqliteDatabase
 ) -> None:

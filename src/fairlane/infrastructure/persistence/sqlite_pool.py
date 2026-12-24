@@ -5,6 +5,7 @@ import sqlite3
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from typing import override
 
 from fairlane.errors import StoreError
 from fairlane.infrastructure.persistence.blocking_pool import BlockingPool, Lent
@@ -31,6 +32,11 @@ class SqlitePool(BlockingPool[sqlite3.Connection]):
         super().__init__(connect, size=size)
         self._writer = asyncio.Lock()
 
+    @override
+    def renew_locks(self) -> None:
+        super().renew_locks()
+        self._writer = asyncio.Lock()
+
     @asynccontextmanager
     async def write(
         self, *, urgent: bool = False, wait_seconds: float | None = None
@@ -47,13 +53,14 @@ class SqlitePool(BlockingPool[sqlite3.Connection]):
             with waiting(connection, wait_seconds):
                 _begin_write(connection)
 
-        async with asyncio.timeout(wait_seconds):
-            await self._writer.acquire()
-        try:
-            async with self.transaction(begin, urgent=urgent) as lent:
-                yield lent
-        finally:
-            self._writer.release()
+        with self.loop.use():
+            async with asyncio.timeout(wait_seconds):
+                await self._writer.acquire()
+            try:
+                async with self.transaction(begin, urgent=urgent) as lent:
+                    yield lent
+            finally:
+                self._writer.release()
 
 
 @contextmanager
