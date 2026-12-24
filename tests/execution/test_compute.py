@@ -45,15 +45,18 @@ from support.compute_jobs import (
     jobs,
     keyed,
     leave,
+    leave_a_thread,
     misread,
     outlast_stop,
     panic,
+    read_side_by_side,
     record_and_finish,
     refuse,
     refuse_at_length,
     refuse_in_write,
     spin,
     total,
+    work_beside_a_thread,
 )
 from support.databases import SqliteDatabase
 from support.processes import is_alive, worker_process
@@ -126,6 +129,23 @@ async def test_child_reports_progress_between_its_other_messages(client: Client)
         submitted = await client.enqueue(count, Order(500), tenant="acme")
         job = await finished(client, submitted.job_id)
     assert (job.outcome.result, job.progress) == ('"9.99"', Progress(percent=100))
+
+
+async def test_threads_of_a_child_get_their_own_answers(client: Client) -> None:
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(read_side_by_side, Order(100), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.outcome.result) == (JobState.SUCCEEDED, "true")
+
+
+async def test_thread_that_outlives_its_job_reaches_no_other(client: Client) -> None:
+    async with running(client, jobs, compute_max=1):
+        first = await client.enqueue(leave_a_thread, Order(1), tenant="acme")
+        process = json.loads((await finished(client, first.job_id)).outcome.result or "")
+        second = await client.enqueue(work_beside_a_thread, Order(5), tenant="globex")
+        job = await finished(client, second.job_id, tenant="globex")
+    assert job.progress is None
+    assert json.loads(job.outcome.result or "") == [process, True, 5]
 
 
 async def test_event_loop_stays_responsive_during_cpu_work(client: Client) -> None:
