@@ -68,10 +68,14 @@ class JobContext:
         """What the submission passed as ``correlation_id``."""
         self.scheduled_for = job.submission.due_at
         """The due time that was asked for. For a recurring job, the run this job stands for."""
-        self.unconfirmed_effect: str | None = None
-        """The unrepeatable step that has started and is not known to have ended."""
+        self._unconfirmed: list[str] = []
         self._job = job
         self._services = services
+
+    @property
+    def unconfirmed_effect(self) -> str | None:
+        """The first unrepeatable step that has started and is not known to have ended."""
+        return self._unconfirmed[0] if self._unconfirmed else None
 
     async def read[**P, ResultT](
         self, operation: Operation[P, ResultT], *arguments: P.args, **keywords: P.kwargs
@@ -134,20 +138,21 @@ class JobContext:
         if saved is not None and saved.done:
             return cast("ResultT", json.loads(saved.result or "null"))
         if saved is not None:
-            self.unconfirmed_effect = name
+            self._unconfirmed.append(name)
             raise UncertainOutcomeError(f"An earlier attempt stopped during step {name!r}.")
         if not repeatable:
             await self._services.start_step(self._job, name)
-            self.unconfirmed_effect = name
+            self._unconfirmed.append(name)
         try:
             value = await action()
         except EffectNotAppliedError:
             if not repeatable:
                 await self._services.clear_step(self._job, name)
-                self.unconfirmed_effect = None
+                self._unconfirmed.remove(name)
             raise
         await self._services.finish_step(self._job, name, _json(name, value))
-        self.unconfirmed_effect = None
+        if not repeatable:
+            self._unconfirmed.remove(name)
         return value
 
     async def _operate[ResultT](

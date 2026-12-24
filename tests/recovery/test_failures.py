@@ -314,6 +314,33 @@ async def test_failed_send_is_retried_only_when_it_certainly_did_not_happen(
     assert resolved.state is JobState.SUCCEEDED
 
 
+async def test_send_that_broke_off_is_uncertain_beside_one_that_worked(client: Client) -> None:
+    jobs = JobRegistry()
+    sending, text_sent = asyncio.Event(), asyncio.Event()
+
+    async def send_mail() -> None:
+        sending.set()
+        await text_sent.wait()
+        raise ConnectionResetError
+
+    async def send_text() -> None: ...
+
+    async def handler(context: JobContext) -> None:
+        mail = asyncio.create_task(context.step("mail", send_mail, repeatable=False))
+        await sending.wait()
+        await context.step("text", send_text, repeatable=False)
+        text_sent.set()
+        await mail
+
+    task = define(jobs, handler, attempts=1)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert job.state is JobState.UNCERTAIN
+    assert job.outcome.error is not None
+    assert "'mail'" in job.outcome.error
+
+
 async def test_finished_step_is_not_repeated_by_a_later_attempt(client: Client) -> None:
     jobs = JobRegistry()
     downloads = 0
