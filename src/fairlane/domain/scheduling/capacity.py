@@ -43,6 +43,13 @@ class Capacity:
     compute_most: Resources | None = None
     """What calculation jobs may hold of the total. None sets no limit of their own."""
 
+    @property
+    def counted(self) -> tuple[Dimension, ...]:
+        """What the mode looks at. Amounts of anything else are always zero."""
+        if self.mode is Mode.FIFO:
+            return (Dimension.TASKS,)
+        return Dimension.CPU, Dimension.MEMORY
+
     def cost(self, demand: Resources) -> Resources:
         """Return what one job takes of the total."""
         if self.mode is Mode.FIFO:

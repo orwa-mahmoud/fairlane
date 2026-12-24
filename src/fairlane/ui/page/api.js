@@ -61,13 +61,25 @@
  */
 
 /**
+ * What the mode of a worker counts: jobs, or CPU and memory.
+ * @typedef {{ tasks?: number, cpu_millicores?: number, memory_mib?: number }} Amounts
+ */
+
+/**
+ * What a worker's jobs hold in one lane, what is always free for it, and the most it may use.
+ * @typedef {{ name: string, used: Amounts, kept: Amounts, most: Amounts | null }} LaneLoad
+ */
+
+/**
  * @typedef {object} Worker
  * @property {string} name
- * @property {string[]} lanes
+ * @property {"fifo" | "weighted"} mode
  * @property {string} health
  * @property {number} running
- * @property {{ cpu_millicores: number, memory_mib: number }} used
- * @property {{ cpu_millicores: number, memory_mib: number }} usable
+ * @property {Amounts} used
+ * @property {Amounts} usable
+ * @property {LaneLoad[]} lanes
+ * @property {{ used: Amounts, most: Amounts | null }} compute
  * @property {string} seen_at
  */
 

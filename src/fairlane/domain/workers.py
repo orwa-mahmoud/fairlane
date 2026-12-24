@@ -39,8 +39,8 @@ class WorkerReport:
     """What its calculation jobs hold."""
     tenant_limits: Mapping[str, int]
     """The running jobs one tenant may have in each lane."""
-    kinds: Sequence[tuple[str, int]]
-    """The job kinds and payload versions it has handlers for."""
+    demands: Mapping[tuple[str, int], Resources]
+    """What one job takes, for each kind and payload version it has a handler for."""
 
     @property
     def total_used(self) -> Resources:

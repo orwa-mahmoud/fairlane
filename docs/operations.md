@@ -37,13 +37,16 @@ fairlane explain JOB_ID --tenant acme
 | `ordering` | Look at the job in `blocked_by` |
 | `queued` | Nothing. Other work goes first |
 | `busy`, `protected` | Wait, or add workers. `short_of` names the scarce resource |
+| `lane_limit` | Wait, or raise the second number of the lane in `FAIRLANE_LANES` |
+| `compute_limit` | Wait, or raise `FAIRLANE_COMPUTE_MAX` |
 | `tenant_limit` | Wait, or raise the tenant's limit |
-| `unschedulable` | Start a larger worker, or cancel the job |
+| `unschedulable` | Start a worker with more room for the job or its lane, or cancel the job |
 | `no_handler` | Deploy a worker with this kind and payload version |
 | `unserved_lane`, `no_worker` | Start a worker for the lane |
 | `worker_lost` | Start a worker if none runs, or cancel the job |
 
-`fairlane workers` lists workers with their load. `lost` means that a worker stopped reporting.
+`fairlane workers` lists workers with their mode, their load and the numbers of their lanes. The load is
+in jobs, or in CPU and memory, whichever the worker counts. `lost` means that a worker stopped reporting.
 
 The job of a lost worker counts as `running` until another worker takes it over. The admin page and
 `fairlane list` show it as "worker lost", and `worker_lost_at` in its JSON says since when.

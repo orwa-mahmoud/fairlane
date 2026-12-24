@@ -42,14 +42,17 @@ class Room:
         return None
 
     def _available(self, candidate: Candidate) -> Iterator[tuple[WaitReason, Resources]]:
-        """Return what the job must fit into, with the reason it waits when it does not."""
+        """Return what the job must fit into, with the reason it waits when it does not.
+
+        A limit comes before a full worker, because it holds the job back on an empty one too.
+        """
         lane, compute = candidate.lane, candidate.demand.processes > 0
-        yield WaitReason.BUSY, self._free
-        yield WaitReason.PROTECTED, self._open_to(lane)
         if (most := self._capacity.lanes[lane].most) is not None:
             yield WaitReason.LANE_LIMIT, most - self._used[lane]
         if compute and (most := self._capacity.compute_most) is not None:
             yield WaitReason.COMPUTE_LIMIT, most - self._compute
+        yield WaitReason.BUSY, self._free
+        yield WaitReason.PROTECTED, self._open_to(lane)
         claim = self._collecting
         if claim is not None and claim.job_id != candidate.job_id:
             yield WaitReason.HELD, self._beside(claim, lane, compute=compute)

@@ -47,6 +47,9 @@ server = await asyncio.start_server(serve, "127.0.0.1", 9100)
 | `fairlane_attempt_duration_seconds` | How long attempts take |
 | `fairlane_running_jobs` | How many jobs each worker runs |
 | `fairlane_reserved`, `fairlane_capacity` | How full each worker is |
+| `fairlane_worker_info` | The mode of each worker |
+| `fairlane_lane_kept`, `fairlane_lane_most` | What is always free for a lane, and the most it may use |
+| `fairlane_compute_reserved`, `fairlane_compute_most` | What calculation jobs use, and the most they may |
 | `fairlane_pool_waiting` | Requests that wait for a database connection |
 | `fairlane_pool_size`, `fairlane_pool_in_use` | Connections that are open and those in use |
 | `fairlane_pool_lent_total`, `fairlane_pool_lent_seconds_total` | How often connections were used, and for how long |

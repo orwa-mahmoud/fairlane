@@ -63,7 +63,10 @@ async def test_metrics_count_outcomes_without_identifying_anyone(client: Client)
     assert f'fairlane_attempts_total{{{labels},outcome="failed"}} 1.0' in text
     assert f"fairlane_start_delay_seconds_count{{{labels}}} 3.0" in text
     assert 'fairlane_pool_size{worker="w"} 5.0' in text
+    assert 'fairlane_worker_info{worker="w",mode="fifo"} 1.0' in text
     assert 'fairlane_capacity{worker="w",resource="tasks"} 20.0' in text
+    assert 'fairlane_lane_most{worker="w",lane="standard",resource="tasks"} 20.0' in text
+    assert "memory_mib" not in text  # A worker that counts jobs has none to show.
     assert "private" not in text
     assert "request-7" not in text
 

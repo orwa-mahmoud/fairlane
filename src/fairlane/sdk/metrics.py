@@ -13,7 +13,8 @@ from fairlane.domain.events import (
     WorkerEvent,
     WorkerSampled,
 )
-from fairlane.domain.scheduling.resources import Dimension
+from fairlane.domain.scheduling.capacity import Capacity
+from fairlane.domain.scheduling.resources import Resources
 
 BUCKETS: Final = (0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 15.0, 60.0, 300.0, 1800.0)
 MOST_KINDS: Final = 100
@@ -35,9 +36,10 @@ class _Histogram:
 class Metrics:
     """Pass an instance to a worker's ``observers`` and serve ``prometheus()``.
 
-    Labels are the job kind, the lane, an outcome, a reason, a resource and the worker. Tenants,
-    job ids and correlation ids never become labels. Kinds beyond the first hundred share the
-    label ``other``.
+    Labels are the job kind, the lane, an outcome, a reason, a resource, the worker and its
+    mode. Tenants, job ids and correlation ids never become labels. Kinds beyond the first hundred
+    share the label ``other``. Resources are those that the worker's mode counts: ``tasks``, or
+    ``cpu_millicores`` and ``memory_mib``.
     """
 
     def __init__(self) -> None:
@@ -98,24 +100,59 @@ class Metrics:
 
     def _worker_metrics(self) -> Iterator[tuple[str, str, list[tuple[Labels, float]]]]:
         samples = [((("worker", name),), sample) for name, sample in self._samples.items()]
+        yield (
+            "fairlane_worker_info",
+            "gauge",
+            [((*w, ("mode", s.capacity.mode.value)), 1) for w, s in samples],
+        )
         yield "fairlane_running_jobs", "gauge", [(w, s.running) for w, s in samples]
         yield (
             "fairlane_reserved",
             "gauge",
             [
-                ((*w, ("lane", lane), ("resource", d.value)), amount.amount(d))
+                each
                 for w, s in samples
                 for lane, amount in s.used.items()
-                for d in Dimension
+                for each in _amounts((*w, ("lane", lane)), amount, s.capacity)
             ],
         )
         yield (
             "fairlane_capacity",
             "gauge",
+            [each for w, s in samples for each in _amounts(w, s.capacity.total, s.capacity)],
+        )
+        yield (
+            "fairlane_lane_kept",
+            "gauge",
             [
-                ((*w, ("resource", d.value)), s.capacity.total.amount(d))
+                each
                 for w, s in samples
-                for d in Dimension
+                for lane, room in s.capacity.lanes.items()
+                for each in _amounts((*w, ("lane", lane)), room.kept, s.capacity)
+            ],
+        )
+        yield (
+            "fairlane_lane_most",
+            "gauge",
+            [
+                each
+                for w, s in samples
+                for lane in s.capacity.lanes
+                for each in _amounts((*w, ("lane", lane)), s.capacity.obtainable(lane), s.capacity)
+            ],
+        )
+        yield (
+            "fairlane_compute_reserved",
+            "gauge",
+            [each for w, s in samples for each in _amounts(w, s.used_by_compute, s.capacity)],
+        )
+        yield (
+            "fairlane_compute_most",
+            "gauge",
+            [
+                each
+                for w, s in samples
+                for each in _amounts(w, s.capacity.compute_most or s.capacity.total, s.capacity)
             ],
         )
         yield (
@@ -151,6 +188,11 @@ class Metrics:
             "counter",
             [(w, s.events_dropped) for w, s in samples],
         )
+
+
+def _amounts(labels: Labels, amount: Resources, capacity: Capacity) -> list[tuple[Labels, float]]:
+    """Return one value for each resource that the worker's mode counts."""
+    return [((*labels, ("resource", d.value)), amount.amount(d)) for d in capacity.counted]
 
 
 def _histogram_lines(name: str, labels: Labels, histogram: _Histogram) -> Iterator[str]:

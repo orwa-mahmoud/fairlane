@@ -54,7 +54,11 @@ class WorkerSampled:
     worker: str
     running: int
     used: Mapping[str, Resources]
+    """What its jobs hold in each lane, in what its mode counts."""
+    used_by_compute: Resources
+    """What its calculation jobs hold."""
     capacity: Capacity
+    """Its mode, what it may run at once, and what each lane gets of it."""
     pool: PoolUsage
     waiting: Mapping[tuple[str, WaitReason], int]
     """Jobs passed over in the last scheduling round, out of those that round looked at."""

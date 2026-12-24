@@ -1,6 +1,6 @@
 /** The lists of schedules and workers. */
 
-import { at, nameOrNone } from "./format.js";
+import { at, nameOrNone, number } from "./format.js";
 import { html } from "./html.js";
 import { fact, heading, moment } from "./job.js";
 import { inWords } from "./recurrence.js";
@@ -165,10 +165,9 @@ function workersTable({ workers, now }) {
       <thead>
         <tr>
           <th scope="col">Worker</th>
-          <th scope="col">Serves</th>
-          <th scope="col" class="end">Running</th>
-          <th scope="col">Processor</th>
-          <th scope="col">Memory</th>
+          <th scope="col">Starts jobs</th>
+          <th scope="col">In use</th>
+          <th scope="col">Lanes</th>
           <th scope="col" class="end">Last sign of life</th>
         </tr>
       </thead>
@@ -180,25 +179,12 @@ function workersTable({ workers, now }) {
                 <strong>${worker.name}</strong>
                 <span class="health ${worker.health}">${capital(worker.health)}</span>
               </td>
-              <td>${worker.lanes.map(capital).join(", ")}</td>
-              <td class="end">${worker.running}</td>
+              <td>${MODES[worker.mode]}</td>
+              <td>${inUse(worker)}</td>
               <td>
-                ${load(
-                  "Processor",
-                  worker.used.cpu_millicores,
-                  worker.usable.cpu_millicores,
-                  (millicores) => `${Math.round(millicores / 100) / 10}`,
-                  "cores",
-                )}
-              </td>
-              <td>
-                ${load(
-                  "Memory",
-                  worker.used.memory_mib,
-                  worker.usable.memory_mib,
-                  (mib) => `${Math.round((mib / 1024) * 10) / 10}`,
-                  "GB",
-                )}
+                <ul class="lanes">
+                  ${worker.lanes.map((lane) => laneLoad(lane, worker))}
+                </ul>
               </td>
               <td class="end">${at(worker.seen_at, "ago", now)}</td>
             </tr>
@@ -209,11 +195,79 @@ function workersTable({ workers, now }) {
   `;
 }
 
+const MODES = { fifo: "First in, first out", weighted: "By CPU and memory" };
+
+/** @typedef {import("./api.js").Worker} Worker */
+/** @typedef {import("./api.js").Amounts} Amounts */
+
+/** What the mode counts, and the calculation jobs when they have a maximum. @param {Worker} worker */
+function inUse({ mode, running, used, usable, compute }) {
+  const most = compute.most && share(compute.most, usable);
+  if (mode === "fifo") {
+    return html`
+      ${load("Jobs", used.tasks, usable.tasks, number, "jobs")}
+      ${
+        compute.most &&
+        html`<span class="aside">
+          Calculation jobs: ${compute.used.tasks} of ${compute.most.tasks}
+        </span>`
+      }
+    `;
+  }
+  return html`
+    <span class="loads">
+      ${load("CPU", used.cpu_millicores, usable.cpu_millicores, cores, "cores")}
+      ${load("Memory", used.memory_mib, usable.memory_mib, gigabytes, "GB")}
+    </span>
+    <span class="aside">
+      ${number(running)} ${running === 1 ? "job" : "jobs"}${
+        most !== null && html`, calculation jobs use ${share(compute.used, usable)}% of ${most}%`
+      }
+    </span>
+  `;
+}
+
+/** A lane with its numbers, as they are in the settings. @param {Worker["lanes"][number]} lane @param {Worker} worker */
+function laneLoad({ name, used, kept, most }, { mode, usable }) {
+  const written = (/** @type {Amounts} */ amount) =>
+    mode === "fifo" ? number(amount.tasks ?? 0) : `${share(amount, usable)}%`;
+  const keeps = share(kept, usable) > 0;
+  const limit = most === null || share(most, usable) > 100 ? usable : most;
+  const full = most !== null && share(used, limit) >= 100;
+  return html`
+    <li>
+      <span>${name}</span>
+      ${
+        (keeps || most) &&
+        html`<span class="aside ${full ? "full" : ""}">
+          ${written(used)} of ${written(limit)}${keeps && html`, keeps ${written(kept)}`}
+        </span>`
+      }
+    </li>
+  `;
+}
+
+/** The percent of the scarcer resource. @param {Amounts} amount @param {Amounts} whole */
+const share = (amount, whole) =>
+  Math.round(
+    100 *
+      Math.max(
+        ...Object.entries(whole).map(([name, all]) =>
+          all > 0 ? (amount[/** @type {keyof Amounts} */ (name)] ?? 0) / all : 0,
+        ),
+      ),
+  );
+
+/** @param {number} millicores */
+const cores = (millicores) => number(Math.round(millicores / 100) / 10);
+/** @param {number} mib */
+const gigabytes = (mib) => number(Math.round((mib / 1024) * 10) / 10);
+
 /**
- * @param {string} name @param {number} used @param {number} usable
+ * @param {string} name @param {number | undefined} used @param {number | undefined} usable
  * @param {(amount: number) => string} written @param {string} unit
  */
-const load = (name, used, usable, written, unit) => html`
+const load = (name, used = 0, usable = 0, written, unit) => html`
   <span class="load">
     <progress max="${usable}" value="${used}" aria-label="${name} in use"></progress>
     <span>${written(used)} of ${written(usable)} ${unit}</span>

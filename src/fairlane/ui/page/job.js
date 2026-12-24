@@ -24,7 +24,7 @@ export function jobView({ job, history, explanation, content, actions, now, mess
       ${buttons(job, actions)} ${course(job)}
       <dl>
         ${fact("Id", html`<code>${job.id}</code> ${copy("Copy id", job.id)}`)}
-        ${fact("Tenant", job.tenant)} ${fact("Owner", job.owner)} ${fact("Lane", capital(job.lane))}
+        ${fact("Tenant", job.tenant)} ${fact("Owner", job.owner)} ${fact("Lane", job.lane)}
         ${fact("Priority", job.priority)}
         ${fact("Attempts", `${job.attempts} of ${job.attempt_limit}`)} ${fact("Worker", job.worker)}
         ${fact("Order", job.ordering_key && html`<code>${job.ordering_key}</code>`)}

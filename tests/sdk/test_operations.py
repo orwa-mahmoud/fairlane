@@ -27,7 +27,7 @@ async def test_silent_worker_is_reported_as_lost_and_later_forgotten(
             used={},
             used_by_compute=Resources(),
             tenant_limits={},
-            kinds=[],
+            demands={},
         )
 
     await store.report_worker(report("old"), next_in_seconds=10)

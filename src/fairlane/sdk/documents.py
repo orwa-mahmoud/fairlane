@@ -8,7 +8,9 @@ from typing import Any
 
 from fairlane.domain.jobs.entities import HistoryEntry, Job
 from fairlane.domain.schedules.entities import StoredSchedule
+from fairlane.domain.scheduling.capacity import Capacity
 from fairlane.domain.scheduling.explain import Explanation
+from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.workers import StoredWorker
 
 type Document = Mapping[str, Any]
@@ -101,18 +103,39 @@ def schedule_document(stored: StoredSchedule) -> Document:
 
 
 def worker_document(worker: StoredWorker) -> Document:
-    report = worker.report
+    """Describe a worker. Amounts hold only what its mode counts: jobs, or CPU and memory."""
+    report, capacity = worker.report, worker.report.capacity
     return {
         "name": report.name,
-        "mode": report.capacity.mode.value,
-        "lanes": list(report.capacity.served),
+        "mode": capacity.mode.value,
         "health": worker.health.value,
         "running": report.running,
-        "used": asdict(report.total_used),
-        "usable": asdict(report.capacity.total),
+        "used": _amounts(report.total_used, capacity),
+        "usable": _amounts(capacity.total, capacity),
+        "lanes": [
+            {
+                "name": lane,
+                "used": _amounts(report.used.get(lane, Resources()), capacity),
+                "kept": _amounts(capacity.lanes[lane].kept, capacity),
+                "most": _most(capacity.lanes[lane].most, capacity),
+            }
+            for lane in capacity.served
+        ],
+        "compute": {
+            "used": _amounts(report.used_by_compute, capacity),
+            "most": _most(capacity.compute_most, capacity),
+        },
         "started_at": _time(worker.started_at),
         "seen_at": _time(worker.seen_at),
     }
+
+
+def _amounts(amount: Resources, capacity: Capacity) -> Document:
+    return {dimension.value: amount.amount(dimension) for dimension in capacity.counted}
+
+
+def _most(amount: Resources | None, capacity: Capacity) -> Document | None:
+    return None if amount is None else _amounts(amount, capacity)
 
 
 def _time(value: datetime | None) -> str | None:

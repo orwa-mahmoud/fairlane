@@ -310,7 +310,15 @@ progress::-moz-progress-bar { background: var(--_run); border-radius: 1rem; }
 tr .step { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .load { display: grid; gap: 0.375rem; max-width: 10rem; }
 .load progress { width: 100%; }
-.load span { font-size: 0.75rem; color: var(--_quiet); }
+.load span, .aside { font-size: 0.75rem; color: var(--_quiet); }
+.workers td { padding-block: 0.625rem; vertical-align: top; }
+.workers .is-job { min-width: 12rem; }
+.workers .aside { display: block; margin-block-start: 0.25rem; }
+.loads { display: grid; grid-template-columns: repeat(2, minmax(6rem, 10rem)); gap: 1rem; }
+.lanes { display: flex; flex-wrap: wrap; gap: 0.375rem 1.25rem; margin: 0; padding: 0; list-style: none; }
+.lanes li { min-width: 0; overflow-wrap: anywhere; }
+.lanes .aside { margin: 0; }
+.lanes .full { color: var(--_care); font-weight: 550; }
 
 /* One job beside the list. */
 .split.opened { display: grid; grid-template-columns: minmax(0, 1fr) minmax(22rem, 34%); }
@@ -471,9 +479,11 @@ dialog .coming.wrong { color: var(--_bad); }
   .is-when { margin-inline-start: auto; }
   .jobs .is-attempts { display: none; }
   .workers tr { display: grid; grid-template-columns: 1fr 1fr; gap: 0.625rem 1rem; }
+  .workers td { padding-block: 0; }
   .workers td:last-child { grid-area: 1 / 2; }
   .workers td.end { text-align: end; }
-  .workers td:nth-child(3)::after { content: " running"; }
+  .workers td:is(:nth-child(3), :nth-child(4)) { grid-column: 1 / -1; }
+  .loads { grid-template-columns: 1fr 1fr; }
   .load { max-width: none; }
   .chosen { bottom: 4.25rem; }
   .jobs .is-submitted, .pager :is(.rows, .page, .gap) { display: none; }

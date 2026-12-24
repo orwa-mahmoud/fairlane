@@ -34,6 +34,8 @@ summary  No worker is running.
 - **`unschedulable`**: the job needs more than any worker has. Start a larger worker, or cancel the job.
 - **`ordering`**: an earlier job with the same ordering key comes first. Look at the job in `blocked_by`. If
   that one is `uncertain`, [resolve it](/features/uncertain-jobs/#say-what-happened).
+- **`lane_limit`**: the lane already uses the most it may. Wait, or raise its second number in `FAIRLANE_LANES`.
+- **`compute_limit`**: calculation jobs already use the most they may. Wait, or raise `FAIRLANE_COMPUTE_MAX`.
 - **`tenant_limit`**: the tenant has as many running jobs as it may have. Wait, or raise its limit.
 
 ## The worker is lost
