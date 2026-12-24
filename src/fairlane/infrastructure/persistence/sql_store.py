@@ -35,6 +35,7 @@ from fairlane.domain.jobs.policies import (
     FINISHED,
     RESOLVED_STATE,
     require_transition,
+    state_after_attempt,
     state_after_lost_lease,
 )
 from fairlane.domain.jobs.ports import (
@@ -1388,10 +1389,9 @@ def group(job_ids: Sequence[str]) -> tuple[str, ...]:
 
 
 def _ended(job: Job, settlement: Settlement, now: int, *, cancelled: bool) -> _Ended:
-    """Work out what a settlement leaves behind. A cancelled job does not run again."""
-    state, event = settlement.state, EVENT_OF_STATE[settlement.state]
-    if cancelled and state in (JobState.RETRYING, JobState.WAITING):
-        state, event = JobState.CANCELLED, JobEvent.CANCELLED
+    """Work out what a settlement leaves behind."""
+    state = state_after_attempt(settlement.state, cancel_requested=cancelled)
+    event = EVENT_OF_STATE[state]
     return _Ended(
         state=state,
         event=event,

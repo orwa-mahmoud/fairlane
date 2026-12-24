@@ -83,6 +83,12 @@ class RetryPolicy:
         return min(grown, longest) * (1 - spread / 2)
 
 
+def state_after_attempt(ended_as: JobState, *, cancel_requested: bool) -> JobState:
+    """Decide what an attempt leaves its job in. A cancelled job does not run again."""
+    runs_again = ended_as in (JobState.RETRYING, JobState.WAITING)
+    return JobState.CANCELLED if cancel_requested and runs_again else ended_as
+
+
 def state_after_lost_lease(job: Job, *, effect_unconfirmed: bool) -> JobState:
     """Decide what follows when a worker vanished during an attempt.
 
