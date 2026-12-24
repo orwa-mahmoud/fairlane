@@ -6,11 +6,19 @@ from typing import Any
 
 import pytest
 
-from fairlane import Client, JobContext, JobRegistry, JobState, Lane, SchedulingPolicy, Worker
+from fairlane import (
+    Client,
+    JobContext,
+    JobRegistry,
+    JobState,
+    SchedulingPolicy,
+    TenantRule,
+    Worker,
+)
 from support.jobs import Message
 from support.workers import eventually, finished, own, running
 
-ONE_AT_A_TIME = SchedulingPolicy(tenant_limits={Lane.STANDARD: 1})
+ONE_AT_A_TIME = SchedulingPolicy(tenant_rule=TenantRule(jobs=1))
 
 
 async def test_the_next_job_starts_while_the_end_of_the_last_one_is_stored(
@@ -63,7 +71,7 @@ async def test_two_workers_never_work_on_more_than_the_limit(
         return await settle(*arguments, **keywords)
 
     monkeypatch.setattr(client.store, "settle", settle_later)
-    policy = SchedulingPolicy(tenant_limits={Lane.STANDARD: 2})
+    policy = SchedulingPolicy(tenant_rule=TenantRule(jobs=2))
     tenants = ["acme", "globex"] * 20
     submitted = [await client.enqueue(work, Message(tenant), tenant=tenant) for tenant in tenants]
     other = Worker(client, jobs, settings=own(client, jobs_at_once=6), policy=policy)

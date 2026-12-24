@@ -192,7 +192,7 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
         "ALTER TABLE fairlane_schema ADD works_with {number} NULL",
         "ALTER TABLE fairlane_history ADD message {text} NULL",
         "CREATE INDEX fairlane_jobs_first"
-        " ON fairlane_jobs (state, lane, priority DESC, due_at, sequence)",
+        " ON fairlane_jobs (state, lane, priority DESC, due_at, sequence, tenant)",
     ),
 }
 

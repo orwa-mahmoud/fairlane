@@ -26,6 +26,8 @@ from fairlane.domain.jobs.policies import SETTLED
 from fairlane.domain.jobs.retention import RetentionStore
 from fairlane.domain.schedules.ports import ScheduleStore
 from fairlane.domain.scheduling.ports import Candidate
+from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.scheduling.tenants import Scope, TenantRule
 from fairlane.domain.workers import WorkerStore
 from fairlane.errors import InvalidJobError
 
@@ -79,9 +81,24 @@ class WorkFilter:
     """The job kinds and payload versions it runs, in groups.
 
     Each group is looked up on its own, so a long line of one hides nothing of another."""
+    held: Mapping[Scope, Collection[tuple[str, int]]] = field(default_factory=dict)
+    """The kinds that the rule of a tenant lets it start no more of in a lane. They are left out,
+    so that they hide nothing of the other tenants."""
     by_tenant: bool = False
     """Whether tenants take turns. Otherwise the jobs that come first are found over all tenants.
     """
+
+    def kinds_of(self, tenant: str | None, lane: str) -> Sequence[Sequence[tuple[str, int]]]:
+        """Return the groups of kinds to look for among the jobs of one tenant."""
+        held = self.held.get((tenant, lane))
+        if not held:
+            return self.kinds
+        groups = [[kind for kind in group if kind not in held] for group in self.kinds]
+        return [group for group in groups if group]
+
+    def passed_over(self, lane: str) -> Sequence[str | None]:
+        """Return the tenants that may start nothing in a lane."""
+        return [t for t, held_in in self.held if held_in == lane and not self.kinds_of(t, lane)]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -90,10 +107,13 @@ class ReadyWork:
 
     now: datetime
     candidates: Sequence[Candidate]
-    running: Mapping[tuple[str | None, str], int]
-    last_started: Mapping[tuple[str | None, str], datetime]
+    running: Mapping[Scope, Resources]
+    """What the running jobs of each tenant and lane count, on all workers together."""
+    last_started: Mapping[Scope, datetime]
     next_due_at: datetime | None
     """When the next delayed job becomes ready, if any is stored."""
+    cut: bool = False
+    """Whether jobs of tenants that do not appear may be waiting as well."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -298,8 +318,8 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         """Return the job that must finish before ``job`` because they share an ordering key."""
         ...
 
-    async def running_jobs(self, *, tenant: str | None, lane: str) -> int:
-        """Count the jobs a tenant is running in one lane, on all workers."""
+    async def running_of(self, tenant: str | None) -> Mapping[str, Resources]:
+        """Return what the running jobs of a tenant count in each lane, on all workers."""
         ...
 
     def pool_usage(self) -> PoolUsage: ...
@@ -320,15 +340,21 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         *,
         owner: str,
         lease_seconds: float,
-        tenant_limits: Mapping[str, int] | None = None,
+        rules: Mapping[str | None, TenantRule] | None = None,
+        sizes: Mapping[str, Resources] | None = None,
         ended: Collection[str] = (),
     ) -> Mapping[str, Job]:
         """Start an attempt of each job in one write. Jobs missing from the answer did not start.
 
-        State, ordering and the tenant limits are checked again in the claiming transaction, so
-        candidates chosen from an old view are safe to claim. A job that may no longer start does
+        State, ordering and the limits in ``rules`` are checked again in the claiming transaction,
+        so candidates chosen from an old view are safe to claim. A job that may no longer start does
         not keep the others from starting. Where a tenant has room for some of its jobs only, the
         first of them in ``job_ids`` start.
+
+        ``rules`` holds what each tenant gets. One that is not listed has no limit.
+
+        ``sizes`` names the CPU and memory of jobs that were stored with other numbers. They are
+        stored with the start, so that every worker counts the same for a running job.
 
         ``ended`` names jobs of this owner whose work is over while their outcome is being
         stored. They leave room under the limits, because the limits are about work in progress.

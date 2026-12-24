@@ -20,13 +20,13 @@ from fairlane import (
     JobContext,
     JobRegistry,
     JobState,
-    Lane,
     RetryPolicy,
     Settings,
     Worker,
 )
 from fairlane.domain.jobs.policies import FINISHED
 from fairlane.domain.scheduling.ports import SchedulingPolicy
+from fairlane.domain.scheduling.tenants import TenantRule
 from fairlane.errors import JobFailedError
 from support.databases import Database
 from support.fault_jobs import Work, read_trace, repeatable
@@ -135,8 +135,7 @@ def registry(site: Site) -> JobRegistry:
 async def working(
     client: Client, jobs: JobRegistry, *, tasks: int, tenant_limit: int = 0
 ) -> AsyncIterator[Worker]:
-    limits: dict[str, int] = {Lane.STANDARD: tenant_limit} if tenant_limit else {}
-    policy = SchedulingPolicy(tenant_limits=limits)
+    policy = SchedulingPolicy(tenant_rule=TenantRule(jobs=tenant_limit or None))
     worker = Worker(
         client, jobs, settings=replace(client.settings, jobs_at_once=tasks), policy=policy
     )

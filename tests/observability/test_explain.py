@@ -15,6 +15,7 @@ from fairlane import (
     Lane,
     Resources,
     Settings,
+    TenantRule,
     WaitReason,
     Worker,
 )
@@ -55,7 +56,8 @@ IDLE = WorkerReport(
     capacity=weighted(),
     used={},
     used_by_compute=Resources(),
-    tenant_limits={},
+    tenant_rule=TenantRule(),
+    tenant_rules={},
     demands={("reply", 1): STATED},
 )
 KEPT_FOR_HEAVY: Mapping[str, Any] = {
@@ -131,7 +133,7 @@ async def test_tenant_limit_is_explained_without_naming_others(client: Client) -
         submitted = await client.enqueue(reply, Message("a"), tenant=tenant)
         assert await claim_one(client.store, submitted.job_id)
     await client.store.report_worker(
-        replace(IDLE, tenant_limits={Lane.STANDARD: 1}), next_in_seconds=60
+        replace(IDLE, tenant_rule=TenantRule(lanes={"standard": 1})), next_in_seconds=60
     )
     waiting = await client.enqueue(reply, Message("a"), tenant="acme")
     explanation = await client.explain(waiting.job_id, tenant="acme")

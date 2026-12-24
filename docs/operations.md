@@ -40,6 +40,8 @@ fairlane explain JOB_ID --tenant acme
 | `lane_limit` | Wait, or raise the second number of the lane in `FAIRLANE_LANES` |
 | `compute_limit` | Wait, or raise `FAIRLANE_COMPUTE_MAX` |
 | `tenant_limit` | Wait, or raise the tenant's limit |
+| `over_tenant_limit` | Raise the tenant's limit, or cancel the job: it alone needs more |
+| `tenant_rule_failed` | Look in the worker's log and repair your `tenant_rule` function |
 | `unschedulable` | Start a worker with more room for the job or its lane, or cancel the job |
 | `no_handler` | Deploy a worker with this kind and payload version |
 | `unserved_lane`, `no_worker` | Start a worker for the lane |

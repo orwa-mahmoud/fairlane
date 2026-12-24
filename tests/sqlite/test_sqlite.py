@@ -7,7 +7,7 @@ from typing import Any, cast
 
 import pytest
 
-from fairlane import Client, JobContext, JobRegistry, JobState, Lane, Settings
+from fairlane import Client, JobContext, JobRegistry, JobState, Lane, Settings, TenantRule
 from fairlane.bootstrap.stores import open_store
 from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.ports import Settlement, WorkFilter
@@ -117,7 +117,7 @@ async def test_queue_operations_never_scan_the_backlog(
     submitted = await store.enqueue(submission)
     work = WorkFilter(lanes=[Lane.STANDARD], kinds=[[("reply", 1)]])
     await store.ready(work)
-    job = await claim_one(store, submitted.job_id, tenant_limits={Lane.STANDARD: 1})
+    job = await claim_one(store, submitted.job_id, rules={"acme": TenantRule(jobs=1)})
     assert job is not None
     assert await settle_one(store, job, Settlement(state=JobState.SUCCEEDED))
     await store.reclaim(limit=1)

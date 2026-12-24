@@ -4,7 +4,7 @@ import logging
 
 import pytest
 
-from fairlane import Client, Settings, WorkerHealth
+from fairlane import Client, Settings, TenantRule, WorkerHealth
 from fairlane.domain.jobs.ports import JobStore
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.workers import WorkerReport
@@ -26,7 +26,8 @@ async def test_silent_worker_is_reported_as_lost_and_later_forgotten(
             capacity=Settings().capacity,
             used={},
             used_by_compute=Resources(),
-            tenant_limits={},
+            tenant_rule=TenantRule(),
+            tenant_rules={},
             demands={},
         )
 

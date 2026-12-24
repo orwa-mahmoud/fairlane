@@ -8,6 +8,7 @@ from typing import Protocol
 
 from fairlane.domain.scheduling.capacity import Capacity
 from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.scheduling.tenants import NO_LIMITS, TenantRule
 
 
 class WorkerHealth(StrEnum):
@@ -37,10 +38,17 @@ class WorkerReport:
     """What its jobs hold in each lane, in what its mode counts."""
     used_by_compute: Resources
     """What its calculation jobs hold."""
-    tenant_limits: Mapping[str, int]
-    """The running jobs one tenant may have in each lane."""
+    tenant_rule: TenantRule | None
+    """What every tenant gets. None when a function of the application decides."""
+    tenant_rules: Mapping[str | None, TenantRule | None]
+    """With a function: the limits it last gave to tenants with waiting jobs. None is for a tenant
+    whose rule could not be read."""
     demands: Mapping[tuple[str, int], Resources]
     """What one job takes, for each kind and payload version it has a handler for."""
+
+    def rule_of(self, tenant: str | None) -> TenantRule | None:
+        """Return what the worker last gave a tenant, or None when its rule could not be read."""
+        return self.tenant_rules.get(tenant, self.tenant_rule or NO_LIMITS)
 
     @property
     def total_used(self) -> Resources:

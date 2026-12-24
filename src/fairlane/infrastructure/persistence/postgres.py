@@ -29,6 +29,7 @@ from fairlane.errors import (
     StoreConflictError,
     StoreError,
 )
+from fairlane.infrastructure.persistence.candidate_queries import passed_over
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.schema import TypeNames
 from fairlane.infrastructure.persistence.sql_base import (
@@ -424,10 +425,11 @@ class PostgresStore(SqlStore):
         found = await session.rows(_FEW_TENANTS, lanes, TENANTS_PER_ROUND + 1)
         tenants = []
         for lane in work.lanes:
+            passed = passed_over(work, lane)
             mine = [row for row in found if row["lane"] == lane]
             if len(mine) > TENANTS_PER_ROUND:
-                mine = await self._longest_without_a_start(session, lane)
-            tenants += mine
+                mine = await self._longest_without_a_start(session, lane, passed)
+            tenants += [row for row in mine if row["tenant"] not in passed]
         return tenants
 
     @override

@@ -52,7 +52,7 @@ says why when none could.
 Inside a lane the tenant with the fewest running jobs goes first, and level tenants take turns. A
 noisy neighbor with a long backlog therefore does not hold up the other tenants.
 Jobs without a tenant take their turn together, like one tenant.
-`SchedulingPolicy` can set weights and limits per tenant. Waiting raises a job's priority step by
+A [tenant rule](#what-each-tenant-gets) sets weights and limits. Waiting raises a job's priority step by
 step. After 30 seconds the job whose turn it is may collect capacity as other jobs end, so small
 jobs cannot pass a large one for ever.
 
@@ -63,8 +63,8 @@ another tenant waits until one of them ends. To let it start at once, keep a pla
 tenant fewer running jobs than your workers have places together. Here one worker has 16.
 
 ```python
-policy = SchedulingPolicy(tenant_limits={Lane.STANDARD: 15})
-worker = Worker(client, jobs, role=role, policy=policy)
+policy = SchedulingPolicy(tenant_rule=TenantRule(jobs=15))
+worker = Worker(client, jobs, policy=policy)
 ```
 
 The limit counts jobs at work. A place is free the moment a job's work ends, and the end is saved
@@ -72,6 +72,46 @@ right after. For that moment a list of running jobs can show more than the limit
 
 Behind 1,500 waiting jobs of 100 ms, the job of a second tenant then started after 12 ms instead of
 85 ms on PostgreSQL. The free place stays unused while only one tenant has work.
+
+## What each tenant gets
+
+One rule holds the share and the limits of a tenant. Give the same to all of them, or a function
+that returns the rule of each, for example by plan:
+
+```python
+FREE = TenantRule(jobs=2)
+PRO = TenantRule(weight=10, jobs=20)
+plans = {"acme": "pro"}
+
+
+def rule_of(tenant: str | None) -> TenantRule:
+    return PRO if plans.get(tenant) == "pro" else FREE
+
+
+worker = Worker(client, jobs, policy=SchedulingPolicy(tenant_rule=rule_of))
+```
+
+| Field | What it sets | Works with |
+| --- | --- | --- |
+| `jobs` | The most jobs at once, over all lanes | Both modes |
+| `lanes={"reports": 1}` | The most jobs at once in one lane | Both modes |
+| `cpu_millicores`, `memory_mib` | The most its running jobs may state together | CPU and memory |
+| `weight` | Its share when tenants compete, 1 if not set | CPU and memory |
+
+Limits count the running jobs on all workers together, so give all workers the same rule. What is not
+set has no limit. A worker that counts jobs refuses a limit of CPU or memory, and gives no turns, so
+a weight changes nothing there.
+
+- **The function must be quick and must not ask a database.** Workers call it in every look at the
+  queue, and everything else in the process waits meanwhile. Keep the plans in memory, as above, and
+  refresh them from a task of your own.
+- A new plan counts from the next start. Running jobs go on.
+- Jobs without a tenant share one rule. The function gets `None` for them.
+- When the function raises an error for a tenant, nothing of that tenant starts until it works again.
+  The worker logs the error once, and the other tenants go on.
+- A job that alone needs more than its tenant may use never starts. `client.explain()` says so.
+- When a large job has waited 30 seconds for CPU or memory of its tenant, smaller jobs of that tenant
+  let it go first.
 
 ## Your own order
 

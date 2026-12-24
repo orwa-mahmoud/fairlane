@@ -4,6 +4,7 @@ from collections.abc import Mapping
 
 from fairlane.domain.jobs.entities import Job
 from fairlane.domain.jobs.ports import JobStore, Settlement
+from fairlane.domain.scheduling.tenants import TenantRule
 
 
 async def claim_one(
@@ -12,12 +13,10 @@ async def claim_one(
     *,
     owner: str = "w",
     lease_seconds: float = 30.0,
-    tenant_limits: Mapping[str, int] | None = None,
+    rules: Mapping[str | None, TenantRule] | None = None,
 ) -> Job | None:
     """Start a job, or return None when it may not start."""
-    started = await store.claim(
-        [job_id], owner=owner, lease_seconds=lease_seconds, tenant_limits=tenant_limits
-    )
+    started = await store.claim([job_id], owner=owner, lease_seconds=lease_seconds, rules=rules)
     return started.get(job_id)
 
 

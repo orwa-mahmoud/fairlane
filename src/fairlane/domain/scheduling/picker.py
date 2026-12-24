@@ -33,7 +33,7 @@ class Picker:
         self._hold = hold or policy.hold_seconds
 
     def pick(self, candidates: Sequence[Candidate], load: WorkerLoad) -> Decision:
-        limits = Limits(self._capacity, self._policy, load)
+        limits = Limits(self._capacity, load)
         room = Room(self._capacity, load)
         may_start, waits = limits.sort_out(candidates)
         order = self._order(may_start, load)
@@ -44,6 +44,8 @@ class Picker:
         while (candidate := next(proposals, None)) is not None:
             if (limited := limits.wait(candidate)) is not None:
                 waits[candidate.job_id] = limited
+                if self._collects(candidate, load):
+                    limits.collect_for(candidate)
                 order.drop(candidate)
                 if order.changes:
                     proposals = iter(order)
@@ -67,7 +69,7 @@ class Picker:
         return Decision(starts=starts, waits=waits | waits_for_room)
 
     def _collects(self, candidate: Candidate, load: WorkerLoad) -> bool:
-        """Tell whether room is collected for a job that does not fit.
+        """Tell whether room is collected for a job that does not fit the worker or its tenant.
 
         In FIFO every job takes one place, so the next free one always fits the first in line.
         """

@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from fairlane.application.tenants import RuleBook
 from fairlane.domain.jobs.entities import Lane
 from fairlane.domain.scheduling.budget import ResourceLedger
 from fairlane.domain.scheduling.capacity import Capacity, LaneRoom, Mode
@@ -23,6 +24,7 @@ from fairlane.domain.scheduling.ports import (
     WorkerLoad,
 )
 from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.scheduling.tenants import Scope, TenantRule, TenantRules, counted
 from fairlane.errors import ConfigurationError
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
@@ -60,7 +62,9 @@ class Simulation:
 
     def __init__(self, capacity: Capacity, policy: SchedulingPolicy | None = None) -> None:
         self.capacity = capacity
-        self.picker = Picker(capacity, policy or SchedulingPolicy())
+        policy = policy or SchedulingPolicy()
+        self.picker = Picker(capacity, policy)
+        self.rules = RuleBook(policy.tenant_rule, mode=capacity.mode, worker="simulated")
         self.ledger = ResourceLedger(capacity)
         self.now = START
         self.queue: list[Candidate] = []
@@ -97,12 +101,17 @@ class Simulation:
 
     def decide(self) -> Decision:
         active = [job for job, _ in self.running.values()]
+        running: dict[Scope, Resources] = {}
+        for job in active:
+            scope = job.tenant, job.lane
+            running[scope] = running.get(scope, Resources()) + counted(job.demand)
         load = WorkerLoad(
             now=self.now,
             free=self.ledger.free,
             used=self.ledger.used_by_lane,
             used_by_compute=self.ledger.used_by_compute,
-            running=Counter((job.tenant, job.lane) for job in active),
+            rules=self.rules.of({job.tenant for job in self.queue}),
+            running=running,
             last_started=self.last_started,
             lane_started=self.lane_started,
             active_keys=frozenset(
@@ -144,6 +153,10 @@ class Simulation:
                 return second
             self.tick()
         pytest.fail(f"{job.job_id} did not start within {limit} seconds")
+
+
+def weighing(**weights: int) -> TenantRules:
+    return lambda tenant: TenantRule(weight=weights.get(tenant or "", 1))
 
 
 def repeat(number: int, action: Callable[[], object]) -> Callable[[], None]:
@@ -286,7 +299,19 @@ def test_level_tenants_take_turns_and_weights_set_their_shares() -> None:
         return Counter(job.tenant for job in worker.started)
 
     assert starts(SchedulingPolicy()) == {"a": 40, "b": 40}
-    assert starts(SchedulingPolicy(tenant_weights={"a": 3})) == {"a": 60, "b": 20}
+    assert starts(SchedulingPolicy(tenant_rule=weighing(a=3))) == {"a": 60, "b": 20}
+
+
+def test_a_small_weight_always_keeps_one_job_running() -> None:
+    policy = SchedulingPolicy(tenant_rule=weighing(a=10, b=1))
+    worker = Simulation(only(Lane.STANDARD, size=11), policy)
+    for tenant in ("a", "b"):
+        for _ in range(300):
+            worker.add(Lane.STANDARD, tenant=tenant)
+    for _ in range(20):
+        worker.fill(seconds=1)
+        assert Counter(job.tenant for job, _ in worker.running.values()) == {"a": 10, "b": 1}
+        worker.tick()
 
 
 @pytest.mark.parametrize("pair", [("a", None), (None, "a")])
@@ -301,9 +326,6 @@ def test_jobs_without_a_tenant_take_turns_like_one_tenant(
     last = worker.add(Lane.STANDARD, tenant=waiting)
     # The first job lasts one second, and one more of three seconds may go before the newcomer.
     assert worker.run_until_started(last, lambda: None, limit=50) <= 1 + 3
-    weights: dict[str | None, int] = {None: 3}
-    policy = SchedulingPolicy(tenant_weights=weights)
-    assert (policy.weight(None), policy.weight("a")) == (3, 1)
 
 
 def test_project_without_tenants_starts_by_priority_then_in_order() -> None:
@@ -330,7 +352,7 @@ def test_held_large_job_does_not_starve_small_jobs_of_waiting_tenants() -> None:
 
 
 def test_tenant_limit_counts_running_jobs_and_frees_the_lane_for_others() -> None:
-    worker = Simulation(SHARED, SchedulingPolicy(tenant_limits={Lane.STANDARD: 1}))
+    worker = Simulation(SHARED, SchedulingPolicy(tenant_rule=TenantRule(jobs=1)))
     worker.add(Lane.STANDARD, tenant="a")
     second = worker.add(Lane.STANDARD, tenant="a")
     other = worker.add(Lane.STANDARD, tenant="b")
@@ -375,8 +397,9 @@ def test_jobs_chosen_together_are_those_chosen_one_by_one(capacity: Capacity, se
     choose = random.Random(seed)
     policy = SchedulingPolicy(
         hold_after_seconds=4,
-        tenant_limits={Lane.STANDARD: 3, Lane.HEAVY: 2},
-        tenant_weights={"a": 2},
+        tenant_rule=lambda tenant: TenantRule(
+            weight=2 if tenant == "a" else 1, jobs=4, lanes={Lane.STANDARD: 3, Lane.HEAVY: 2}
+        ),
     )
     together, one_by_one = Simulation(capacity, policy), Simulation(capacity, policy)
     for _ in range(30):

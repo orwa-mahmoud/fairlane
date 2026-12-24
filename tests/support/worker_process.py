@@ -16,9 +16,9 @@ from fairlane import (
     Client,
     JobContext,
     JobRegistry,
-    Lane,
     SchedulingPolicy,
     Settings,
+    TenantRule,
     Worker,
 )
 from support.workers import own
@@ -77,10 +77,9 @@ async def send_once(context: JobContext, payload: Task) -> int:
     return context.attempt
 
 
-async def main(url: str, registry: str, tenant_limit: str = "") -> None:
+async def main(url: str, registry: str, tenant_limit: str = "0") -> None:
     chosen: JobRegistry = import_module(registry).jobs
-    limits: dict[str, int] = {Lane.STANDARD: int(tenant_limit)} if tenant_limit else {}
-    policy = SchedulingPolicy(tenant_limits=limits)
+    policy = SchedulingPolicy(tenant_rule=TenantRule(jobs=int(tenant_limit) or None))
     async with Client.connect(url, settings=SETTINGS) as client:
         await Worker(client, chosen, settings=own(client, compute_max=2), policy=policy).run()
 
