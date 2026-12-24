@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from fairlane import ALL, Client, JobContext, JobRegistry, Missed, Recurrence, Schedule, Settings
+from fairlane.application.worker import SCHEDULES_PER_ROUND
 from fairlane.domain.jobs.entities import MAX_PRIORITY, Job, JobState, JobSubmission
 from fairlane.domain.jobs.ports import JobQuery, JobStore, OperatorAction
 from fairlane.errors import ConfigurationError, ScheduleNotFoundError
@@ -289,6 +290,30 @@ async def test_worker_runs_a_schedule_and_knows_which_run_it_is(database: Databa
         async with running(client, jobs):
             await eventually(lambda: len(runs) == 1)
     assert runs == [stored.next_run_at] == [turn]
+
+
+async def test_very_many_schedules_due_at_once_wait_for_no_other_look(database: Database) -> None:
+    jobs = JobRegistry()
+    ran: set[str | None] = set()
+    many = 2 * SCHEDULES_PER_ROUND + 1
+
+    @jobs.job("tick", Message)
+    async def tick(context: JobContext, payload: Message) -> None:
+        ran.add(context.tenant)
+
+    ahead = timedelta()
+
+    async with Client.connect(
+        database.url, settings=Settings(poll_seconds=60), clock=lambda: datetime.now(UTC) + ahead
+    ) as client:
+        await client.migrate()
+        for number in range(many):
+            await client.schedule(
+                tick, Message("a"), name="tick", tenant=f"t{number}", rule="0 0 * * *", zone="UTC"
+            )
+        ahead = timedelta(days=1)
+        async with running(client, jobs):
+            await eventually(lambda: len(ran) == many)
 
 
 def test_schedule_cannot_carry_a_due_time() -> None:

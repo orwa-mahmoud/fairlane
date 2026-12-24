@@ -52,6 +52,7 @@ class ScheduleStore(Protocol):
     async def run_schedules(self, *, limit: int) -> float | None:
         """Submit the jobs of schedules that are due. Return the seconds until the next one is.
 
+        That is zero when ``limit`` schedules were run, because others may be due as well.
         Submitting a schedule's jobs and moving it to its next run is one transaction, so
         competing workers and a crash cannot repeat or lose a run.
         """

@@ -248,6 +248,8 @@ class ScheduleQueries(SqlBase):
                         exc_info=True,
                     )
             last = due[-1]
+        if not limit:
+            return 0.0  # Others may be due too.
         async with self._read() as session:
             upcoming = await session.rows(
                 "SELECT MIN(next_run_at) AS next_run_at FROM fairlane_schedules"
