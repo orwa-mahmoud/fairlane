@@ -318,7 +318,7 @@ tr .step { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lanes { display: flex; flex-wrap: wrap; gap: 0.375rem 1.25rem; margin: 0; padding: 0; list-style: none; }
 .lanes li { min-width: 0; overflow-wrap: anywhere; }
 .lanes .aside { margin: 0; }
-.lanes .full { color: var(--_care); font-weight: 550; }
+:is(.lanes, .workers) .full { color: var(--_care); font-weight: 550; }
 
 /* One job beside the list. */
 .split.opened { display: grid; grid-template-columns: minmax(0, 1fr) minmax(22rem, 34%); }

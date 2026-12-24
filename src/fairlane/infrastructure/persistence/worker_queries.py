@@ -6,6 +6,7 @@ from dataclasses import asdict
 from typing import Any, Final
 
 from fairlane.domain.scheduling.capacity import Capacity, LaneRoom, Mode
+from fairlane.domain.scheduling.memory import MemoryInUse
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.scheduling.tenants import TenantRule
 from fairlane.domain.workers import StoredWorker, WorkerHealth, WorkerReport
@@ -94,6 +95,7 @@ def _document(report: WorkerReport) -> dict[str, Any]:
         "used_by_compute": asdict(report.used_by_compute),
         "tenant_rule": _rule_document(report.tenant_rule),
         "tenant_rules": [[t, _rule_document(rule)] for t, rule in report.tenant_rules.items()],
+        "memory": None if report.memory is None else asdict(report.memory),
         "kinds": [[*kind, asdict(demand)] for kind, demand in report.demands.items()],
     }
 
@@ -113,6 +115,7 @@ def _report(name: str, document: dict[str, Any]) -> WorkerReport:
             (kind, version): Resources(**(demand[0] if demand else {}))
             for kind, version, *demand in document["kinds"]
         },
+        memory=MemoryInUse(**memory) if (memory := document.get("memory")) else None,
     )
 
 

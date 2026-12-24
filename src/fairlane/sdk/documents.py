@@ -126,6 +126,9 @@ def worker_document(worker: StoredWorker) -> Document:
             "used": _amounts(report.used_by_compute, capacity),
             "most": _most(capacity.compute_most, capacity),
         },
+        "memory_in_use": None
+        if report.memory is None
+        else asdict(report.memory) | {"paused": report.memory.paused},
         "started_at": _time(worker.started_at),
         "seen_at": _time(worker.seen_at),
     }

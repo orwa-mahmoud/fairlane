@@ -5,11 +5,12 @@ variable is the field name in capitals after ``FAIRLANE_``.
 """
 
 import os
-from dataclasses import Field, dataclass, field, fields
-from typing import TYPE_CHECKING, Any, Self
+from dataclasses import Field, dataclass, field, fields, replace
+from typing import TYPE_CHECKING, Any, Final, Literal, Self
 
 from fairlane._numbers import is_positive
-from fairlane.configuration.lanes import read_capacity
+from fairlane.configuration.lanes import read_capacity, read_memory_limit
+from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import ConfigurationError
 
 if TYPE_CHECKING:
@@ -19,6 +20,14 @@ if TYPE_CHECKING:
 
 ENVIRONMENT_PREFIX = "FAIRLANE_"
 
+AUTO: Final = "auto"
+"""Stands for the size of the server that a worker runs on."""
+
+_ANY_SERVER: Final = Resources(cpu_millicores=1000, memory_mib=1024)
+"""Shows whether settings fit together before the size of the server is known."""
+
+_SIZE = {"size": True}
+"""Marks a setting that is a number or ``auto``."""
 _TEXT = {"text": True}
 """Marks a setting whose variable is not a plain number."""
 _SWITCH = {"switch": True}
@@ -36,11 +45,19 @@ class Settings:
 
     jobs_at_once: int | None = None
     """How many jobs a worker runs at once, first in, first out. 50 when nothing is set."""
-    cpu_millicores: int | None = None
+    cpu_millicores: int | Literal["auto"] | None = field(default=None, metadata=_SIZE)
     """The CPU for a worker's jobs, in thousandths of a core. Set it together with
-    ``memory_mib`` and without ``jobs_at_once``. Every job must then state its own."""
-    memory_mib: int | None = None
-    """The memory for a worker's jobs in MiB. Set it together with ``cpu_millicores``."""
+    ``memory_mib`` and without ``jobs_at_once``. Every job must then state its own.
+
+    ``auto`` takes all the CPU of the container, or of the computer when there is no limit. A
+    worker reads it once, when it is made."""
+    memory_mib: int | Literal["auto"] | None = field(default=None, metadata=_SIZE)
+    """The memory for a worker's jobs in MiB. Set it together with ``cpu_millicores``. ``auto``
+    takes all the memory of the container, or of the computer."""
+    pause_above_memory: str | None = field(default=None, metadata=_TEXT)
+    """Start nothing new while more than this percent of the container's or the computer's memory is
+    really in use, such as ``85%``. Running jobs go on. Only with ``cpu_millicores`` and
+    ``memory_mib``. When not set, the memory in use is never read."""
     lanes: str = field(default="", metadata=_TEXT)
     """Lanes of your own, and what lanes get: ``replies:10-60,emails,reports:0-20``.
 
@@ -91,22 +108,65 @@ class Settings:
                     raise ConfigurationError(f"{each.name} must be True or False.")
                 continue
             optional = value is None or (type(value) is int and value == each.default == 0)
-            if each.metadata == _TEXT or optional:
+            if each.metadata == _TEXT or optional or _is_auto(each, value):
                 continue
             allowed = (int,) if _is_whole(each) else (int, float)
             if type(value) not in allowed or not is_positive(value):
-                raise ConfigurationError(f"{each.name} must be {_kind(each)} greater than zero.")
-        _ = self.capacity  # Refuses amounts and lanes that do not fit together.
+                raise ConfigurationError(
+                    f"{each.name} must be {_kind(each)} greater than zero{_or_auto(each)}."
+                )
+        # Refuses amounts and lanes that do not fit together.
+        capacity = self.for_server(_ANY_SERVER).capacity
+        if self.pause_above_memory is not None:
+            read_memory_limit(self.pause_above_memory, capacity.mode)
+
+    @property
+    def takes_server(self) -> bool:
+        """Whether a worker takes all the CPU or all the memory of its server."""
+        return AUTO in (self.cpu_millicores, self.memory_mib)
+
+    def for_server(self, size: Resources) -> Self:
+        """Return the same settings with the numbers of a server in place of ``auto``.
+
+        A worker does this itself. Use it to check workers for a server that you know, for example
+        in a ``Deployment``.
+        """
+        if not self.takes_server:
+            return self
+        cpu, memory = self.cpu_millicores, self.memory_mib
+        return replace(
+            self,
+            cpu_millicores=size.cpu_millicores if cpu == AUTO else cpu,
+            memory_mib=size.memory_mib if memory == AUTO else memory,
+        )
 
     @property
     def capacity(self) -> "Capacity":
-        """What a worker with these settings may run at once."""
+        """What a worker with these settings may run at once.
+
+        With ``auto`` that depends on the server, so ask ``for_server`` first.
+        """
+        cpu, memory = self.cpu_millicores, self.memory_mib
+        if isinstance(cpu, str) or isinstance(memory, str):
+            raise ConfigurationError(
+                "With auto, what a worker may run depends on its server. "
+                "Name the size with settings.for_server(Resources(...)) first."
+            )
         return read_capacity(
             jobs_at_once=self.jobs_at_once,
-            cpu_millicores=self.cpu_millicores,
-            memory_mib=self.memory_mib,
+            cpu_millicores=cpu,
+            memory_mib=memory,
             lanes=self.lanes,
             compute_max=self.compute_max,
+        )
+
+    @property
+    def pause_above_percent(self) -> int | None:
+        """``pause_above_memory`` as a number."""
+        if self.pause_above_memory is None:
+            return None
+        return read_memory_limit(
+            self.pause_above_memory, self.for_server(_ANY_SERVER).capacity.mode
         )
 
     @classmethod
@@ -129,11 +189,17 @@ def _read(setting: Field[Any], text: str) -> str | float | bool:
         if text.lower() not in _SWITCH_WORDS:
             raise ConfigurationError(f"{_variable(setting)} must be true or false.")
         return _SWITCH_WORDS[text.lower()]
+    if _is_auto(setting, text.strip().lower()):
+        return AUTO
     return _number(setting, text)
 
 
 def _variable(setting: Field[Any]) -> str:
     return ENVIRONMENT_PREFIX + setting.name.upper()
+
+
+def _is_auto(setting: Field[Any], value: object) -> bool:
+    return setting.metadata == _SIZE and value == AUTO
 
 
 def _is_whole(setting: Field[Any]) -> bool:
@@ -144,8 +210,14 @@ def _kind(setting: Field[Any]) -> str:
     return "a whole number" if _is_whole(setting) else "a number"
 
 
+def _or_auto(setting: Field[Any]) -> str:
+    return f", or {AUTO}" if setting.metadata == _SIZE else ""
+
+
 def _number(setting: Field[Any], text: str) -> float:
     try:
         return int(text) if _is_whole(setting) else float(text)
     except ValueError as exc:
-        raise ConfigurationError(f"{_variable(setting)} must be {_kind(setting)}.") from exc
+        raise ConfigurationError(
+            f"{_variable(setting)} must be {_kind(setting)}{_or_auto(setting)}."
+        ) from exc

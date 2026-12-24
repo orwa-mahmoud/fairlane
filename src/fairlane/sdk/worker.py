@@ -3,14 +3,17 @@
 import logging
 import os
 import socket
-from collections.abc import Sequence
+import threading
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from inspect import iscoroutinefunction
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 from uuid import uuid4
 
 from fairlane.application.own_order import Pick
 from fairlane.application.wakeup import WakeSignal
 from fairlane.application.worker import WorkerRunner, WorkerTiming
+from fairlane.bootstrap.server import fit_to_server, watch_memory
 from fairlane.configuration.settings import Settings
 from fairlane.domain.events import Observer
 from fairlane.domain.jobs.entities import Profile
@@ -27,6 +30,9 @@ if TYPE_CHECKING:
     from fairlane.application.execute import Executor
 
 logger = logging.getLogger("fairlane.worker")
+
+_WHOLE_SERVER: Final = threading.Lock()
+"""Held by the running worker of this process that takes the size of the server."""
 
 
 class Worker:
@@ -61,7 +67,9 @@ class Worker:
             raise ConfigurationError(
                 "The pick function must be a plain function, not an async one."
             )
-        chosen = settings or client.settings
+        wanted = settings or client.settings
+        self._takes_server = wanted.takes_server
+        chosen = fit_to_server(wanted)
         self._capacity = chosen.capacity
         _require_known(registry, self._capacity)
         self._client = client
@@ -93,11 +101,17 @@ class Worker:
             observers=observers,
             name=self.name,
             jobs_ahead=chosen.jobs_ahead,
+            memory=watch_memory(chosen, worker=self.name),
             max_result_bytes=chosen.max_payload_bytes,
             keep_error_messages=chosen.keep_error_messages,
             executors=executors,
         )
         self._warn_of_jobs_too_large(registry)
+
+    @property
+    def capacity(self) -> Capacity:
+        """What it may run at once. With ``auto`` it holds the size that the worker found."""
+        return self._capacity
 
     @property
     def stopping(self) -> bool:
@@ -106,6 +120,33 @@ class Worker:
 
     async def run(self) -> None:
         """Run jobs until ``stop`` is called. Cancelling it returns unfinished jobs at once."""
+        with self._server_to_itself():
+            await self._run()
+
+    @contextmanager
+    def _server_to_itself(self) -> Iterator[None]:
+        """Refuse a second worker that takes the whole server, because both would fill it."""
+        if not self._takes_server:
+            yield
+            return
+        if not _WHOLE_SERVER.acquire(blocking=False):
+            raise ConfigurationError(
+                f"Worker {self.name} does not start, because another worker of this process has "
+                "auto too, and each would take the whole server. Give them numbers instead."
+            )
+        try:
+            yield
+        finally:
+            _WHOLE_SERVER.release()
+
+    async def _run(self) -> None:
+        if self._takes_server:
+            logger.info(
+                "Worker %s found the size of its server and may use %d millicores and %d MiB.",
+                self.name,
+                self._capacity.total.cpu_millicores,
+                self._capacity.total.memory_mib,
+            )
         logger.info("Worker %s serves the lanes %s.", self.name, ", ".join(self._capacity.served))
         if self._without_handler:
             logger.warning(

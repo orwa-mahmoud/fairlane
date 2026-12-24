@@ -25,6 +25,8 @@ class WaitReason(StrEnum):
     """Its lane already uses the most it may on this worker."""
     COMPUTE_LIMIT = "compute_limit"
     """Calculation jobs already use the most they may on this worker."""
+    MEMORY_IN_USE = "memory_in_use"
+    """It would fit, but more memory is really in use than ``pause_above_memory`` allows."""
     HELD = "held"
     """The free capacity is being collected for a job that has waited longer."""
     TENANT_LIMIT = "tenant_limit"
@@ -197,6 +199,8 @@ class WorkerLoad:
     """When any worker last started a job for each tenant and lane."""
     lane_started: Mapping[str, datetime] = field(default_factory=dict)
     """When this worker last started a job of each lane."""
+    memory_paused: bool = False
+    """Whether too much memory is really in use to start anything."""
     active_keys: frozenset[tuple[str | None, str]] = frozenset()
     """Tenant and ordering key of work known to be unfinished."""
 

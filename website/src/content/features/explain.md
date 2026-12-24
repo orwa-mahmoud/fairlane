@@ -36,6 +36,8 @@ summary  No worker is running.
   that one is `uncertain`, [resolve it](/features/uncertain-jobs/#say-what-happened).
 - **`lane_limit`**: the lane already uses the most it may. Wait, or raise its second number in `FAIRLANE_LANES`.
 - **`compute_limit`**: calculation jobs already use the most they may. Wait, or raise `FAIRLANE_COMPUTE_MAX`.
+- **`memory_in_use`**: more memory is really in use than `FAIRLANE_PAUSE_ABOVE_MEMORY` allows. Wait, and state in
+  `memory_mib` what the jobs really use.
 - **`tenant_limit`**: the tenant has as many running jobs as it may have. Wait, or raise its limit.
 
 ## The worker is lost

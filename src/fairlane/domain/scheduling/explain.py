@@ -21,6 +21,7 @@ from fairlane.domain.workers import WorkerReport
 _CLOSEST_FIRST: Final = (
     WaitReason.QUEUED,
     WaitReason.TENANT_LIMIT,
+    WaitReason.MEMORY_IN_USE,
     WaitReason.LANE_LIMIT,
     WaitReason.COMPUTE_LIMIT,
     WaitReason.BUSY,
@@ -44,6 +45,8 @@ _MEANING: Final = {
     WaitReason.PROTECTED: "The room that is free is kept for other lanes than {lane}.",
     WaitReason.LANE_LIMIT: "The lane {lane} already uses the most it may.",
     WaitReason.COMPUTE_LIMIT: "Calculation jobs already use the most they may.",
+    WaitReason.MEMORY_IN_USE: "It would fit, but more memory is really in use than the worker's "
+    "pause_above_memory allows. It starts once memory is free again.",
     WaitReason.UNSCHEDULABLE: "It needs more than any running worker may give it, by its size, "
     "the most for the lane {lane} or the most for calculation jobs. "
     "Start a worker with more room or cancel the job.",
@@ -128,6 +131,7 @@ def _ask(job: Job, worker: WorkerReport, tenant_running: Mapping[str, Resources]
         used_by_compute=worker.used_by_compute,
         rules={submission.tenant: worker.rule_of(submission.tenant)},
         running={(submission.tenant, lane): held for lane, held in tenant_running.items()},
+        memory_paused=worker.memory is not None and worker.memory.paused,
     )
     waits = Picker(worker.capacity, SchedulingPolicy()).pick([candidate], load).waits
     return waits.get(job.id) or Wait(reason=WaitReason.QUEUED)

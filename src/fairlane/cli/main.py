@@ -15,6 +15,7 @@ from typing import Final
 from fairlane.bootstrap.backends import BACKEND_DRIVERS, REDIS_DRIVER, WEB_SERVER, parse_backend
 from fairlane.cli import commands
 from fairlane.cli.output import as_json
+from fairlane.configuration.settings import AUTO
 from fairlane.domain.jobs.entities import JobState, Resolution
 from fairlane.domain.jobs.ports import LARGEST_PAGE
 from fairlane.domain.jobs.retention import Retention
@@ -158,14 +159,33 @@ def _add_worker(group: "Group") -> None:
         "what may run at once", "a number of jobs, or CPU and memory. 50 jobs when nothing is set"
     )
     room.add_argument("--jobs-at-once", type=int, help="jobs that run at once, first in, first out")
-    room.add_argument("--cpu-millicores", type=int, help="thousandths of a CPU core for the jobs")
-    room.add_argument("--memory-mib", type=int, help="memory for the jobs in MiB")
+    room.add_argument(
+        "--cpu-millicores",
+        type=_number_or_auto,
+        metavar="NUMBER",
+        help="thousandths of a CPU core for the jobs, or auto for all of the server",
+    )
+    room.add_argument(
+        "--memory-mib",
+        type=_number_or_auto,
+        metavar="NUMBER",
+        help="memory for the jobs in MiB, or auto for all of the server",
+    )
+    room.add_argument(
+        "--pause-above-memory",
+        metavar="PERCENT",
+        help="start nothing new while more of the memory is really in use, such as 85%%",
+    )
     room.add_argument(
         "--lanes", help="what lanes get, such as replies:10-60,emails or replies:20%%-100%%"
     )
     room.add_argument(
         "--compute-max", help="the most calculation jobs, such as 2 or 50%% of the CPU and memory"
     )
+
+
+def _number_or_auto(text: str) -> int | str:
+    return text if text == AUTO else int(text)
 
 
 def _add_jobs(group: "Group") -> None:

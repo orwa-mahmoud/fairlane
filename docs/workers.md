@@ -30,6 +30,45 @@ starts only when its CPU, memory, task slot and process slot are all free. On th
 Measured on SQLite, a worker process used about 40 MiB before any job's own memory, and an export
 that filled 150 MiB used 182 MiB in its child process.
 
+## Fit a worker to its server
+
+With `auto` a worker takes the whole server, so a bigger server runs more jobs and nobody changes a
+number:
+
+```ini
+FAIRLANE_CPU_MILLICORES=auto
+FAIRLANE_MEMORY_MIB=auto
+FAIRLANE_PAUSE_ABOVE_MEMORY=85%
+```
+
+`auto` is the CPU and memory limit of the container, or the size of the computer when there is no
+limit. The worker reads it once, when it is made, and says what it found. One of the two can be a
+number. Nothing is taken off for the worker itself or for other programs. Set numbers to leave them
+some.
+
+**Use `auto` for one worker per container.** Each one takes the whole server. A second one in the same
+process is refused. Two processes in one container do not know of each other, so give those numbers.
+
+Fairlane plans with the memory that a job states and cannot stop a job that uses more.
+`FAIRLANE_PAUSE_ABOVE_MEMORY` looks at the memory that is really in use on the server or in the
+container, before each round of starts. Above the percent nothing new starts, even when the
+calculation says there is room. Running jobs go on, and new ones start when memory is free again.
+
+- It works with `auto` and with numbers, and not on a worker that counts jobs. When it is not set, the
+  memory in use is never read.
+- File cache that the system frees by itself does not count as in use.
+- Jobs that start together have not used their memory yet, so they are not held back. State what a job
+  really needs, and leave some room above the percent.
+- `fairlane explain`, `fairlane workers` and the admin page say when jobs wait for it, and the log does
+  at most once a minute.
+
+When a size or a use that you asked for cannot be read, the worker does not start and says why. That is
+so in a Windows container with a limit: set numbers there. When the use cannot be read later, nothing
+new starts until it can.
+
+To check jobs against a server before you start, name its size:
+`settings.for_server(Resources(cpu_millicores=2000, memory_mib=4096)).capacity`.
+
 ## Roles
 
 - **A shared worker** serves every lane. Each lane is guaranteed a quarter of the CPU, the memory
