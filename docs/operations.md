@@ -164,7 +164,7 @@ and beside the new ones. [Compatibility and releases](releasing.md#tables) says 
 | Code | Meaning |
 | --- | --- |
 | 0 | Done |
-| 1 | `wait`: the job did not succeed. `delete-tenant --delete`: running jobs are left |
+| 1 | `wait`: the job did not succeed. `delete-tenant --delete`: running jobs are left. Any command: it is done, but its answer could not be written, for example to a full disk |
 | 2 | Wrong input or configuration |
 | 3 | No such job or schedule for this tenant, or without a tenant when none was given |
 | 4 | Refused, because the job changed or is in another state |

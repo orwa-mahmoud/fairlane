@@ -87,8 +87,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         print(f"fairlane: {INTERRUPTED}", file=sys.stderr)
         return EXIT_INTERRUPTED
-    _print(as_json(answer.document) if arguments.json else answer.text)
-    return EXIT_OK if answer.succeeded else EXIT_NOT_SUCCEEDED
+    printed = _print(as_json(answer.document) if arguments.json else answer.text)
+    return EXIT_OK if answer.succeeded and printed else EXIT_NOT_SUCCEEDED
 
 
 def _parse(argv: Sequence[str] | None) -> Namespace:
@@ -115,15 +115,21 @@ def _require_text(arguments: Namespace) -> None:
             ) from exc
 
 
-def _print(text: str) -> None:
-    """Print an answer. Its reader may leave early, as ``head`` does."""
+def _print(text: str) -> bool:
+    """Print an answer, and return whether all of it arrived that somebody wanted to read."""
     if sys.stdout is None:  # The command was started with its output closed.
-        return
+        return True
     try:
         print(writable(text, sys.stdout.encoding), flush=True)
-    except BrokenPipeError:
-        # Python flushes once more when it ends, and would report the closed pipe then.
+    except OSError as exc:
+        # Python flushes once more when it ends, and would report the same problem then.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        if isinstance(exc, BrokenPipeError):  # The reader has left early, as ``head`` does.
+            return True
+        problem = f"The command is done, but its answer could not be written: {exc.strerror}."
+        print(f"fairlane: {problem}", file=sys.stderr)
+        return False
+    return True
 
 
 def _run(arguments: Namespace) -> commands.Answer:

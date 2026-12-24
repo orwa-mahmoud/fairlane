@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import signal
+import subprocess
 import sys
 from asyncio import StreamReader, StreamWriter
 from asyncio.subprocess import Process
@@ -558,6 +559,17 @@ def test_command_with_closed_output_still_succeeds(
 ) -> None:
     monkeypatch.setattr("sys.stdout", None)
     assert main(["--database", f"sqlite:///{tmp_path}/jobs.sqlite3", "migrate"]) == 0
+
+
+@pytest.mark.engine("sqlite")
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot limit the size of a file")
+def test_answer_that_the_disk_has_no_room_for_is_reported_in_one_line(tmp_path: Path) -> None:
+    """A limit for the size of a file ends the write as a full disk does."""
+    command = f"ulimit -f 0; exec '{COMMAND}' doctor > '{tmp_path / 'answer.txt'}'"
+    result = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, check=False)
+    assert result.returncode == 1
+    assert result.stderr.startswith("fairlane: ")
+    assert result.stderr.count("\n") == 1
 
 
 async def test_worker_writes_the_log_as_the_application_has_set_it_up(
