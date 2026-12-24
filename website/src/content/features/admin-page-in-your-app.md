@@ -150,6 +150,20 @@ It has no dependencies, takes over your colours and font through CSS properties,
 If your website has another address than the API, name it: `fairlane_ui(client, guard=guard, origins=["https://app.example.com"])`. Requests
 from any other website are refused.
 
+The browser asks for permission as well, which your framework gives. Without it the page says that the server cannot be reached. In FastAPI:
+
+```python
+app.add_middleware(
+    CORSMiddleware,  # from fastapi.middleware.cors
+    allow_origins=["https://app.example.com"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "DELETE"],
+    allow_headers=["*"],
+)
+```
+
+If your login is a cookie, set `credentials="include"` on the element too.
+
 ## Good to know
 
 - Your app's own server answers the requests, so `fairlane[ui]` is not needed.

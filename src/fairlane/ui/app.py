@@ -56,7 +56,8 @@ def fairlane_ui(
     ``["change_schedule", "add_schedule", "run_schedule"]``. The page does not show them.
 
     Requests that a page of another website sends are refused. When your own pages have another
-    address than the API, name theirs in ``origins``, such as ``https://app.example.com``.
+    address than the API, name theirs in ``origins``, such as ``https://app.example.com``. Your
+    framework has to send the CORS headers that allow those pages to read the answers.
 
     ``live`` says how an open page learns about changes. ``Live.SSE`` keeps one connection open for
     each visible page. A server that stops waits for open connections, so give it a limit, for

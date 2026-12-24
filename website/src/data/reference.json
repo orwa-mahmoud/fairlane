@@ -2756,7 +2756,7 @@
     "The page is at that address, and the API is below ``api/``. The page's files hold no jobs, so they are sent to everybody. Everything about a job comes from the API.",
     "``guard`` is asked before every action whether the user behind the request may take it. An error that it raises goes on to your framework, so it can also send a user to your login.",
     "``disabled`` names actions that nobody may take, whatever the guard says, such as ``[\"change_schedule\", \"add_schedule\", \"run_schedule\"]``. The page does not show them.",
-    "Requests that a page of another website sends are refused. When your own pages have another address than the API, name theirs in ``origins``, such as ``https://app.example.com``.",
+    "Requests that a page of another website sends are refused. When your own pages have another address than the API, name theirs in ``origins``, such as ``https://app.example.com``. Your framework has to send the CORS headers that allow those pages to read the answers.",
     "``live`` says how an open page learns about changes. ``Live.SSE`` keeps one connection open for each visible page. A server that stops waits for open connections, so give it a limit, for example ``uvicorn --timeout-graceful-shutdown 5``. The pages connect again by themselves."
    ],
    "signature": "fairlane_ui(\n    client: Client,\n    *,\n    guard: Guard,\n    disabled: Collection[Action | str] = (),\n    origins: Collection[str] = (),\n    live: Live = Live.POLL,\n) -> Application"
