@@ -70,6 +70,7 @@ const filters = ({ filters, sort, shows, filtered, known, showsFilters }) => htm
       </svg>
       ${field("kind", "Kind", filters.kind, known.kind)}
       ${field("error", "Error starts with", filters.error, known.error)}
+      ${field("error_code", "Error code", filters.error_code, known.error_code)}
       ${shows.tenant && field("tenant", "Tenant", filters.tenant, known.tenant)}
       ${shows.owner && field("owner", "Owner", filters.owner, known.owner)}
       ${field("id", "Job id", filters.id)}
@@ -278,7 +279,12 @@ const row = (job, { shows, job: open, now, may, chosen, everything }) => html`
 /** What there is to say about the job now. @param {Job} job */
 function note(job) {
   if (job.state === "running" && job.progress) return progress(job.progress);
-  if (job.error && job.state !== "succeeded") return html`<span class="error">${job.error}</span>`;
+  if (job.error && job.state !== "succeeded") {
+    // An error without a code of its own already begins with its code, the name of its class.
+    const says = job.error_code && job.error.split(":")[0] !== job.error_code;
+    return html`${says && html`<code>${job.error_code}</code>`}
+      <span class="error">${job.error}</span>`;
+  }
   return html`<code>${job.id.slice(0, 8)}</code>`;
 }
 

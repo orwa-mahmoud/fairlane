@@ -146,6 +146,7 @@ async def show_page(call: Call) -> Document:
         states=query.members("state", JobState),
         kind=query.text("kind"),
         error=query.text("error"),
+        error_code=query.text("error_code"),
         job_id=query.text("id"),
         since=query.moment("since"),
         until=query.moment("until"),
@@ -407,11 +408,12 @@ async def clean_up(call: Call) -> Document:
 async def _wanted_jobs(call: Call, limit: int) -> tuple[Sequence[Job], int | None]:
     """Read the newest jobs that fit the filters, and where to go on.
 
-    No index finds a kind or an error. The queue is searched in steps, so that a rare one among
-    millions of jobs neither keeps the user waiting nor the database busy for long.
+    No index finds a kind, an error or its code. The queue is searched in steps, so that a
+    rare one among millions of jobs neither keeps the user waiting nor the database busy for long.
     """
     whose, before = call.query.whose(), call.query.number("before")
-    kind, error, job_id = (call.query.text(name) for name in ("kind", "error", "id"))
+    texts = ("kind", "error", "error_code", "id")
+    kind, error, error_code, job_id = (call.query.text(name) for name in texts)
     since, until = call.query.moment("since"), call.query.moment("until")
     search = partial(
         call.client.jobs,
@@ -420,12 +422,13 @@ async def _wanted_jobs(call: Call, limit: int) -> tuple[Sequence[Job], int | Non
         states=call.query.members("state", JobState),
         kind=kind,
         error=error,
+        error_code=error_code,
         job_id=job_id,
         since=since,
         until=until,
     )
     await call.access.require(Action.VIEW, whose)
-    if job_id is not None or (kind is None and error is None):
+    if job_id is not None or (kind is None and error is None and error_code is None):
         jobs = await search(before=before, limit=limit)
         return jobs, jobs[-1].sequence if len(jobs) == limit else None
     first, end = await call.client.store.span(since, until)
@@ -515,7 +518,7 @@ def _require_unchanged(job: Job, generation: int) -> None:
 
 _WHOSE: Final = ("tenant", "all_tenants", "owner")
 _TIME: Final = ("since", "until")
-_FILTERS: Final = (*_WHOSE, *_TIME, "state", "kind", "error", "id")
+_FILTERS: Final = (*_WHOSE, *_TIME, "state", "kind", "error", "error_code", "id")
 _JOB: Final = ("id", "tenant")
 _SCHEDULE: Final = ("name", "tenant")
 _RULE: Final = ("rule", "zone")

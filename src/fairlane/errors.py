@@ -149,13 +149,21 @@ class JobFailedError(FairlaneError):
 
     Any other exception is stored by its type name only, because its text may hold private data.
     Pass ``retry=False`` when another attempt cannot help, or ``retry_after_seconds`` when the
-    other side said how long to wait.
+    other side said how long to wait. ``code`` is a short name for the reason, such as
+    ``CARD_EXPIRED``, by which such jobs can be found. Without it the code is the name of the
+    error's class.
     """
 
     def __init__(
-        self, message: str, *, retry: bool = True, retry_after_seconds: float | None = None
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        retry: bool = True,
+        retry_after_seconds: float | None = None,
     ) -> None:
         super().__init__(message)
+        self.code = code
         self.retry = retry
         self.retry_after_seconds = retry_after_seconds
 

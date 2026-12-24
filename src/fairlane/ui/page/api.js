@@ -25,6 +25,7 @@
  * @property {string | null} finished_at
  * @property {{ percent: number | null, text: string | null } | null} progress
  * @property {string | null} error
+ * @property {string | null} error_code Null for an error from before 0.2.0.
  */
 
 /**

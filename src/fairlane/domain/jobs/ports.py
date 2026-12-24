@@ -123,6 +123,7 @@ class Settlement:
     state: JobState
     result: str | None = field(default=None, repr=False)
     error: str | None = None
+    error_code: str | None = None
     message: str | None = field(default=None, repr=False)
     """The text of the error, when it may hold private data and the worker keeps it."""
     progress: Progress | None = None
@@ -164,6 +165,8 @@ class JobQuery:
     kind: str | None = None
     error: str | None = None
     """Only jobs whose latest error starts with this text."""
+    error_code: str | None = None
+    """Only jobs whose latest error has exactly this code."""
     job_id: str | None = None
     """Only this job, for somebody who has its id and not its tenant."""
     before: int | None = None
@@ -185,6 +188,11 @@ class JobQuery:
         validate_owner(self.owner)
         if not 1 <= self.limit <= LARGEST_PAGE:
             raise InvalidJobError(f"A page holds from 1 to {LARGEST_PAGE} jobs.")
+
+    @property
+    def without_index(self) -> bool:
+        """Whether it asks for something that is only found by looking at one job after another."""
+        return any(each is not None for each in (self.kind, self.error, self.error_code))
 
 
 class JobSort(StrEnum):
@@ -232,8 +240,8 @@ class JobPage:
     """There are more jobs than ``total``. An order other than the submission then covers the
     newest 10,000 only. Choose a shorter time to see others."""
     searched_to: datetime | None = None
-    """Where a search for a kind or an error goes on, when it did not look at every job. Give it as
-    ``until`` when the newest jobs come first, and as ``since`` when the oldest do."""
+    """Where a search for a kind, an error or its code goes on, when it did not look at every job.
+    Give it as ``until`` when the newest jobs come first, and as ``since`` when the oldest do."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

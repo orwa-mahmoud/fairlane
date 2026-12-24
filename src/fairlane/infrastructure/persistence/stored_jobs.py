@@ -54,5 +54,5 @@ def stored_job(row: Row, *, now: int) -> Job:
         started_at=instant(row["started_at"]),
         finished_at=instant(row["finished_at"]),
         progress=None if row["progress"] is None else Progress(**json.loads(row["progress"])),
-        outcome=Outcome(result=row["result"], error=row["error"]),
+        outcome=Outcome(result=row["result"], error=row["error"], error_code=row["error_code"]),
     )

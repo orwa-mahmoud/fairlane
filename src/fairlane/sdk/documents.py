@@ -44,6 +44,7 @@ def job_document(job: Job) -> Document:
         "finished_at": _time(job.finished_at),
         "progress": None if job.progress is None else asdict(job.progress),
         "error": job.outcome.error,
+        "error_code": job.outcome.error_code,
     }
 
 

@@ -38,7 +38,7 @@ DEFAULT_USER: Final = "admin"
 DISABLED_VARIABLE: Final = "FAIRLANE_UI_DISABLED"
 """The environment variable that names what nobody may do on the admin page, with commas."""
 
-JOB_COLUMNS = ("id", "kind", "state", "lane", "attempts", "due_at", "error")
+JOB_COLUMNS = ("id", "kind", "state", "lane", "attempts", "due_at", "error_code", "error")
 SCHEDULE_COLUMNS = ("name", "kind", "rule", "zone", "paused", "next_run_at")
 
 
@@ -178,6 +178,7 @@ async def list_jobs(client: Client, arguments: Namespace) -> Answer:
         owner=arguments.owner,
         states=[JobState(state) for state in arguments.state],
         kind=arguments.kind,
+        error_code=arguments.error_code,
         before=arguments.before,
         limit=arguments.limit,
     )

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from fairlane import Client, JobEvent, JobState, Metrics, Resolution
+from fairlane import Client, ErrorCode, JobEvent, JobState, Metrics, Resolution
 from fairlane.domain.events import JobLost, WorkerEvent
 from fairlane.domain.jobs.registration import JobDefinition
 from support.databases import Database
@@ -93,6 +93,11 @@ async def test_job_that_ends_with_its_worker_is_reported_once(
     ):
         job = await finished(client, submitted.job_id)
     assert job.state is state
+    code = {
+        JobState.FAILED: ErrorCode.WORKER_LOST,
+        JobState.UNCERTAIN: ErrorCode.UNKNOWN_OUTCOME,
+    }.get(state)
+    assert job.outcome.error_code == code
     lines = [r.getMessage() for r in caplog.records if "its worker is gone" in r.getMessage()]
     kind = definition.options.kind
     counted = f'fairlane_lost_jobs_total{{kind="{kind}",lane="standard",outcome="{state.value}"}}'

@@ -147,6 +147,7 @@ async def test_child_errors_keep_their_meaning(
         job = await finished(client, submitted.job_id)
     assert (job.state, job.attempts) == (JobState.FAILED, 1)
     assert job.outcome.error == "JobFailedError: page 3 is damaged"
+    assert job.outcome.error_code == "PAGE_DAMAGED"
     assert "compute_jobs.py" in caplog.text
 
 

@@ -213,6 +213,21 @@ async def test_failed_jobs_are_put_together_by_their_reason(client: Client) -> N
     assert sum(period["failed"] for period in activity) == 7
 
 
+@pytest.mark.parametrize("path", ["/api/jobs", "/api/jobs/page"])
+async def test_failed_job_is_found_by_exactly_its_error_code(client: Client, path: str) -> None:
+    submitted = await client.enqueue(reply, Message("a"), tenant="acme")
+    job = await claim_one(client.store, submitted.job_id, owner="worker", lease_seconds=60)
+    assert job is not None
+    ended = Settlement(
+        state=JobState.FAILED, error="JobFailedError: old", error_code="CARD_EXPIRED"
+    )
+    await settle_one(client.store, job, ended)
+    browser = Browser(client, Rules(everything))
+    (found,) = (await browser.get(path, tenant="acme", error_code="CARD_EXPIRED")).document["jobs"]
+    assert (found["error"], found["error_code"]) == ("JobFailedError: old", "CARD_EXPIRED")
+    assert (await browser.get(path, tenant="acme", error_code="CARD")).document["jobs"] == []
+
+
 async def test_rare_job_in_a_long_queue_is_found_step_by_step(
     client: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:

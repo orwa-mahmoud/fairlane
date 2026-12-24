@@ -116,8 +116,9 @@ _SUCCEED: Final = "".join(
         " clock AS MATERIALIZED (SELECT {time} AS now FROM (SELECT COUNT(*) FROM held) locked),"
         " done AS (UPDATE fairlane_jobs j SET state = '",
         JobState.SUCCEEDED.value,
-        "', result = h.result, error = NULL, finished_at = clock.now, active_key = NULL,"
-        " lease_owner = NULL, lease_expires_at = NULL, progress = COALESCE(h.progress, j.progress)"
+        "', result = h.result, error = NULL, error_code = NULL, finished_at = clock.now,"
+        " active_key = NULL, lease_owner = NULL, lease_expires_at = NULL,"
+        " progress = COALESCE(h.progress, j.progress)"
         " FROM held h CROSS JOIN clock WHERE j.id = h.id AND j.lease_expires_at > clock.now"
         " RETURNING j.id, j.tenant, j.generation, j.attempts, j.started_at, h.owner, clock.now) ",
         HISTORY,

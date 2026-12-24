@@ -7,6 +7,7 @@ from fairlane.domain.jobs.changes import JobChange
 from fairlane.domain.jobs.context import ComputeContext, JobContext
 from fairlane.domain.jobs.entities import (
     ALL,
+    ErrorCode,
     HistoryEntry,
     Job,
     JobEvent,
@@ -41,6 +42,7 @@ __all__ = [
     "Client",
     "ComputeContext",
     "Deployment",
+    "ErrorCode",
     "Explanation",
     "HistoryEntry",
     "Job",

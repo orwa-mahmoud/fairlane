@@ -118,7 +118,13 @@ export class FairlaneUi extends Element {
   _activityAt = 0;
   /** On a narrow screen the filters are folded until they are wanted. */
   _showsFilters = false;
-  _known = { kind: new Set(), error: new Set(), tenant: new Set(), owner: new Set() };
+  _known = {
+    kind: new Set(),
+    error: new Set(),
+    error_code: new Set(),
+    tenant: new Set(),
+    owner: new Set(),
+  };
   /** The jobs that were chosen, to change them together. @type {Set<string>} */
   _chosen = new Set();
   /** Every job of the list is chosen, those that are not shown too. */
@@ -359,8 +365,9 @@ export class FairlaneUi extends Element {
 
   /** The filters as the API takes them. */
   _query() {
-    const { states, id, kind, error } = this._filters;
-    return { ...this._scope(), state: states, id, kind, error, ...between(this._filters) };
+    const { states, id, kind, error, error_code } = this._filters;
+    const texts = { id, kind, error, error_code };
+    return { ...this._scope(), state: states, ...texts, ...between(this._filters) };
   }
 
   _paging() {
@@ -480,7 +487,10 @@ export class FairlaneUi extends Element {
       this._shows[name] ||= rows.some((row) => row[name] !== null);
       for (const row of rows) this._remember(name, row[name]);
     }
-    for (const { kind } of rows) this._remember("kind", kind);
+    for (const { kind, error_code } of rows) {
+      this._remember("kind", kind);
+      this._remember("error_code", error_code);
+    }
   }
 
   _view() {
@@ -712,7 +722,7 @@ export class FairlaneUi extends Element {
 
   /** How many jobs of the list are in these states, when that is known. @param {string[]} states */
   _total(states) {
-    const { states: listed, id, kind, error } = this._filters;
+    const { states: listed, id, kind, error, error_code } = this._filters;
     const wanted = states.length > 0 ? states : STATES;
     const jobs = this._jobs ?? [];
     const { total, more } = this._found ?? { total: 0, more: true };
@@ -723,7 +733,8 @@ export class FairlaneUi extends Element {
       return more ? undefined : number(total);
     }
     const counts = wanted.map((state) => this._counts?.[state] ?? COUNTS_STOP_AT);
-    if (id || kind || error || counts.some((jobs) => jobs >= COUNTS_STOP_AT)) return undefined;
+    const searches = id || kind || error || error_code;
+    if (searches || counts.some((jobs) => jobs >= COUNTS_STOP_AT)) return undefined;
     return number(counts.reduce((sum, jobs) => sum + jobs, 0));
   }
 

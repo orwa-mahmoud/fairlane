@@ -111,10 +111,13 @@ async def test_failed_job_is_found_retried_and_traced(
     waited = await operator.run("wait", job_id, *TENANT, "--timeout", "10")
     assert waited.code == 1
     (failed,) = (await operator.ok("list", "--state", "failed", *TENANT))["jobs"]
-    assert (failed["id"], failed["error"]) == (
+    assert (failed["id"], failed["error"], failed["error_code"]) == (
         job_id,
         "JobFailedError: the courier is closed",
+        "COURIER_CLOSED",
     )
+    for code, found in (("COURIER_CLOSED", [failed]), ("COURIER", [])):
+        assert (await operator.ok("list", "--error-code", code, *TENANT))["jobs"] == found
     flag.touch()
     version = ("--generation", str(failed["generation"]))
     await operator.ok("retry", job_id, *TENANT, *version, *ORLA)

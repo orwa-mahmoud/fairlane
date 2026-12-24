@@ -185,6 +185,7 @@ class Client:
         states: Sequence[JobState] = (),
         kind: str | None = None,
         error: str | None = None,
+        error_code: str | None = None,
         job_id: str | None = None,
         before: int | None = None,
         after: int | None = None,
@@ -196,13 +197,14 @@ class Client:
 
         Give ``tenant=ALL`` for every tenant and the jobs without one.
         ``owner`` keeps only the jobs that were started for that user, ``error`` those whose latest
-        error starts with that text, and ``job_id`` only that job. Pass the last job's ``sequence``
-        as ``before`` to read the next page. Jobs that ran out of attempts are in state ``failed``,
-        and those that need a decision are ``uncertain``. ``since`` and ``until`` keep the jobs that
-        were submitted from the one time on and before the other.
+        error starts with that text, ``error_code`` those whose latest error has exactly that code,
+        and ``job_id`` only that job. Pass the last job's ``sequence`` as ``before`` to read the
+        next page. Jobs that ran out of attempts are in state ``failed``, and those that need a
+        decision are ``uncertain``. ``since`` and ``until`` keep the jobs that were submitted from
+        the one time on and before the other.
 
-        ``kind`` and ``error`` have no index of their own. With millions of jobs, ``after`` limits
-        how far back one call looks for them.
+        ``kind``, ``error`` and ``error_code`` have no index of their own. With millions of jobs,
+        ``after`` limits how far back one call looks for them.
         """
         query = JobQuery(
             tenant=tenant,
@@ -210,6 +212,7 @@ class Client:
             states=states,
             kind=kind,
             error=error,
+            error_code=error_code,
             job_id=job_id,
             before=before,
             after=after,
@@ -228,6 +231,7 @@ class Client:
         states: Sequence[JobState] = (),
         kind: str | None = None,
         error: str | None = None,
+        error_code: str | None = None,
         job_id: str | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
@@ -249,6 +253,7 @@ class Client:
             states=states,
             kind=kind,
             error=error,
+            error_code=error_code,
             job_id=job_id,
             since=since,
             until=until,
