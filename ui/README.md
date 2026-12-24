@@ -79,7 +79,7 @@ When your login is a header, set the `headers` property to an object or to a fun
 | --- | --- |
 | `api` | The address where the API is mounted. |
 | `tenant` | Only the work of this tenant. |
-| `owner` | Only the work that was started for this user, for a "my jobs" page. |
+| `owner` | Only the work that was started for this user, for a "my jobs" page. While this or `tenant` is an empty text, the page asks for nothing and says so. |
 | `theme` | `light` or `dark`. Without it the page follows your app's `color-scheme`. |
 | `address` | `off` keeps the filters and the open job out of your app's address. |
 | `shortcuts` | The page's keys work everywhere on your page, not only while the focus is inside the element. |

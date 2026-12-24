@@ -297,7 +297,13 @@ export class FairlaneUi extends Element {
     return this._connection().request(path, options);
   }
 
+  /** An empty name is one that the app does not know yet. It must never stand for everybody. */
   _connection() {
+    for (const name of ["tenant", "owner"]) {
+      if (this.getAttribute(name) === "") {
+        throw new RequestError(403, `Nothing is shown, because the ${name} of this page is empty.`);
+      }
+    }
     const { headers } = this;
     return connect(this.getAttribute("api") ?? "", {
       headers: () => (typeof headers === "function" ? headers() : headers),
