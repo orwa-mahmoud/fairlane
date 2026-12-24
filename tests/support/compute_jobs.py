@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import Any, cast
 from uuid import UUID
 
 from fairlane import ComputeContext, JobContext, JobRegistry, Lane, Profile, RetryPolicy
@@ -155,6 +156,11 @@ def check(connection: sqlite3.Connection, number: int) -> None:
 @jobs.job("refuse-in-write", Order, profile=Profile.COMPUTE)
 def refuse_in_write(context: ComputeContext, order: Order) -> None:
     context.write(check, order.number)
+
+
+@jobs.job("ask-with-its-payload", Order, profile=Profile.COMPUTE)
+def ask_with_its_payload(context: ComputeContext, order: Order) -> None:
+    context.read(price, cast("Any", order))
 
 
 @jobs.job("misread", Order, profile=Profile.COMPUTE, max_attempts=1)

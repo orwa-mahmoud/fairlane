@@ -49,7 +49,8 @@ AI service only waits, and needs no process of its own.
 ## Use the database from the child
 
 The child gets the job's identity and payload, and no database connection. It asks its worker to run
-[registered operations](/docs/jobs/#use-the-database-in-a-handler).
+[registered operations](/docs/jobs/#use-the-database-in-a-handler), which take and return plain values, lists,
+tuples, sets and dictionaries. Pass the fields of a dataclass and the value of an enum.
 
 ## Waiting is not computing
 

@@ -2880,7 +2880,8 @@
    "name": "OperationResultError",
    "base": "FairlaneError",
    "text": [
-    "A database operation returned something tied to its connection."
+    "A database operation returned something tied to its connection.",
+    "In a compute job it also says that an operation took or returned a value that cannot pass between two processes."
    ]
   },
   {

@@ -315,7 +315,8 @@ def render(context: ComputeContext, report: Report) -> int: ...
 ```
 
 Define compute jobs at the top level of a module that can be imported. The child gets the job's
-identity and payload, and asks its worker to run registered operations.
+identity and payload, and asks its worker to run registered operations. These take and return plain
+values, lists, tuples, sets and dictionaries. Pass the fields of a dataclass and the value of an enum.
 
 [FAIRLANE_COMPUTE_MAX](workers.md#calculation-jobs) sets how many of these jobs run at once. On a worker
 with CPU and memory, [say what the job needs](workers.md#cpu-and-memory):

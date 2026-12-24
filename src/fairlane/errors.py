@@ -133,11 +133,16 @@ class OperationError(FairlaneError):
 
 
 class OperationResultError(FairlaneError):
-    """A database operation returned something tied to its connection."""
+    """A database operation returned something tied to its connection.
 
-    def __init__(self, name: str, type_name: str) -> None:
+    In a compute job it also says that an operation took or returned a value that cannot pass
+    between two processes.
+    """
+
+    def __init__(self, name: str, type_name: str, *, explanation: str | None = None) -> None:
         super().__init__(
-            f"Database operation {name!r} returned a {type_name}. Return plain values, "
+            explanation
+            or f"Database operation {name!r} returned a {type_name}. Return plain values, "
             "dataclasses, lists, tuples, sets or dictionaries, because the connection is gone "
             "once the operation ends."
         )

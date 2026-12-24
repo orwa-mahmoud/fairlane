@@ -26,6 +26,7 @@ from fairlane.errors import ConfigurationError
 from support.compute_jobs import (
     Order,
     answer,
+    ask_with_its_payload,
     count,
     crash,
     customer_of,
@@ -164,6 +165,16 @@ async def test_child_errors_keep_their_meaning(
     assert job.outcome.error == "JobFailedError: page 3 is damaged"
     assert job.outcome.error_code == "PAGE_DAMAGED"
     assert "compute_jobs.py" in caplog.text
+
+
+async def test_value_that_cannot_leave_the_child_is_refused_with_what_can(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(ask_with_its_payload, Order(1), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.FAILED, 1)
+    assert "'Order' cannot pass" in caplog.text
 
 
 async def test_uncertain_operation_of_a_child_waits_for_an_operator(client: Client) -> None:
