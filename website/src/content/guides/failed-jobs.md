@@ -20,7 +20,23 @@ fairlane show JOB_ID --tenant acme
 ```
 
 `show` prints the error, the history and the `generation`. A text you gave to `JobFailedError` is shown as it is. Other exceptions
-appear by type only, because their text may hold private data. The worker's log has the full error.
+appear by type only, because their text may hold private data. The worker's log has the full error. To keep the messages in the history
+as well, set [`FAIRLANE_KEEP_ERROR_MESSAGES=true`](/features/job-history/#what-stays-private).
+
+## Give an error a code
+
+A text changes, and a code stays:
+
+```python
+raise JobFailedError("the card ended in March", code="CARD_EXPIRED", retry=False)
+```
+
+```sh
+fairlane list --state failed --error-code CARD_EXPIRED --tenant acme
+```
+
+Without a code of your own it is the name of the error's class, such as `ValueError`.
+[Fairlane has codes of its own](/docs/jobs/#error-codes) for a time limit and a lost worker.
 
 ## Try again
 
@@ -36,7 +52,8 @@ and why.
 ```python
 from fairlane import JobState
 
-for job in await client.jobs(tenant="acme", states=[JobState.FAILED]):
+failed = [JobState.FAILED]
+for job in await client.jobs(tenant="acme", states=failed, error_code="CARD_EXPIRED"):
     await client.retry(job, actor="orla", reason="server repaired")
 ```
 

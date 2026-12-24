@@ -12,7 +12,7 @@ answer: "Return the job's id at once, build the file in a compute job in the hea
 ```python
 from dataclasses import dataclass
 
-from fairlane import ComputeContext, JobRegistry, Lane, Profile, Resources
+from fairlane import ComputeContext, JobRegistry, Lane, Profile
 
 jobs = JobRegistry()
 
@@ -29,7 +29,6 @@ class Report:
     profile=Profile.COMPUTE,
     lane=Lane.HEAVY,
     timeout_seconds=600,
-    demand=Resources(cpu_millicores=1000, memory_mib=512, tasks=1, processes=1),
 )
 def build_report(context: ComputeContext, report: Report) -> str:
     path = f"reports/{report.account}-{report.month}.csv"
@@ -46,7 +45,8 @@ job = await client.enqueue(
 ```
 
 - The **compute profile** runs the function in a child process, so layout and compression cannot freeze other jobs.
-- The **heavy lane** keeps reports from taking the slots of [work that someone waits for](/features/priority-lanes/).
+- The **heavy lane** gives reports a most of their own. `FAIRLANE_LANES=heavy:0-5` runs at most five, so the other places stay free for
+  [work that someone waits for](/features/priority-lanes/).
 - The **key** means that five impatient clicks build one report.
 
 ## Store the file outside the job

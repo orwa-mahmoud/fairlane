@@ -68,7 +68,7 @@ src/fairlane/
 - Commit durable intent before acknowledging work. Preserve caller-owned transaction boundaries. Treat notifications as hints. A dropped or repeated wake-up must leave the database authoritative.
 - Scope identity, replay and ordering by tenant and operation. Reject a reused key with different input. Use bound SQL and validated handler registrations. Keep secrets and sensitive payloads out of errors and logs.
 - Keep claims short and atomic. Fence renewals and completion against stale attempts. Release pooled connections before handler execution, external I/O, backoff or CPU work. Never pass request sessions to workers. Verify release while jobs are still waiting.
-- Preserve per-key order, tenant fairness, protected interactive capacity and progress for eligible heavy jobs. Account for CPU, memory and concurrency independently. Keep blocking work off the event loop.
+- Preserve per-key order, limits and turns of tenants, room kept for a lane and progress for eligible heavy jobs. Account for CPU, memory and concurrency independently. Keep blocking work off the event loop.
 - Distinguish duplicate submission protection from external delivery. Reconcile uncertain effects before retrying an unsafe operation. Preserve exception causes and log the full failure once at the handling boundary with safe context.
 
 ## Development and verification

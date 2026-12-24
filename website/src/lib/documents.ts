@@ -35,9 +35,9 @@ export const DOCUMENTS: DocumentPage[] = [
     id: "workers",
     file: "docs/workers.md",
     label: "Running workers",
-    title: "Running workers: lanes, budgets and shutdown",
+    title: "Running workers: lanes, limits and shutdown",
     description:
-      "Give a worker CPU, memory and slot budgets, reserve capacity for each lane, share it fairly between tenants, and stop without losing work.",
+      "Say how many jobs run at once or how much CPU and memory they get, keep room for urgent lanes, limit each tenant, and stop without losing work.",
   },
   {
     id: "operations",
@@ -126,6 +126,8 @@ export async function examplePrograms(): Promise<Program[]> {
   );
 }
 
+const heading = (section: string) => section.toLowerCase().replaceAll(" ", "-");
+
 /** Where a link inside the repository leads on the site. */
 export function siteAddress(target: string): string | undefined {
   const [path = "", anchor] = target.split("#");
@@ -138,7 +140,9 @@ export function siteAddress(target: string): string | undefined {
     return `/docs/examples/${place(name.split("/")[1]?.replace(".py", ""))}`;
   }
   const page = DOCUMENTS.find(
-    ({ file, sections }) => !sections && (file === name || file === `docs/${name}`),
+    ({ file, sections }) =>
+      (file === name || file === `docs/${name}`) &&
+      (!sections || sections.some((section) => heading(section) === anchor)),
   );
   return page && below(page.id);
 }

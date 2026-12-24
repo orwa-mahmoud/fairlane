@@ -126,5 +126,5 @@ if job is None or job.submission.owner != user.id:
 
 ## Does the owner change which job runs next?
 
-No. The owner is for finding jobs and for access. [Turns](/features/tenant-fairness/) are taken between tenants. If your app has users and no
-companies, and each user should have a turn, use the user as the tenant.
+No. The owner is for finding jobs and for access. [Limits and turns](/features/tenant-fairness/) are for tenants. If your app has users and no
+companies, and each user should have a limit, use the user as the tenant.

@@ -24,12 +24,17 @@ export const QUESTIONS: { question: string; answer: string }[] = [
   {
     question: "Does Fairlane solve the noisy neighbor problem?",
     answer:
-      "Yes, between tenants. A tenant is one company or workspace that shares your app. Inside a lane the tenant with the fewest running jobs goes first, so a long backlog of one tenant does not hold up another. You can also set weights and limits per tenant. [Read about noisy neighbors](/guides/noisy-neighbor/).",
+      "Yes, between tenants. A tenant is one company or workspace that shares your app. Set how many jobs each one may run at once, and a long backlog of one does not hold up another. When the worker counts CPU and memory, tenants also take turns. [Read about noisy neighbors](/guides/noisy-neighbor/).",
   },
   {
     question: "Does it work without tenants?",
     answer:
-      "Yes. Leave the tenant out, and jobs start in the order in which they were submitted. In an app with tenants, jobs of the system itself need none either, and they take their turn like one more tenant. [Choose what the tenant is](/features/tenant-fairness/#what-should-i-use-as-the-tenant).",
+      "Yes. Leave the tenant out, and jobs start in the order in which they were submitted. In an app with tenants, jobs of the system itself need none either, and they count together like one more tenant. [Choose what the tenant is](/features/tenant-fairness/#what-should-i-use-as-the-tenant).",
+  },
+  {
+    question: "How many jobs run at once?",
+    answer:
+      "50 on each worker. `FAIRLANE_JOBS_AT_ONCE` changes it. Or give the worker its CPU and memory, and as many run as fit. [How many jobs run at once](/docs/workers/#how-many-jobs-run-at-once).",
   },
   {
     question: "Can I run synchronous or CPU-heavy code?",

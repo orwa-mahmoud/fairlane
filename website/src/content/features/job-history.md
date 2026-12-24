@@ -47,6 +47,7 @@ If a colleague was faster, the job has changed and the command is refused. Nobod
 ## What stays private
 
 Payloads and results appear only with `--content`. Of an exception only its type is stored, because its text may hold private data. The
-text of a `JobFailedError` is stored as you wrote it.
+text of a `JobFailedError` is stored as you wrote it. With `FAIRLANE_KEEP_ERROR_MESSAGES=true` the worker keeps the message of every
+failed attempt. The page shows it to those who may see the job's data, and `show` with `--content`.
 
 History is kept until you [clean up](/features/retention/), which removes entries older than 30 days unless you say otherwise.

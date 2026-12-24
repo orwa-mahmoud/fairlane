@@ -3,7 +3,7 @@ order: 5
 topic: operation
 label: Retention
 title: "Clean up old background jobs in your database"
-description: "Keep the jobs table small. Preview what would be deleted, choose how long to keep results, failures and keys, and run the clean-up on a schedule."
+description: "Keep the jobs table small. Preview what would be deleted, choose how long to keep results, failures and keys, and delete everything of a tenant that leaves."
 answer: "Run fairlane cleanup to count what has expired and add --delete to remove it. Waiting, running and uncertain jobs are never deleted, and nothing goes before you ask."
 ---
 
@@ -43,7 +43,17 @@ An idempotency key stops a second job only as long as it is remembered. If a par
 
 ## When a tenant leaves
 
-`--tenant acme` cleans up for one tenant, and `tenant="acme"` does the same in Python. With neither a tenant nor all of them, only jobs without a tenant are cleaned up. It follows the same rules and does not touch waiting jobs, so cancel those first.
+Delete everything of it: jobs in every state with their results and history, keys and schedules.
+
+```sh
+fairlane delete-tenant acme
+fairlane delete-tenant acme --delete --actor orla
+```
+
+The first command only counts. The second asks for the tenant's name again, because this cannot be undone. A running job is asked to stop, and
+the command says how many are left, so [run it again](/docs/operations/#delete-everything-of-one-tenant) once they have ended.
+
+To remove only finished work of one tenant by the rules above, use `fairlane cleanup --tenant acme --delete`.
 
 ## Does a full table slow the queue down?
 

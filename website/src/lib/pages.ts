@@ -26,7 +26,7 @@ export const HOME: Page = {
   title: "Fairlane: Python background jobs, fair to every tenant",
   label: "Fairlane",
   description:
-    "A multi-tenant job queue for Python and asyncio. Tenants take turns and urgent work keeps its own room. Runs on PostgreSQL, MySQL, SQL Server or SQLite.",
+    "A multi-tenant job queue for Python and asyncio. Limits for each tenant and room for urgent work. Runs on PostgreSQL, MySQL, SQL Server or SQLite.",
   group: "Start",
   sources: ["website/src/pages/index.astro", "website/src/data/run.json"],
 };
@@ -56,7 +56,7 @@ export const FEATURES_HUB: Page = {
   title: "Fairlane features",
   label: "Features",
   description:
-    "Fair turns, protected room for urgent work, CPU and memory budgets, uncertain jobs, steps, schedules, history and more, each explained on its own page.",
+    "Limits and turns for tenants, room for urgent work, CPU and memory, uncertain jobs, steps, schedules, history and more, each explained on its own page.",
   group: "Features",
   sources: ["website/src/content/features"],
 };

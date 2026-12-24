@@ -33,7 +33,7 @@ Procrastinate, PgQueuer and DBOS can do that on PostgreSQL, and Fairlane on Post
 you need an outbox table and a process that empties it.
 
 **Do many tenants share the queue?** Look at what happens when one of them submits thousands of jobs. Hatchet and DBOS can
-divide work by a key that you configure. In Fairlane [tenants take turns](/features/tenant-fairness/) by default.
+divide work by a key that you configure. In Fairlane [each tenant can have a limit](/features/tenant-fairness/), and tenants take turns on a worker with CPU and memory.
 
 **Do jobs change things outside, such as payments or emails?** Find out what the queue does when a worker dies in the
 middle. Fairlane [stops and asks](/features/uncertain-jobs/) before it repeats a step you marked.

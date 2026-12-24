@@ -29,6 +29,8 @@ from fairlane.domain.jobs.registration import JobDefinition
 SECONDS = 8.0
 BACKLOG = 1500
 SLOTS = 12
+LANES = "interactive:25%-100%,heavy:25%-100%"
+"""Three of the 12 places are always free for replies and three for long reports."""
 TENANTS = ("globex", "initech", "acme")
 
 jobs = JobRegistry()
@@ -104,7 +106,7 @@ def export_seconds(number: int) -> float:
 
 async def record(path: Path) -> dict[str, Any]:
     room = 100 * SLOTS
-    settings = Settings(cpu_millicores=room, memory_mib=room, lanes="interactive:20%-100%")
+    settings = Settings(cpu_millicores=room, memory_mib=room, lanes=LANES)
     async with Client.connect(f"sqlite:///{path}") as client:
         await client.migrate()
         for number in range(BACKLOG):
@@ -143,6 +145,7 @@ async def record(path: Path) -> dict[str, Any]:
             "database": "SQLite",
             "seconds": SECONDS,
             "slots": SLOTS,
+            "lanes": LANES,
             "backlog": BACKLOG,
             "runs": [asdict(run) for run in sorted(shown, key=lambda run: run.started)],
         }

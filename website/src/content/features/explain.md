@@ -24,7 +24,7 @@ summary  No worker is running.
 
 - **`delayed`**: the job is not due yet. `starts_after` says when it is.
 - **`queued`**: other work goes first.
-- **`busy`** and **`protected`**: every slot the job may use is taken. Wait, or add workers. `short_of` names
+- **`busy`** and **`protected`**: all the room the job may use is taken. Wait, or add workers. `short_of` names
   the scarce resource.
 
 ## Reasons that need a change

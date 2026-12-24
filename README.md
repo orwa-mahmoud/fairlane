@@ -4,11 +4,21 @@ Background jobs for asyncio that are fair to every tenant, kept in your own SQL 
 
 ![Company A sends 1,500 jobs. Jobs of companies B and C still get their turn: a quick reply starts after 3 to 8 ms, company B's export after 128 ms and company C's long report after 7 ms.](https://raw.githubusercontent.com/orwa-mahmoud/fairlane/main/.github/images/fair-turns.gif)
 
+*One worker with its CPU and memory set, and room kept for replies and for long reports.*
+
 - **Submit a job inside your own transaction.** It exists when you commit and never if you roll
-  back. Repeating a request returns the same job.
-- **Replies stay fast while exports run.** Each kind of work has guaranteed CPU, memory and slots.
-  Tenants, the workspaces that share your app, take turns. A large job is never passed over for
-  ever.
+  back. A [SQLAlchemy session](https://fairlane.orwamahmoud.com/guides/sqlalchemy-transaction/)
+  works too. Repeating a request returns the same job.
+- **Say what runs, in one line.** `FAIRLANE_LANES=replies:10-60,emails,reports:0-20` keeps 10 places
+  free for replies and runs at most 20 reports.
+  [Your own lanes](https://fairlane.orwamahmoud.com/features/priority-lanes/).
+- **One tenant cannot block the rest.** Give each a
+  [limit by its plan](https://fairlane.orwamahmoud.com/features/tenant-limits/): free runs 2, pro
+  runs 20. With CPU and memory set, tenants also take turns.
+- **Start with one number, or none.** 50 jobs run at once until you change it, and a worker can
+  [take the size of its server](https://fairlane.orwamahmoud.com/features/resource-budgets/).
+  [Your own function](https://fairlane.orwamahmoud.com/features/choosing-the-next-job/#your-own-rule)
+  can choose the next job.
 - **Failures are visible and safe to repair.** A lost worker's jobs are taken over. A message whose
   delivery is unknown waits for a person instead of being sent twice.
 
@@ -96,7 +106,7 @@ and without Redis. The [database guide](https://fairlane.orwamahmoud.com/docs/da
 
 - [Writing jobs](https://fairlane.orwamahmoud.com/docs/jobs/): transactions, retries, steps that must not repeat, CPU work,
   recurring jobs.
-- [Running workers](https://fairlane.orwamahmoud.com/docs/workers/): lanes, roles, budgets, shutdown, metrics.
+- [Running workers](https://fairlane.orwamahmoud.com/docs/workers/): how many jobs run at once, lanes, tenants, shutdown, metrics.
 - [Operating a queue](https://fairlane.orwamahmoud.com/docs/operations/): finding and repairing failed work, cleanup, upgrades,
   troubleshooting.
 - [Databases and Redis](https://fairlane.orwamahmoud.com/docs/databases/): connections, pools, caller-owned transactions, limits.

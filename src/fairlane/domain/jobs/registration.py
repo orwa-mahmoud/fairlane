@@ -33,13 +33,16 @@ class JobOptions:
     profile: Profile
     """Whether the handler is async or computes in a process of its own."""
     lane: str
-    """The lane the job runs in: a built-in one or one of your own."""
+    """The lane the job runs in, ``standard`` when nothing is said. Use ``interactive``, ``heavy``
+    or a name of your own, such as ``replies``, that the worker's setting ``lanes`` lists."""
     priority: int
-    """From -100 to 100. ``enqueue`` can choose another for one job."""
+    """From -100 to 100, and 0 when nothing is said. A higher number goes first. Waiting raises it
+    by one step every 5 seconds. ``enqueue`` can choose another for one job."""
     cpu_millicores: int | None
-    """The CPU one job needs, in thousandths of a core. Workers with CPU and memory require it."""
+    """The CPU one job needs, in thousandths of a core: 500 is half a core. A worker with CPU and
+    memory requires it on every job, and one that counts jobs does not look at it."""
     memory_mib: int | None
-    """The memory one job needs, in MiB. Workers with CPU and memory require it."""
+    """The memory one job needs, in MiB. State it together with ``cpu_millicores``."""
     max_attempts: int
     """How often the job may be tried before it counts as failed."""
     retry: RetryPolicy
