@@ -24,6 +24,7 @@ from fairlane.domain.scheduling.resources import least
 from fairlane.errors import ConfigurationError
 from fairlane.infrastructure.execution.async_executor import AsyncExecutor
 from fairlane.infrastructure.execution.process_executor import ProcessExecutor
+from fairlane.infrastructure.execution.starting import end_starting_child
 from fairlane.sdk.client import Client
 
 if TYPE_CHECKING:
@@ -125,6 +126,7 @@ class Worker:
 
     async def run(self) -> None:
         """Run jobs until ``stop`` is called. Cancelling it returns unfinished jobs at once."""
+        end_starting_child("run a worker")
         if self._running:
             raise ConfigurationError(
                 f"Worker {self.name} runs already. Create another Worker to run a second one."

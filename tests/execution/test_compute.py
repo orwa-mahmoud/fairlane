@@ -8,6 +8,7 @@ import signal
 import sys
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -59,6 +60,41 @@ from support.processes import is_alive, worker_process
 from support.workers import eventually, finished, own, running
 
 pytestmark = pytest.mark.engine("sqlite")
+
+STARTS_ITSELF = """
+import asyncio
+import sys
+from dataclasses import dataclass
+
+from fairlane import Client, ComputeContext, JobRegistry, Profile, Worker
+
+jobs = JobRegistry()
+
+
+@dataclass
+class Page:
+    number: int
+
+
+@jobs.job("draw", Page, profile=Profile.COMPUTE, max_attempts=1)
+def draw(context: ComputeContext, page: Page) -> int:
+    return page.number
+
+
+async def main() -> None:
+    async with Client.connect(sys.argv[1]) as client:
+        key = sys.argv[2] or None
+        job = await client.enqueue(draw, Page(1), idempotency_key=key)
+        worker = Worker(client, jobs)
+        running = asyncio.create_task(worker.run())
+        await client.wait(job.job_id, timeout_seconds=20)
+        worker.stop()
+        await running
+
+
+asyncio.run(main())
+"""
+"""A program without the line ``if __name__ == "__main__":``."""
 
 
 @pytest_asyncio.fixture
@@ -303,6 +339,21 @@ async def test_child_that_grew_is_replaced(client: Client) -> None:
             submitted = await client.enqueue(hoard, Order(megabytes), tenant="acme")
             pids.append((await finished(client, submitted.job_id)).outcome.result)
     assert pids[0] != pids[1]
+
+
+@pytest.mark.parametrize("key", ["", "page-1"])
+async def test_program_that_starts_itself_in_a_child_is_named_and_does_nothing_twice(
+    client: Client, database: SqliteDatabase, tmp_path: Path, key: str
+) -> None:
+    program = tmp_path / "program.py"
+    program.write_text(STARTS_ITSELF)
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, program, database.url, key, stderr=asyncio.subprocess.PIPE
+    )
+    async with asyncio.timeout(30):
+        _, err = await process.communicate()
+    assert [job.state for job in await client.jobs()] == [JobState.FAILED]
+    assert "if __name__ == '__main__':" in err.decode()
 
 
 def test_compute_job_that_a_child_cannot_import_is_refused(client: Client) -> None:

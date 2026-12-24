@@ -22,7 +22,7 @@ from fairlane.errors import (
     OperationError,
     UncertainOutcomeError,
 )
-from fairlane.infrastructure.execution import stop_signals
+from fairlane.infrastructure.execution import starting, stop_signals
 from fairlane.infrastructure.execution.memory import peak_mib
 from fairlane.infrastructure.execution.messages import (
     Answer,
@@ -56,6 +56,7 @@ def locate(path: HandlerPath) -> JobDefinition[Any, Any]:
 def serve(connection: Pipe, paths: Mapping[tuple[str, int], HandlerPath], max_bytes: int) -> None:
     """Run jobs one after another until the worker closes the connection."""
     stop_signals.outlast()
+    starting.is_ready()
     threading.Thread(target=_exit_with_parent, daemon=True).start()
     definitions = {key: locate(path) for key, path in paths.items()}
     started_at_mib = peak_mib()

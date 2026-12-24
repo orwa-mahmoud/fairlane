@@ -314,7 +314,9 @@ compute profile and it runs in a child process:
 def render(context: ComputeContext, report: Report) -> int: ...
 ```
 
-Define compute jobs at the top level of a module that can be imported. The child gets the job's
+Define compute jobs at the top level of a module that can be imported. Every child imports your program
+first, so start the program below `if __name__ == "__main__":`. Without that line each child would run
+all of it again. The child gets the job's
 identity and payload, and asks its worker to run registered operations. These take and return plain
 values, lists, tuples, sets and dictionaries. Pass the fields of a dataclass and the value of an enum.
 Each call may carry about as much as a payload, which is 64 KiB unless `FAIRLANE_MAX_PAYLOAD_BYTES` says

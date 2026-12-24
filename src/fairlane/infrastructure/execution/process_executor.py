@@ -35,6 +35,7 @@ from fairlane.infrastructure.execution.messages import (
     receive,
     send,
 )
+from fairlane.infrastructure.execution.starting import STARTING
 
 logger = logging.getLogger("fairlane.worker")
 
@@ -160,7 +161,7 @@ class ProcessExecutor:
     def _start(self) -> _Child:
         ours, theirs = self._spawn.Pipe()
         process = self._spawn.Process(
-            target=serve, args=(theirs, self._paths, self._max_bytes), name="fairlane-compute"
+            target=serve, args=(theirs, self._paths, self._max_bytes), name=STARTING
         )
         with stop_signals.held_back():
             process.start()

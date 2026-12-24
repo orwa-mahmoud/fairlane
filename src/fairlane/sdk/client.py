@@ -49,6 +49,7 @@ from fairlane.domain.scheduling.explain import Explanation, explain
 from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.domain.workers import StoredWorker, WorkerHealth
 from fairlane.errors import InvalidJobError, JobNotFoundError
+from fairlane.infrastructure.execution.starting import end_starting_child
 from fairlane.sdk.audit import AuditLog, audit_logger, whose_work
 
 FIRST_PAUSE_SECONDS = 0.01
@@ -143,6 +144,8 @@ class Client:
         """
         if not wait_for_key and idempotency_key is None:
             raise InvalidJobError("wait_for_key=False needs an idempotency_key.")
+        if idempotency_key is None:  # With a key the program would only find its job again.
+            end_starting_child("submit a job")
         submission = self._submission(
             job,
             payload,
