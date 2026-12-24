@@ -5,10 +5,13 @@ import json
 import os
 import signal
 import sys
+from base64 import b64encode
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -214,6 +217,36 @@ async def test_worker_is_listed_and_stops_on_a_signal(
         out, _ = await worker.communicate()
     assert (worker.returncode, out.decode().split()) == (0, ["Worker", "worker-1", "stopped."])
     assert (await operator.ok("workers"))["workers"] == []
+
+
+async def test_served_page_ends_its_open_connections_on_a_signal(
+    operator: Operator, database: Database
+) -> None:
+    pytest.importorskip("uvicorn")
+    password = uuid4().hex
+    serving = Operator(database.url, FAIRLANE_UI_PASSWORD=password)
+    server = await serving.start("ui", "--port", "0", "--live", "sse")
+    assert server.stderr is not None
+    try:
+        async with asyncio.timeout(DEADLINE_SECONDS):
+            address = urlsplit((await server.stderr.readline()).decode().split()[-1])
+            answer, request = await asyncio.open_connection(address.hostname, address.port)
+            login = b64encode(f"admin:{password}".encode()).decode()
+            request.write(
+                f"GET /api/changes?all_tenants=true HTTP/1.1\r\nHost: {address.netloc}\r\n"
+                f"Authorization: Basic {login}\r\n\r\n".encode()
+            )
+            await answer.readuntil(b"data: changed")
+            server.send_signal(STOP_SIGNAL)
+            rest = await answer.read()
+            await server.communicate()
+            request.close()
+    finally:
+        if server.returncode is None:
+            server.kill()
+            await server.communicate()
+    assert server.returncode == 0
+    assert rest.endswith(b"0\r\n\r\n")  # The stream has its end, so nothing cut it off.
 
 
 async def test_options_of_a_worker_fit_the_lanes_of_its_environment(
