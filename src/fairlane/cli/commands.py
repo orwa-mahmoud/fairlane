@@ -18,6 +18,7 @@ from fairlane.configuration.settings import Settings
 from fairlane.domain.jobs.entities import ALL, All, Job, JobState, Resolution
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.jobs.retention import Retention, TenantDeletion
+from fairlane.domain.schedules.entities import StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence, preview
 from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.errors import ConfigurationError, JobNotFoundError, StaleJobError
@@ -271,22 +272,19 @@ async def pause_schedule(client: Client, arguments: Namespace) -> Answer:
 
 async def resume_schedule(client: Client, arguments: Namespace) -> Answer:
     stored = await client.resume_schedule(arguments.name, tenant=arguments.tenant)
-    document = schedule_document(stored)
-    return Answer(document, f"Resumed {arguments.name}. Next run: {document['next_run_at']}.")
+    return _scheduled("Resumed", stored)
 
 
 async def change_schedule(client: Client, arguments: Namespace) -> Answer:
     stored = await client.change_schedule(
         arguments.name, tenant=arguments.tenant, rule=arguments.rule, zone=arguments.zone
     )
-    document = schedule_document(stored)
-    return Answer(document, f"Changed {arguments.name}. Next run: {document['next_run_at']}.")
+    return _scheduled("Changed", stored)
 
 
 async def restore_schedule(client: Client, arguments: Namespace) -> Answer:
     stored = await client.restore_schedule(arguments.name, tenant=arguments.tenant)
-    document = schedule_document(stored)
-    return Answer(document, f"Restored {arguments.name}. Next run: {document['next_run_at']}.")
+    return _scheduled("Restored", stored)
 
 
 async def add_schedule(client: Client, arguments: Namespace) -> Answer:
@@ -297,8 +295,14 @@ async def add_schedule(client: Client, arguments: Namespace) -> Answer:
         rule=arguments.rule,
         zone=arguments.zone,
     )
+    return _scheduled("Added", stored)
+
+
+def _scheduled(done: str, stored: StoredSchedule) -> Answer:
+    """Say what was done with a schedule and when it runs next."""
     document = schedule_document(stored)
-    return Answer(document, f"Added {arguments.name}. Next run: {document['next_run_at']}.")
+    then = "It is paused" if document["paused"] else f"Next run: {document['next_run_at']}"
+    return Answer(document, f"{done} {document['name']}. {then}.")
 
 
 async def run_schedule(client: Client, arguments: Namespace) -> Answer:

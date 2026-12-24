@@ -437,6 +437,15 @@ async def test_schedules_are_managed_by_name(operator: Operator, client: Client)
     assert len(runs["runs"]) == 2
 
 
+async def test_paused_schedule_is_not_said_to_run_next(operator: Operator, client: Client) -> None:
+    await client.schedule(reply, Message("a"), name="daily", rule="0 9 * * *", zone="UTC")
+    await operator.ok("schedules", "pause", "daily")
+    process = await operator.start("schedules", "change", "daily", "0 17 * * *", "UTC")
+    out, _ = await process.communicate()
+    assert b"paused" in out
+    assert b"Next run" not in out
+
+
 async def test_refusals_have_distinct_codes_and_no_private_data(
     operator: Operator, tmp_path: Path
 ) -> None:
