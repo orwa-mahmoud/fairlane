@@ -239,7 +239,7 @@ export class FairlaneUi extends Element {
     removeEventListener("popstate", this._wentBack);
     document.removeEventListener("keydown", this._pressedOutside);
     document.removeEventListener("pointerdown", this._foldTimes);
-    this._question?.many?.stop();
+    this._dropQuestion();
     clearInterval(this._clock);
     clearTimeout(this._typing);
     this._loading?.abort();
@@ -257,6 +257,7 @@ export class FairlaneUi extends Element {
     this._reasons = this._activity = undefined;
     this._activityAt = 0;
     this._chooseNone();
+    this._dropQuestion();
     this._job = this._schedule = undefined;
     if (!this._sections().includes(this._section)) this._section = "jobs";
     if (this.isConnected) this.reload();
@@ -1043,6 +1044,13 @@ export class FairlaneUi extends Element {
 
   _closeQuestion() {
     if (this._question?.many?.running) return this._question.many.stop();
+    this._question = undefined;
+    this._dialog.close();
+  }
+
+  /** End the question without an answer, because what it is about is no longer shown. */
+  _dropQuestion() {
+    this._question?.many?.stop();
     this._question = undefined;
     this._dialog.close();
   }
