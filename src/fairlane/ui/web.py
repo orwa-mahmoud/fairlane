@@ -1,6 +1,7 @@
 """Reads requests and writes answers for any server that speaks ASGI."""
 
 import json
+import logging
 from collections.abc import Awaitable, Callable, Collection, MutableMapping
 from dataclasses import dataclass
 from http import HTTPMethod, HTTPStatus
@@ -11,6 +12,8 @@ type Message = MutableMapping[str, Any]
 type Receive = Callable[[], Awaitable[Message]]
 type Send = Callable[[Message], Awaitable[None]]
 type Application = Callable[[Message, Receive, Send], Awaitable[None]]
+
+logger = logging.getLogger("fairlane.ui")
 
 LARGEST_BODY: Final = 64 * 1024
 """The most bytes a request may send. Every body holds a few short fields."""
@@ -86,6 +89,14 @@ def refuse_other_websites(request: Request, origins: Collection[str]) -> None:
     else:
         same = origin is None or urlsplit(origin).netloc == (request.header("host") or "").lower()
     if not same:
+        logger.warning(
+            "Refused %s %s from the website %r, because the page is served as %r. If both are "
+            "yours, let the proxy pass the Host header on, or name the website in origins.",
+            request.method,
+            request.path,
+            origin,
+            request.header("host"),
+        )
         raise RequestError(HTTPStatus.FORBIDDEN, "Another website sent this request.")
 
 

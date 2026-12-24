@@ -125,6 +125,8 @@ fairlane ui --host 0.0.0.0 --port 8000
 ```
 
 The password travels with each request. Put a proxy with HTTPS in front of the page, as for any other login.
+Let the proxy pass the browser's `Host` header on, in nginx with `proxy_set_header Host $http_host;`. The page compares it with the
+address that a request comes from, and can refuse its own buttons otherwise.
 
 The page is a process of its own. Stopping it stops no job, and it uses the database only while someone looks.
 

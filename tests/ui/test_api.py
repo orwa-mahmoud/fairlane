@@ -504,7 +504,7 @@ async def test_guard_of_a_project_without_tenants_and_owners(client: Client) -> 
     ],
 )
 async def test_request_that_another_website_sends_is_refused(
-    client: Client, headers: dict[str, str], accepted: bool
+    client: Client, headers: dict[str, str], accepted: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     submitted = await client.enqueue(reply, Message("a"))
     browser = Browser(client, Rules(everything), origins=("https://app.example.com",))
@@ -513,6 +513,8 @@ async def test_request_that_another_website_sends_is_refused(
     job = await client.get(submitted.job_id)
     assert job is not None
     assert job.state is (JobState.CANCELLED if accepted else JobState.WAITING)
+    # Behind a proxy that changes the Host header, the operator finds both addresses in the log.
+    assert ("jobs.example.com" in caplog.text) is not accepted
 
 
 async def test_schedule_is_changed_added_and_run_as_the_guard_allows(client: Client) -> None:

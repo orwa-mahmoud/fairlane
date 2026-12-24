@@ -21,7 +21,8 @@ for a whole list. It needs `fairlane[ui]`.
   everybody. Without it the admin can change when jobs run, add times and run one now.
 - `--hide-data` keeps payloads, results and error messages out of every answer.
 - The password travels with each request, so put a proxy with HTTPS in front of a page that others
-  can reach.
+  can reach. Let the proxy pass the `Host` header on, with its port. Otherwise the page loads, and its
+  buttons can be refused as requests of another website.
 - To use your own login and rules, mount the page
   [in your own app](https://fairlane.orwamahmoud.com/features/admin-page-in-your-app/).
 
