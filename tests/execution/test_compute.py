@@ -5,6 +5,7 @@ import json
 import multiprocessing
 import os
 import signal
+import subprocess
 import sys
 import time
 from collections.abc import AsyncIterator
@@ -376,6 +377,29 @@ def test_compute_job_that_a_child_cannot_import_is_refused(client: Client) -> No
 
     with pytest.raises(ConfigurationError, match="top level"):
         Worker(client, local, settings=own(client, compute_max=1))
+
+
+@pytest.mark.parametrize("option", ["-", "-c"])
+def test_compute_job_of_a_program_without_a_file_is_refused(option: str) -> None:
+    """A notebook and an interactive shell have no file from which a child could import it."""
+    program = """
+from fairlane import Client, ComputeContext, JobRegistry, Profile, Worker
+from support.compute_jobs import Order
+jobs = JobRegistry()
+@jobs.job("double", Order, profile=Profile.COMPUTE)
+def double(context: ComputeContext, order: Order) -> int: ...
+Worker(Client.connect("sqlite:///never-opened.sqlite3"), jobs)
+"""
+    result = subprocess.run(
+        [sys.executable, option, program] if option == "-c" else [sys.executable, option],
+        input=program,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    )
+    assert result.returncode == 1
+    assert "ConfigurationError: Compute job double " in result.stderr
 
 
 async def test_reply_uses_its_protected_share_during_cpu_work(client: Client) -> None:

@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import multiprocessing
+import sys
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -194,4 +195,21 @@ def _path(definition: JobDefinition[Any, Any]) -> HandlerPath:
     """Find the name a child can import the job by, and prove that it works."""
     path = (definition.handler.__module__, definition.handler.__qualname__)
     locate(path)
+    if not _child_can_import(definition.handler.__module__):
+        raise ConfigurationError(
+            f"Compute job {definition.handler.__qualname__} runs in a child process, which cannot "
+            "import a program without a file, such as a notebook, an interactive shell or "
+            "standard input. Put the job into a module, and the program into a file."
+        )
     return path
+
+
+def _child_can_import(module: str) -> bool:
+    """Tell whether a child finds a module that this process has. It imports the program first."""
+    program = sys.modules["__main__"]
+    if program.__spec__ is not None:  # It was started by the name of its module.
+        return True
+    file = getattr(program, "__file__", None)
+    if file is None:  # The child then goes on without the program.
+        return module != program.__name__
+    return bool(file != "<stdin>")
