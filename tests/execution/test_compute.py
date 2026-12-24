@@ -131,6 +131,16 @@ async def test_event_loop_stays_responsive_during_cpu_work(client: Client) -> No
     assert longest_pause < 0.5
 
 
+async def test_job_that_exits_is_not_taken_for_a_crash(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(leave, Order(2), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.outcome.error) == (JobState.FAILED, "SystemExit")
+    assert "sys.exit(order.number)" in caplog.text
+
+
 async def test_crashed_child_is_replaced_and_the_job_retried(client: Client) -> None:
     async with running(client, jobs, compute_max=1):
         submitted = await client.enqueue(crash, Order(1), tenant="acme")
@@ -151,16 +161,6 @@ async def test_child_errors_keep_their_meaning(
     assert job.outcome.error == "JobFailedError: page 3 is damaged"
     assert job.outcome.error_code == "PAGE_DAMAGED"
     assert "compute_jobs.py" in caplog.text
-
-
-async def test_job_that_exits_is_not_taken_for_a_crash(
-    client: Client, caplog: pytest.LogCaptureFixture
-) -> None:
-    async with running(client, jobs, compute_max=1):
-        submitted = await client.enqueue(leave, Order(2), tenant="acme")
-        job = await finished(client, submitted.job_id)
-    assert (job.state, job.outcome.error) == (JobState.FAILED, "SystemExit")
-    assert "sys.exit(order.number)" in caplog.text
 
 
 async def test_long_message_of_an_error_in_a_child_is_kept(client: Client) -> None:
