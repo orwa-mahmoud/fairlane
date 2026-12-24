@@ -3,6 +3,7 @@
 import asyncio
 import multiprocessing
 import os
+import sys
 import time
 from collections.abc import AsyncIterator
 from uuid import UUID
@@ -48,7 +49,7 @@ from support.compute_jobs import (
 )
 from support.databases import SqliteDatabase
 from support.processes import is_alive, worker_process
-from support.workers import eventually, finished, own, running
+from support.workers import eventually, finished, own, running, until
 
 pytestmark = pytest.mark.engine("sqlite")
 
@@ -152,6 +153,25 @@ async def test_crashed_child_is_replaced_and_the_job_retried(client: Client) -> 
     lost = (await client.history(job.id, tenant="acme"))[0]
     assert lost.note is not None
     assert "ended unexpectedly" in lost.note
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such signal.")
+async def test_child_goes_on_when_a_whole_service_is_asked_to_stop(client: Client) -> None:
+    """For example by systemd, which sends the signal to every process of a service."""
+
+    async def is_running(job_id: str) -> bool:
+        job = await client.get(job_id, tenant="acme")
+        return job is not None and job.state is JobState.RUNNING
+
+    async with running(client, jobs, compute_max=1):
+        first = await client.enqueue(spin, Order(1), tenant="acme")
+        await finished(client, first.job_id)
+        (child,) = multiprocessing.active_children()
+        submitted = await client.enqueue(spin, Order(500), tenant="acme")
+        await until(lambda: is_running(submitted.job_id))
+        child.terminate()
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
 
 
 @pytest.mark.parametrize("kind", [refuse, refuse_in_write], ids=["handler", "operation"])

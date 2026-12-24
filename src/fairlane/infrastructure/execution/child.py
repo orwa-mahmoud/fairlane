@@ -56,6 +56,11 @@ def serve(connection: Pipe, paths: Mapping[tuple[str, int], HandlerPath], max_by
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     if sys.platform == "win32":
         signal.signal(signal.SIGBREAK, signal.SIG_IGN)
+    else:
+        # A service manager may send this to every process too. A program that the handler starts
+        # would inherit an ignored signal, so it is caught, and a fork gets the usual effect back.
+        signal.signal(signal.SIGTERM, lambda *_: None)
+        os.register_at_fork(after_in_child=partial(signal.signal, signal.SIGTERM, signal.SIG_DFL))
     threading.Thread(target=_exit_with_parent, daemon=True).start()
     definitions = {key: locate(path) for key, path in paths.items()}
     started_at_mib = peak_mib()
