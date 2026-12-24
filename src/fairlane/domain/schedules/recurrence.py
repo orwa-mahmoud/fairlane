@@ -7,8 +7,8 @@ matches if either does.
 
 When clocks change, a rule with a fixed hour still runs once for each of its times: a time that
 is skipped runs at the moment the clocks jump, and a time that comes twice runs the first time. A
-rule whose hour is ``*`` or ``*/1`` follows elapsed time instead: skipped times do not run and repeated ones
-run twice.
+rule whose hour is ``*`` or ``*/1`` follows elapsed time instead: skipped times do not run and
+repeated ones run twice.
 """
 
 from calendar import monthrange
