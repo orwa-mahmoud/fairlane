@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, make_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import Enum, StrEnum
+from functools import wraps
 from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -211,6 +212,24 @@ def test_profile_must_match_the_handler() -> None:
 
     with pytest.raises(ConfigurationError, match="plain function"):
         JobRegistry().job("reply", Reply, profile=Profile.COMPUTE)(handle)
+
+
+def test_handler_that_cannot_take_what_a_worker_gives_is_refused() -> None:
+    async def without_context(payload: Reply) -> None: ...
+    async def with_more(context: JobContext, payload: Reply, sender: str) -> None: ...
+    async def with_default(context: JobContext, payload: Reply, sender: str = "") -> None: ...
+
+    for handler in (without_context, with_more):
+        registration: Any = JobRegistry().job("reply", Reply)
+        with pytest.raises(ConfigurationError, match=r"'reply'.*\(context, payload\)"):
+            registration(handler)
+
+    @wraps(with_more)
+    async def filled_in(context: JobContext, payload: Reply) -> None:
+        await with_more(context, payload, "a decorator")
+
+    JobRegistry().job("reply", Reply)(with_default)
+    JobRegistry().job("reply", Reply)(filled_in)
 
 
 @pytest.mark.parametrize(

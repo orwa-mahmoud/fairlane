@@ -287,6 +287,7 @@ class Registration[PayloadT]:
             raise ConfigurationError(
                 f"The handler of job {options.kind!r} must declare its return type."
             )
+        _require_two_parameters(handler, options)
         definition: JobDefinition[PayloadT, Any] = JobDefinition(
             options=options,
             handler=handler,
@@ -321,6 +322,16 @@ class OperationRegistration:
         )
         self._registry.add_operation(operation)
         return operation
+
+
+def _require_two_parameters(handler: Callable[..., Any], options: JobOptions) -> None:
+    """Refuse a handler that no worker could call, before any job depends on it."""
+    try:
+        inspect.signature(handler, follow_wrapped=False).bind("context", "payload")
+    except TypeError as exc:
+        raise ConfigurationError(
+            f"The handler of job {options.kind!r} must take (context, payload): {exc}."
+        ) from exc
 
 
 def _require_valid(options: JobOptions) -> None:
