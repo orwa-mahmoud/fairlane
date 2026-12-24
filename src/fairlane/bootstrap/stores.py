@@ -1,7 +1,8 @@
 """Opens the job store a database URL points to."""
 
+import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 from urllib.parse import unquote, urlsplit
 
 from fairlane.bootstrap.backends import BACKEND_DRIVERS, URL_ALIASES, Backend, parse_backend
@@ -11,6 +12,10 @@ if TYPE_CHECKING:
     from fairlane.configuration.settings import Settings
     from fairlane.domain.jobs.ports import Clock, JobStore
 
+_HOST: Final = re.compile(r"(?:\[[^\]]*\]|[^:\[\]]*)(?::(\d*))?")
+"""A host, or an IPv6 address in brackets, with an optional port."""
+_LARGEST_PORT: Final = 65_535
+
 
 def open_store(
     url: str, settings: "Settings", *, pool: object | None = None, clock: "Clock | None" = None
@@ -19,10 +24,7 @@ def open_store(
 
     A ``pool`` that is passed in belongs to the caller, who closes it.
     """
-    scheme = urlsplit(url).scheme
-    if not scheme:
-        raise ConfigurationError("A database URL starts with its backend, as in sqlite:///jobs.db.")
-    backend = parse_backend(URL_ALIASES.get(scheme, scheme))
+    backend = _backend_of(url)
     BACKEND_DRIVERS[backend].load()
     match backend:
         case Backend.SQLITE:
@@ -33,6 +35,35 @@ def open_store(
             return _mysql(url, settings, pool, clock)
         case Backend.SQLSERVER:
             return _sqlserver(url, settings, pool, clock)
+
+
+def _backend_of(url: str) -> Backend:
+    """Return the backend a URL names, once its parts can be told from each other."""
+    scheme, separator, rest = url.strip().partition(":")
+    if not separator or not scheme:
+        raise ConfigurationError("A database URL starts with its backend, as in sqlite:///jobs.db.")
+    backend = parse_backend(URL_ALIASES.get(scheme.lower(), scheme.lower()))
+    if backend is not Backend.SQLITE and not _has_clear_parts(rest, backend):
+        raise ConfigurationError(
+            f"The database URL cannot be read. Write it like {scheme}://user:password@host/database"
+            ", with %40 for an @ in the password, %2F for a / and so on for every other sign that "
+            "is not a letter or a digit."
+        )
+    return backend
+
+
+def _has_clear_parts(rest: str, backend: Backend) -> bool:
+    """Tell whether no sign in a password was taken for the end of the login or of the host."""
+    authority, *following = re.split(r"[/?#]", rest.removeprefix("//"), maxsplit=1)
+    login, _, hosts = authority.rpartition("@")
+    if "[" in login or "]" in login:  # They mark an address of IPv6.
+        return False
+    if "@" in login and backend is Backend.POSTGRES:  # Its driver ends the login at the first one.
+        return False
+    if authority and not login and "@" in "".join(following):
+        return False
+    found = [_HOST.fullmatch(host) for host in hosts.split(",")]
+    return all(host and int(host[1] or 0) <= _LARGEST_PORT for host in found)
 
 
 def _sqlite(
