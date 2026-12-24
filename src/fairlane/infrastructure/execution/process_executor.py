@@ -13,9 +13,15 @@ from typing import Any
 from fairlane._finish import finish
 from fairlane.domain.jobs.context import JobContext
 from fairlane.domain.jobs.entities import Job, Profile, Progress
+from fairlane.domain.jobs.failures import MAX_MESSAGE_LENGTH
 from fairlane.domain.jobs.operations import Access
 from fairlane.domain.jobs.registration import JobDefinition, JobRegistry
-from fairlane.errors import FairlaneError, HandlerFailedError, HandlerProcessLostError
+from fairlane.errors import (
+    FairlaneError,
+    HandlerFailedError,
+    HandlerProcessLostError,
+    JobFailedError,
+)
 from fairlane.infrastructure.execution.child import HandlerPath, locate, serve
 from fairlane.infrastructure.execution.messages import (
     Answer,
@@ -118,6 +124,14 @@ class ProcessExecutor:
             write = context.finish if call.ends else context.write
             run = context.read if call.access is Access.READ else write
             return Answer(value=await run(operation, *call.arguments, **call.keywords))
+        except JobFailedError as exc:
+            refusal = {
+                "message": str(exc)[:MAX_MESSAGE_LENGTH],
+                "code": exc.code,
+                "retry": exc.retry,
+                "retry_after_seconds": exc.retry_after_seconds,
+            }
+            return Answer(failed=True, refusal=refusal)
         except FairlaneError:
             logger.exception("Operation %r failed for job %s", call.operation, context.job_id)
             return Answer(failed=True)

@@ -17,7 +17,7 @@ from fairlane.domain.jobs.context import ComputeContext
 from fairlane.domain.jobs.failures import describe
 from fairlane.domain.jobs.operations import Operation
 from fairlane.domain.jobs.registration import JobDefinition
-from fairlane.errors import ConfigurationError, OperationError
+from fairlane.errors import ConfigurationError, JobFailedError, OperationError
 from fairlane.infrastructure.execution.memory import peak_mib
 from fairlane.infrastructure.execution.messages import (
     Answer,
@@ -91,6 +91,8 @@ def _run(connection: Pipe, definition: JobDefinition[Any, Any], job: Run, max_by
         )
         send(connection, call, max_bytes=max_bytes)
         answer = receive(connection, max_bytes=max_bytes)
+        if isinstance(answer, Answer) and answer.refusal is not None:
+            raise JobFailedError(**answer.refusal)
         if not isinstance(answer, Answer) or answer.failed:
             raise OperationError(operation.name)
         return answer.value

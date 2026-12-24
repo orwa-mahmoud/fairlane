@@ -5,7 +5,7 @@ Each message is measured before it is sent and carries plain data only.
 
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
-from typing import Final, Protocol
+from typing import Any, Final, Protocol
 
 from fairlane.domain.jobs.entities import Progress
 from fairlane.domain.jobs.failures import MAX_MESSAGE_LENGTH, Failure
@@ -51,6 +51,8 @@ class Answer:
 
     value: object = None
     failed: bool = False
+    refusal: Mapping[str, Any] | None = None
+    """What a ``JobFailedError`` of the operation said, from which the child makes it again."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

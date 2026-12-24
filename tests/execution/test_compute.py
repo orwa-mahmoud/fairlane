@@ -21,6 +21,7 @@ from fairlane import (
     Worker,
 )
 from fairlane.domain.events import AttemptEnded, WorkerEvent
+from fairlane.domain.jobs.registration import JobKind
 from fairlane.errors import ConfigurationError
 from support.compute_jobs import (
     Order,
@@ -40,6 +41,7 @@ from support.compute_jobs import (
     misread,
     record_and_finish,
     refuse,
+    refuse_in_write,
     spin,
     total,
 )
@@ -151,11 +153,12 @@ async def test_crashed_child_is_replaced_and_the_job_retried(client: Client) -> 
     assert "ended unexpectedly" in lost.note
 
 
+@pytest.mark.parametrize("kind", [refuse, refuse_in_write], ids=["handler", "operation"])
 async def test_child_errors_keep_their_meaning(
-    client: Client, caplog: pytest.LogCaptureFixture
+    client: Client, caplog: pytest.LogCaptureFixture, kind: JobKind[Order]
 ) -> None:
     async with running(client, jobs, compute_max=1):
-        submitted = await client.enqueue(refuse, Order(1), tenant="acme")
+        submitted = await client.enqueue(kind, Order(1), tenant="acme")
         job = await finished(client, submitted.job_id)
     assert (job.state, job.attempts) == (JobState.FAILED, 1)
     assert job.outcome.error == "JobFailedError: page 3 is damaged"

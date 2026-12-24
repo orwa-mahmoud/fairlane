@@ -140,6 +140,16 @@ def refuse(context: ComputeContext, order: Order) -> None:
     raise JobFailedError("page 3 is damaged", code="PAGE_DAMAGED", retry=False)
 
 
+@jobs.writes("check")
+def check(connection: sqlite3.Connection, number: int) -> None:
+    raise JobFailedError(f"page {number} is damaged", code="PAGE_DAMAGED", retry=False)
+
+
+@jobs.job("refuse-in-write", Order, profile=Profile.COMPUTE)
+def refuse_in_write(context: ComputeContext, order: Order) -> None:
+    context.write(check, 3)
+
+
 @jobs.job("misread", Order, profile=Profile.COMPUTE, max_attempts=1)
 def misread(context: ComputeContext, order: Order) -> None:
     """Fail with a text that is much longer as JSON, and too long for one message to the worker."""
