@@ -17,6 +17,7 @@ from fairlane.domain.jobs.ports import (
 )
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import InvalidTransitionError, StoreError
+from fairlane.infrastructure.persistence.sql_store import SqlStore
 from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import Database
@@ -259,6 +260,36 @@ async def test_job_that_keeps_losing_its_worker_ends_as_failed(
         clock.advance(LEASE)
         await store.reclaim(limit=10)
     assert await state(store, job_id) is JobState.FAILED
+
+
+async def test_reclaimed_job_is_reported_even_when_the_next_one_fails(
+    store: JobStore, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once a job is stored as failed nobody finds it again, so its report cannot wait."""
+    first, second = [await add(store, max_attempts=1) for _ in range(2)]
+    for job_id in (first, second):
+        await claim(store, job_id)
+        clock.advance(1)
+    clock.advance(LEASE)
+    reports: list[tuple[str, JobState]] = []
+
+    def report(job: Job, state: JobState) -> None:
+        reports.append((job.id, state))
+
+    end_attempts = SqlStore._end_attempts
+
+    async def fail_at_second(self: SqlStore, session: Any, endings: Any, now: int) -> None:
+        if endings[0][0].id == second:
+            raise StoreError("The database went away.")
+        await end_attempts(self, session, endings, now)
+
+    with monkeypatch.context() as outage:
+        outage.setattr(SqlStore, "_end_attempts", fail_at_second)
+        with pytest.raises(StoreError):
+            await store.reclaim(limit=10, report=report)
+    assert reports == [(first, JobState.FAILED)]
+    await store.reclaim(limit=10, report=report)
+    assert reports == [(first, JobState.FAILED), (second, JobState.FAILED)]
 
 
 async def test_tenant_limit_holds_across_workers(store: JobStore, other_store: JobStore) -> None:

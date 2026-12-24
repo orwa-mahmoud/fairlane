@@ -105,6 +105,10 @@ effect in another system cannot be recalled.
 When no worker is left, the job waits for the next one. Until then `job.worker_lost_at` says when its
 lease ended, and `client.changes()` tells of the loss.
 
+If the lost attempt was the last one, the job fails for good. If it was in a step that must not
+repeat, the job becomes `uncertain`. The worker that finds it logs an error with the job's id, kind
+and number of attempts, and sends a `JobLost` event to its [observers](#metrics-and-events).
+
 ## Shutdown
 
 `worker.stop()`, SIGTERM or Ctrl-C stops intake and lets running jobs finish for up to 30 seconds.

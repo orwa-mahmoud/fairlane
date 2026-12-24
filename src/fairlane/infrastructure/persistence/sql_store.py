@@ -330,7 +330,9 @@ class SqlStore(
         for group in batched((job for job, _ in reports), LARGEST_GROUP):
             await self._transact(partial(work, group=group))
 
-    async def reclaim(self, *, limit: int) -> Sequence[str]:
+    async def reclaim(
+        self, *, limit: int, report: Callable[[Job, JobState], None] | None = None
+    ) -> Sequence[str]:
         async with self._read_queue() as session:
             now = await self._now(session)
             expired = await session.rows(
@@ -339,8 +341,13 @@ class SqlStore(
                 now,
                 limit,
             )
-        jobs = [stored_job(row, now=now) for row in expired]
-        return [job.id for job in jobs if await self._reclaim(job)]
+        reclaimed: list[str] = []
+        for job in [stored_job(row, now=now) for row in expired]:
+            if state := await self._reclaim(job):
+                reclaimed.append(job.id)
+                if report is not None:
+                    report(job, state)
+        return reclaimed
 
     async def cancel(self, job_id: str, *, tenant: str | None, action: OperatorAction) -> Job:
         async def work(session: Session) -> Job:
@@ -790,8 +797,10 @@ class SqlStore(
         }
         return now, [(job, valid[fence(job)]) for job in jobs if fence(job) in valid]
 
-    async def _reclaim(self, job: Job) -> bool:
-        async def work(session: Session) -> bool:
+    async def _reclaim(self, job: Job) -> JobState | None:
+        """Take a job back and return its new state, or None when someone else was faster."""
+
+        async def work(session: Session) -> JobState | None:
             now = await self._now(session)
             # Locking the row first keeps a worker that is settling late out of the decision.
             expired = await session.run(
@@ -801,14 +810,15 @@ class SqlStore(
                 *fence(job),
                 now,
             )
-            if expired:
-                await self._end_lost(session, job.id, now)
-            return bool(expired)
+            return await self._end_lost(session, job.id, now) if expired else None
 
         return await self._transact(work)
 
-    async def _end_lost(self, session: Session, job_id: str, now: int) -> None:
-        """End the attempt of a worker that lost its lease. The job's row is locked."""
+    async def _end_lost(self, session: Session, job_id: str, now: int) -> JobState:
+        """End the attempt of a worker that lost its lease and return the job's new state.
+
+        The job's row is locked.
+        """
         unconfirmed = await session.rows(
             "SELECT name FROM fairlane_steps WHERE job_id = ? AND finished_at IS NULL", job_id
         )
@@ -821,6 +831,7 @@ class SqlStore(
             attempts=job.attempts,
         )
         await self._end_attempts(session, [(job, ended)], now)
+        return ended.state
 
     async def _hold_lease(self, session: Session, job: Job) -> int:
         """Lock the job's row for a worker that still owns it, and return the time."""

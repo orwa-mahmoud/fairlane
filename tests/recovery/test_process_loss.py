@@ -7,10 +7,20 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from fairlane import Client, JobEvent, JobState, Resolution
+from fairlane import Client, JobEvent, JobState, Metrics, Resolution
+from fairlane.domain.events import JobLost, WorkerEvent
+from fairlane.domain.jobs.registration import JobDefinition
 from support.databases import Database
 from support.processes import worker_process
-from support.worker_process import SETTINGS, Task, effects, jobs, repeatable, send_once
+from support.worker_process import (
+    SETTINGS,
+    Task,
+    effects,
+    jobs,
+    only_once,
+    repeatable,
+    send_once,
+)
 from support.workers import DEADLINE_SECONDS, eventually, finished, running
 
 
@@ -44,6 +54,59 @@ async def test_killed_worker_is_replaced_after_its_lease(
     assert lost.actor != replacement.name == done.actor
     # The downstream key is the same in both attempts, so the other side can recognise it.
     assert effects(effects_file) == [f"{job.id}:work attempt 1", f"{job.id}:work attempt 2"]
+
+
+@pytest.mark.parametrize(
+    ("definition", "state", "told"),
+    [
+        (only_once, JobState.FAILED, "failed for good"),
+        (send_once, JobState.UNCERTAIN, "is uncertain"),
+        (repeatable, JobState.SUCCEEDED, None),
+    ],
+)
+async def test_job_that_ends_with_its_worker_is_reported_once(
+    client: Client,
+    database: Database,
+    effects_file: str,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    definition: JobDefinition[Task, int],
+    state: JobState,
+    told: str | None,
+) -> None:
+    metrics = Metrics()
+    events: list[JobLost] = []
+
+    async def note(event: WorkerEvent) -> None:
+        if isinstance(event, JobLost):
+            events.append(event)
+
+    submitted = await client.enqueue(definition, Task(effects_file, hang=True), tenant="acme")
+    async with worker_process(database.url) as process:
+        await eventually(lambda: len(effects(effects_file)) == 1)
+        process.kill()
+        await process.wait()
+    observers = [note, metrics]
+    async with (
+        running(client, jobs, observers=observers),
+        running(client, jobs, observers=observers),
+    ):
+        job = await finished(client, submitted.job_id)
+    assert job.state is state
+    lines = [r.getMessage() for r in caplog.records if "its worker is gone" in r.getMessage()]
+    kind = definition.options.kind
+    counted = f'fairlane_lost_jobs_total{{kind="{kind}",lane="standard",outcome="{state.value}"}}'
+    if told is None:
+        assert (lines, events) == ([], [])
+        assert "fairlane_lost_jobs_total{" not in metrics.prometheus()
+        return
+    (line,) = lines
+    assert f"Job {job.id} of kind {kind} {told}" in line
+    assert line.endswith("Attempts: 1")
+    (event,) = events
+    assert (event.job.job_id, event.job.kind, event.job.attempt) == (job.id, kind, 1)
+    assert event.outcome.value == state.value
+    assert f"{counted} 1.0" in metrics.prometheus()
 
 
 @pytest.mark.parametrize(("resolution", "sent"), [(Resolution.CONTINUE, 1), (Resolution.REPEAT, 2)])

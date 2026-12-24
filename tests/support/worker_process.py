@@ -50,11 +50,20 @@ async def _hang_once(context: JobContext, payload: Task) -> None:
         await asyncio.Event().wait()
 
 
-@jobs.job("repeatable", Task)
-async def repeatable(context: JobContext, payload: Task) -> int:
+async def _work(context: JobContext, payload: Task) -> int:
     _affect(payload, f"{context.operation_key('work')} attempt {context.attempt}")
     await _hang_once(context, payload)
     return context.attempt
+
+
+@jobs.job("repeatable", Task)
+async def repeatable(context: JobContext, payload: Task) -> int:
+    return await _work(context, payload)
+
+
+@jobs.job("only-once", Task, max_attempts=1)
+async def only_once(context: JobContext, payload: Task) -> int:
+    return await _work(context, payload)
 
 
 @jobs.job("send-once", Task)

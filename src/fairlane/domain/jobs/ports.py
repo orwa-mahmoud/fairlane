@@ -312,8 +312,14 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         """Store the progress of jobs one worker runs, in one write. Lost jobs are passed over."""
         ...
 
-    async def reclaim(self, *, limit: int) -> Sequence[str]:
-        """Take back jobs whose lease expired and return their ids."""
+    async def reclaim(
+        self, *, limit: int, report: Callable[[Job, JobState], None] | None = None
+    ) -> Sequence[str]:
+        """Take back jobs whose lease expired and return their ids.
+
+        ``report`` is called with each job and the state it is in now, as soon as that is stored.
+        So it hears of every job, also when the database fails at a later one.
+        """
         ...
 
     async def cancel(self, job_id: str, *, tenant: str | None, action: OperatorAction) -> Job:

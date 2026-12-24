@@ -37,6 +37,16 @@ class AttemptEnded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class JobLost:
+    """A job will not run again because its worker is gone. The worker that found it tells so."""
+
+    job: JobReference
+    outcome: JobEvent
+    """``FAILED`` after its last attempt, or ``UNCERTAIN`` when it was in a step that must not
+    repeat."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class WorkerSampled:
     """A worker's load, at every report."""
 
@@ -55,5 +65,5 @@ class WorkerSampled:
     """Events lost so far because an observer was too slow."""
 
 
-type WorkerEvent = AttemptStarted | AttemptEnded | WorkerSampled
+type WorkerEvent = AttemptStarted | AttemptEnded | JobLost | WorkerSampled
 type Observer = Callable[[WorkerEvent], Awaitable[None] | None]

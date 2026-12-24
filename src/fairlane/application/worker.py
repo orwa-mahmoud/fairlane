@@ -20,6 +20,7 @@ from fairlane.application.wakeup import WakeSignal, WakeTransport
 from fairlane.domain.events import (
     AttemptEnded,
     AttemptStarted,
+    JobLost,
     JobReference,
     Observer,
     WorkerSampled,
@@ -255,7 +256,7 @@ class WorkerRunner:
         job of this worker ends.
         """
         self._last_upkeep = time.monotonic()
-        await self._store.reclaim(limit=RECLAIMED_PER_ROUND)
+        await self._store.reclaim(limit=RECLAIMED_PER_ROUND, report=self._report_lost)
         if self._tasks or self._intake.ahead:
             for job_id in await self._store.cancel_requests(self.name):
                 if job := self._intake.drop_ahead(job_id):
@@ -264,6 +265,20 @@ class WorkerRunner:
         run_in = await self._store.run_schedules(limit=SCHEDULES_PER_ROUND)
         pause = self._timing.poll_seconds * _jitter.between(0.8, 1.2)
         self._upkeep_at = time.monotonic() + (pause if run_in is None else min(pause, run_in))
+
+    def _report_lost(self, job: Job, state: JobState) -> None:
+        """Tell of a job that will not run again because the worker that ran it is gone."""
+        if state is JobState.FAILED:
+            text = "Job %s of kind %s failed for good because its worker is gone. Attempts: %d"
+        elif state is JobState.UNCERTAIN:
+            text = (
+                "Job %s of kind %s is uncertain because its worker is gone and was in a step that"
+                " must not repeat. Attempts: %d"
+            )
+        else:
+            return
+        logger.error(text, job.id, job.submission.kind, job.attempts)
+        self._events.emit(JobLost(job=_reference(job), outcome=EVENT_OF_STATE[state]))
 
     def _start(self, job: Job, claimed_at: float) -> None:
         self._leases.hold(job, claimed_at=claimed_at)

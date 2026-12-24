@@ -40,6 +40,9 @@ async def run_import(context: JobContext, payload: Import) -> int:
 `load_rows` and `store_rows` are async functions of your own. If the worker died inside a step with `repeatable=False`, the job is not run again. It becomes `uncertain`, and
 [a person decides](/guides/avoid-duplicate-side-effects/).
 
+If that was the last attempt, the job fails for good. In both cases the worker that finds the job logs an error with its id, kind and
+number of attempts, and [the metrics](/features/metrics/) count it in `fairlane_lost_jobs_total`.
+
 ## When no worker is left
 
 Nothing can take the job over, so it waits. The admin page and `fairlane list` show it as **worker lost**, and in Python

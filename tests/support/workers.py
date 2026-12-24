@@ -1,10 +1,11 @@
 """Running a worker inside a test."""
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 
 from fairlane import Client, Job, JobRegistry, Resources, SchedulingPolicy, Worker
+from fairlane.domain.events import Observer
 from fairlane.domain.jobs.entities import Lane
 from fairlane.domain.scheduling.budget import WorkerBudget
 from fairlane.domain.scheduling.roles import WorkerRole
@@ -28,9 +29,12 @@ async def running(
     *,
     role: WorkerRole | None = None,
     policy: SchedulingPolicy | None = None,
+    observers: Sequence[Observer] = (),
 ) -> AsyncIterator[Worker]:
     """Run a worker for the length of a block, then drain it."""
-    worker = Worker(client, registry, role=role or STANDARD_ROLE, policy=policy)
+    worker = Worker(
+        client, registry, role=role or STANDARD_ROLE, policy=policy, observers=observers
+    )
     task = asyncio.create_task(worker.run())
     try:
         yield worker
