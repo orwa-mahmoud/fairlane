@@ -919,7 +919,7 @@ export class FairlaneUi extends Element {
     this._explanation = null;
     this._keepAddress(place);
     this._showDetail();
-    await this._try(() => this._loadJob(job));
+    await this._loadOpened(this._loadJob(job));
   }
 
   /** Open the job that somebody has just run. @param {Pick<Job, "id" | "tenant">} ran */
@@ -941,7 +941,19 @@ export class FairlaneUi extends Element {
     this._message = undefined;
     this._keepAddress(place);
     this._showDetail();
-    await this._try(() => this._loadSchedule(schedule));
+    await this._loadOpened(this._loadSchedule(schedule));
+  }
+
+  /** The page loads again when this fails. It then says why, and goes on as after any failed load. */
+  async _loadOpened(/** @type {Promise<void>} */ loading) {
+    this._error = undefined;
+    try {
+      await loading;
+    } catch (error) {
+      if (!(error instanceof RequestError)) throw error;
+      return this.reload();
+    }
+    this._draw();
   }
 
   _showDetail() {
@@ -1121,8 +1133,6 @@ export class FairlaneUi extends Element {
     const ran = this._ran;
     this._ran = undefined;
     if (ran && this._section === "jobs") await this._showRun(ran);
-    const { _schedule: open } = this;
-    if (open) await this._try(() => this._loadSchedule(open));
     await this.reload();
   }
 
