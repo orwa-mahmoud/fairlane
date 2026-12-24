@@ -248,19 +248,27 @@ const nextRuns = (runs, zone) => html`
   <span>Next runs</span> ${runs?.map((run) => html`<b>${inZone(run, zone)}</b>`)}
 `;
 
-/** @param {string} run @param {string} zone */
+/** Write a run in its zone, or in UTC when the browser is older than the zone. @param {string} run @param {string} zone */
 function inZone(run, zone) {
-  const written = new Intl.DateTimeFormat("en", {
+  try {
+    return clockIn(zone).format(new Date(run));
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return `${clockIn("UTC").format(new Date(run))} UTC`;
+  }
+}
+
+/** @param {string} timeZone */
+const clockIn = (timeZone) =>
+  new Intl.DateTimeFormat("en", {
     weekday: "short",
     day: "numeric",
     month: "short",
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
-    timeZone: zone,
+    timeZone,
   });
-  return written.format(new Date(run));
-}
 
 /** Read the fields of an open dialog over what was chosen before. @param {Times} times @param {FormData} said @returns {Times} */
 export function readTimes(times, said) {
