@@ -175,6 +175,7 @@ class WorkerRunner:
                 await self._signal.wait(await self._round())
             await self._drain()
         finally:
+            self.stopping = True  # Also when it is cancelled: a job that ends lets no other start.
             for task in (*self._tasks.values(), *background):
                 task.cancel()
             await asyncio.gather(*self._tasks.values(), *background, return_exceptions=True)

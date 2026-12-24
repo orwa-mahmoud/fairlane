@@ -7,11 +7,11 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from fairlane import Client, JobContext, JobEvent, JobRegistry, JobState, Settings
+from fairlane import Client, JobContext, JobEvent, JobRegistry, JobState, Settings, Worker
 from fairlane.domain.jobs.registration import JobDefinition
 from support.databases import Database
 from support.jobs import Message
-from support.workers import eventually, finished, running, until
+from support.workers import eventually, finished, own, running, until
 
 AHEAD = 3
 SHORT_LEASE_SECONDS = 1.5
@@ -115,6 +115,20 @@ async def test_a_stopping_worker_gives_taken_jobs_back(client: Client) -> None:
         job = await client.get(job_id, tenant="acme")
         assert job is not None
         assert (job.state, job.attempts) == (JobState.WAITING, 0)
+
+
+async def test_a_worker_that_is_cancelled_gives_taken_jobs_back(client: Client) -> None:
+    gate = Gate()
+    ids = await submit(client, gate.define(), "abcd")
+    worker = Worker(client, gate.jobs, settings=own(client, jobs_at_once=1))
+    task = asyncio.create_task(worker.run())
+    await until(lambda: _is(taken(client), 1 + AHEAD))
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    jobs = [await client.get(job_id, tenant="acme") for job_id in ids]
+    assert gate.started == ["a"]
+    assert [job and (job.state, job.attempts) for job in jobs] == [(JobState.WAITING, 0)] * 4
 
 
 async def test_a_taken_job_can_be_cancelled_before_it_runs(client: Client) -> None:
