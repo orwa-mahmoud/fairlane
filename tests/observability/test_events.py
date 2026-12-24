@@ -84,6 +84,17 @@ async def test_events_carry_the_correlation_for_traces(client: Client) -> None:
     assert event.duration_seconds >= 0
 
 
+async def test_observer_that_only_hands_on_a_coroutine_gets_its_events(client: Client) -> None:
+    ended: list[JobReference] = []
+
+    async def export(event: WorkerEvent, to: list[JobReference]) -> None:
+        if isinstance(event, AttemptEnded):
+            to.append(event.job)
+
+    await run(client, define(), ["a"], lambda event: export(event, ended))
+    assert len(ended) == 1
+
+
 async def test_stalled_exporter_stops_neither_jobs_nor_renewals(
     client: Client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

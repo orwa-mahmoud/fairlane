@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from inspect import iscoroutinefunction
+from inspect import isawaitable, iscoroutinefunction
 
 from fairlane.domain.events import Observer, WorkerEvent
 
@@ -59,10 +59,11 @@ class _Outlet:
     async def _deliver(self, event: WorkerEvent) -> None:
         if self._thread is None:
             result = self._observer(event)
-            if result is not None:
-                await result
-            return
-        await asyncio.get_running_loop().run_in_executor(self._thread, self._observer, event)
+        else:
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(self._thread, self._observer, event)
+        if isawaitable(result):
+            await result
 
 
 class EventStream:
