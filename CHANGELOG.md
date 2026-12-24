@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.2.1 (2026-12-25)
+
+More than a hundred fixes. Settings, tables and the public interface stay as they are: install it and
+restart the workers and the web application.
+
+Jobs start when they should:
+
+- A transaction that stays open, or a server that froze in the middle of one, holds up only the work
+  that has to wait for it.
+- Work is found behind a long line of jobs that cannot start: for lack of room, because of a limit or
+  an ordering key, or because they are for other workers.
+- Many delayed jobs that fall due at the same moment start at once.
+
+Jobs run as often as they should:
+
+- When systemd or another service manager stops a whole service, a running calculation job may finish
+  within the time to drain.
+- A handler that calls `sys.exit`, or whose own tasks were cancelled, ends as a failed attempt. It
+  could run again for ever.
+- `JobFailedError` and an uncertain outcome keep their meaning in a task group and in the database
+  operations of a calculation job.
+- A job that finishes while its worker stops, or while the database is away, keeps its result.
+- Of several unrepeatable steps that run side by side, each one is remembered.
+
+Databases and Redis:
+
+- Workers and clients leave a PostgreSQL or MySQL server that went silent or takes no more writes, for
+  example after a failover. A Redis that went silent is noticed too.
+- A submission in your own transaction on SQLite or SQL Server leaves the event loop free while it
+  waits.
+- The [guide](docs/databases.md#pgbouncer-in-front-of-postgresql) says how to set up PgBouncer.
+
+Operate a queue:
+
+- Errors say what is wrong and what to do next: in settings, addresses and job definitions, on the
+  command line, and when a client is closed or used in a second event loop.
+- `client.changes()` reports every change after a gap and after late commits, and `explain` names what
+  really holds an overdue job.
+- The admin page keeps what you typed when a request fails, goes on with many jobs after an outage and
+  opens copied links again.
+
 ## 0.2.0 (2026-12-24)
 
 A worker is set up with one number, or with its CPU and memory. **This release changes how workers
