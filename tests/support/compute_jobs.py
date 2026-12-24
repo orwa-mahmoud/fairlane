@@ -133,6 +133,15 @@ def crash(context: ComputeContext, order: Order) -> None:
         os._exit(9)
 
 
+class PanicError(BaseException):
+    """No Exception, as when a library that is written in another language crashes."""
+
+
+@jobs.job("panic", Order, profile=Profile.COMPUTE, max_attempts=1)
+def panic(context: ComputeContext, order: Order) -> None:
+    raise PanicError("index out of bounds")
+
+
 @jobs.job("refuse", Order, profile=Profile.COMPUTE)
 def refuse(context: ComputeContext, order: Order) -> None:
     raise JobFailedError("page 3 is damaged", code="PAGE_DAMAGED", retry=False)

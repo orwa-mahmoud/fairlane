@@ -42,7 +42,10 @@ async def run_attempt(
     try:
         attempt = executor.run(job, definition, context)
         result = await _limited(attempt, definition.options.timeout_seconds)
-    except (Exception, SystemExit, asyncio.CancelledError) as exc:
+    except (KeyboardInterrupt, GeneratorExit):
+        raise  # Python itself ends the worker or the attempt.
+    except BaseException as exc:
+        # Also what is no Exception, as a library in another language raises when it crashes.
         if isinstance(exc, asyncio.CancelledError) and _is_being_stopped():
             raise
         logger.exception(

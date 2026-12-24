@@ -40,6 +40,7 @@ from support.compute_jobs import (
     jobs,
     keyed,
     misread,
+    panic,
     record_and_finish,
     refuse,
     refuse_at_length,
@@ -143,6 +144,16 @@ async def test_crashed_child_is_replaced_and_the_job_retried(client: Client) -> 
     lost = (await client.history(job.id, tenant="acme"))[0]
     assert lost.note is not None
     assert "ended unexpectedly" in lost.note
+
+
+async def test_error_that_is_no_exception_is_reported_by_its_name(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(panic, Order(1), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.outcome.error) == (JobState.FAILED, "PanicError")
+    assert "index out of bounds" in caplog.text
 
 
 async def test_child_errors_keep_their_meaning(

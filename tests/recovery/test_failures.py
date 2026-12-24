@@ -138,6 +138,10 @@ class CardError(JobFailedError):
     pass
 
 
+class PanicError(BaseException):
+    """No Exception, as when a library that is written in another language crashes."""
+
+
 @pytest.mark.parametrize(
     ("error", "code"),
     [
@@ -145,13 +149,14 @@ class CardError(JobFailedError):
         (JobFailedError("paid by a card of 2019", code=Reason.CARD_EXPIRED), "CARD_EXPIRED"),
         (CardError("declined"), "CardError"),
         (ValueError("private"), "ValueError"),
+        (PanicError("index out of bounds"), "PanicError"),
         (JobFailedError("too long", code="x" * 201), "JobFailedError"),
         (JobFailedError("not a text", code=NOT_TEXT), "JobFailedError"),
         (UncertainOutcomeError("no answer"), ErrorCode.UNKNOWN_OUTCOME),
     ],
 )
 async def test_every_error_gives_its_job_a_code(
-    client: Client, error: Exception, code: str
+    client: Client, error: BaseException, code: str
 ) -> None:
     jobs = JobRegistry()
 
