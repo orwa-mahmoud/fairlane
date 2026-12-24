@@ -598,6 +598,7 @@ export class FairlaneUi extends Element {
       case "openSection":
         this._section = /** @type {Section} */ (about.section);
         this._job = this._schedule = this._content = this._message = this._error = undefined;
+        this._wantedJob = this._wantedSchedule = "";
         this._chooseNone();
         this._keepAddress(true);
         return this.reload();
