@@ -154,6 +154,23 @@ async def test_connections_that_return_dictionaries_are_shared(database: MysqlDa
     assert stored.submission.tenant == "acme"
 
 
+async def test_server_that_takes_a_backslash_as_it_is_is_supported(
+    database: MysqlDatabase,
+) -> None:
+    mode = "SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')"
+    options = connection_options(database.url) | {"init_command": mode}
+    pool = await asyncmy.create_pool(minsize=0, maxsize=2, **options)
+    async with Client.connect(database.url, pool=pool) as client:
+        await client.migrate()
+        await client.migrate()  # The second time it has to find the tables.
+        submitted = await client.enqueue(reply, Message("it's a \\ here"), tenant="acme")
+        stored = await client.get(submitted.job_id, tenant="acme")
+    pool.close()
+    await pool.wait_closed()
+    assert stored is not None
+    assert reply.payloads.decode(stored.submission.payload) == Message("it's a \\ here")
+
+
 async def test_blocked_handlers_hold_no_connection(database: MysqlDatabase, pool: Any) -> None:
     jobs = JobRegistry()
     arrived = 0
