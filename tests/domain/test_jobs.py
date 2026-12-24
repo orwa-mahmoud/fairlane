@@ -161,7 +161,7 @@ def test_type_hint_that_only_a_type_checker_knows_is_named() -> None:
     async def handle(context: JobContext, payload: Reply) -> None: ...
 
     handle.__annotations__["context"] = "OnlyForTheTypeChecker"
-    with pytest.raises(ConfigurationError, match="handle .*'OnlyForTheTypeChecker'"):
+    with pytest.raises(ConfigurationError, match=r"handle .*'OnlyForTheTypeChecker'"):
         JobRegistry().job("reply", Reply)(handle)
 
 
