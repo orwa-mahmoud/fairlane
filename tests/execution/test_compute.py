@@ -139,6 +139,19 @@ async def test_crashed_child_is_replaced_and_the_job_retried(client: Client) -> 
     assert "ended unexpectedly" in lost.note
 
 
+async def test_child_that_died_while_idle_costs_no_attempt(client: Client) -> None:
+    """A system that runs out of memory may end any process."""
+    async with running(client, jobs, compute_max=1):
+        first = await client.enqueue(spin, Order(1), tenant="acme")
+        await finished(client, first.job_id)
+        (idle,) = multiprocessing.active_children()
+        idle.kill()
+        await eventually(lambda: not idle.is_alive())
+        second = await client.enqueue(spin, Order(1), tenant="acme")
+        job = await finished(client, second.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
+
+
 async def test_child_errors_keep_their_meaning(
     client: Client, caplog: pytest.LogCaptureFixture
 ) -> None:
