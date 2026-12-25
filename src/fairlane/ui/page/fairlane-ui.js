@@ -1240,6 +1240,8 @@ export class FairlaneUi extends Element {
     await this._try(async () => {
       const query = { name, tenant };
       const { schedule } = await this._request(`schedule/${change}`, { method: "POST", query });
+      // By now it may be closed, or another one may be open.
+      if (!this._schedule || scheduleKey(this._schedule) !== scheduleKey(schedule)) return;
       this._schedule = schedule;
       this._message = undefined;
     });
