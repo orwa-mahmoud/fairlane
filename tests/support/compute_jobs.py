@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
+from multiprocessing.process import BaseProcess
 from typing import Any, cast
 from uuid import UUID
 
@@ -160,12 +161,19 @@ def refuse(context: ComputeContext, order: Order) -> None:
     raise JobFailedError("page 3 is damaged", code="PAGE_DAMAGED", retry=False)
 
 
+def _forked_sleeper(seconds: int) -> BaseProcess:
+    """Start a copy of this process that sleeps."""
+    fork: Any = multiprocessing.get_context("fork")  # Windows has none, not even its type.
+    copy: BaseProcess = fork.Process(target=time.sleep, args=(seconds,))
+    copy.start()
+    return copy
+
+
 @jobs.job("outlast_stop", Order, profile=Profile.COMPUTE, max_attempts=1)
 def outlast_stop(context: ComputeContext, order: Order) -> list[int | None]:
     """Get the signal that a service manager sends to every process, then stop two of its own."""
     os.kill(os.getpid(), signal.SIGTERM)
-    copy = multiprocessing.get_context("fork").Process(target=time.sleep, args=(order.number,))
-    copy.start()
+    copy = _forked_sleeper(order.number)
     copy.terminate()
     copy.join()
     program = subprocess.Popen(["/bin/sleep", str(order.number)])
@@ -219,7 +227,7 @@ def hang(context: ComputeContext, order: Order) -> None:
 @jobs.job("hang-beside-a-copy", Order, profile=Profile.COMPUTE, max_attempts=1, timeout_seconds=1)
 def hang_beside_a_copy(context: ComputeContext, order: Order) -> None:
     """Leave a process behind that has everything open that the child has."""
-    multiprocessing.get_context("fork").Process(target=time.sleep, args=(order.number,)).start()
+    _forked_sleeper(order.number)
     threading.Event().wait()
 
 
