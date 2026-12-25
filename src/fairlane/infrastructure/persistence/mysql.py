@@ -57,6 +57,9 @@ from fairlane.infrastructure.persistence.sql_store import (
 from fairlane.infrastructure.persistence.sqlalchemy_connection import SharedDriver
 
 # Server error numbers, from the MySQL error reference.
+DATABASE_REFUSED: Final = 1044
+LOGIN_REFUSED: Final = 1045
+NO_SUCH_DATABASE: Final = 1049
 TABLE_EXISTS: Final = 1050
 DUPLICATE_COLUMN_NAME: Final = 1060
 DUPLICATE_INDEX_NAME: Final = 1061
@@ -71,6 +74,8 @@ NO_SUCH_COLUMN: Final = 1054
 LOCKED_ROW: Final = 3572
 """A locking read with NOWAIT met a row that another transaction holds."""
 
+RIGHT_MISSING: Final = (1142, 1143, 1227)
+NO_FREE_CONNECTION: Final = (1040, 1203, 1226)
 KEY_RETRIEVAL_REFUSED: Final = 2061
 """Raised by the driver itself, before it sends a password over an open connection."""
 
@@ -502,6 +507,20 @@ _MEANINGS: Final[dict[object, tuple[type[StoreError], str]]] = {
     UNREACHABLE: (
         StoreError,
         "MySQL cannot be reached. Check that it runs, and the host and the port in the URL.",
+    ),
+    **dict.fromkeys(
+        NO_FREE_CONNECTION, (StoreBusyError, "MySQL had no connection left for this user.")
+    ),
+    **dict.fromkeys(
+        RIGHT_MISSING, (StoreError, "MySQL refused the operation. Its user lacks a right for it.")
+    ),
+    LOGIN_REFUSED: (
+        StoreError,
+        "MySQL refused the login. Check the user and the password in the URL.",
+    ),
+    **dict.fromkeys(
+        (DATABASE_REFUSED, NO_SUCH_DATABASE),
+        (StoreError, "MySQL has no database with the name in the URL that this user may use."),
     ),
     KEY_RETRIEVAL_REFUSED: (
         StoreError,

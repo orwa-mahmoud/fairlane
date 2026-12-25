@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import Enum, Flag, StrEnum
 from functools import wraps
+from inspect import Parameter, Signature, signature
 from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -125,6 +126,40 @@ def test_payload_that_cannot_be_built_from_its_fields_fails_at_registration() ->
 
     with pytest.raises(ConfigurationError, match="rate"):
         JobRegistry().job("price", Price)(handle)
+
+
+def test_payload_may_advertise_other_names_than_its_constructor_takes() -> None:
+    """A dataclass of a validation library does so for a field with an alias."""
+
+    @dataclass(init=False)
+    class Price:
+        __signature__ = Signature([Parameter("netAmount", Parameter.KEYWORD_ONLY)])
+        net: int
+
+        def __init__(self, **values: int) -> None:
+            self.net = values["net"]
+
+    codec = Codec(Price)
+    assert codec.decode(codec.encode(Price(net=5), max_bytes=100)) == Price(net=5)
+
+
+def test_decorator_may_fill_in_what_the_constructor_of_a_payload_needs() -> None:
+    class Price:
+        net: int
+
+        def __init__(self, net: int, currency: str) -> None:
+            self.net = net
+
+    complete = Price.__init__
+
+    @wraps(complete)
+    def in_euro(self: Any, net: int) -> None:
+        complete(self, net, "EUR")
+
+    price: Any = Price
+    price.__init__ = in_euro
+    codec = Codec(dataclass(init=False)(price))
+    assert codec.decode(codec.encode(price(net=5), max_bytes=100)).net == 5
 
 
 def test_equal_payloads_encode_identically() -> None:
@@ -260,6 +295,8 @@ def test_handler_that_cannot_take_what_a_worker_gives_is_refused() -> None:
         await with_more(context, payload, "a decorator")
 
     JobRegistry().job("reply", Reply)(with_default)
+    JobRegistry().job("reply", Reply)(filled_in)
+    vars(filled_in)["__signature__"] = signature(with_more)  # As some decorators leave it.
     JobRegistry().job("reply", Reply)(filled_in)
 
 

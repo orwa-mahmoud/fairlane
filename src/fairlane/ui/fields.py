@@ -40,7 +40,7 @@ def _wrong(message: str) -> RequestError:
 def _refuse_unknown(names: Collection[str], known: Collection[str]) -> None:
     """A misspelled field would otherwise change the meaning of a request without a word."""
     if unknown := sorted(set(names) - set(known)):
-        raise _wrong(f"This request has no field {unknown[0]!r}.")
+        raise _wrong(f"This request takes no field {unknown[0]!r}.")
 
 
 def _member[KindT: StrEnum](kind: type[KindT], name: str, value: object) -> KindT:

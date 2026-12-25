@@ -13,6 +13,7 @@ from functools import partial
 from typing import Final
 
 from redis.asyncio import Redis
+from redis.asyncio.connection import parse_url
 from redis.exceptions import RedisError
 
 from fairlane import _jitter
@@ -43,6 +44,7 @@ class RedisWakeups:
     """
 
     def __init__(self, url: str, *, namespace: str) -> None:
+        parse_url(url)  # Refuses an address that cannot be read, before anything needs it.
         self._channel = f"fairlane:{namespace}:work"
         self._connect: Callable[[], Redis] = partial(
             Redis.from_url,

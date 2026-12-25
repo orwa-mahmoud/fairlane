@@ -2,7 +2,7 @@
 order: 4
 topic: production
 label: "SKIP LOCKED queues"
-title: "'Build a queue with FOR UPDATE SKIP LOCKED, or not'"
+title: "Build a queue with FOR UPDATE SKIP LOCKED, or not"
 description: "SELECT FOR UPDATE SKIP LOCKED makes a small PostgreSQL job queue in Python. See the query, then what it still lacks before you can rely on it."
 answer: "SKIP LOCKED lets several workers take different rows without waiting for each other. It is the right base for a job queue. Retries, crashes, wake-ups and fairness between tenants still have to be built on it."
 ---

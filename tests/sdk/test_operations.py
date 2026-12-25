@@ -6,7 +6,7 @@ import logging
 import os
 import threading
 from contextlib import aclosing
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -108,17 +108,47 @@ async def test_filter_that_can_match_no_job_is_refused(client: Client) -> None:
         await asked.jobs(since=date(2026, 1, 1))
 
 
-async def test_id_that_is_no_text_is_not_taken_for_an_outage(client: Client) -> None:
-    """A web framework may turn the id in an address into a UUID."""
+async def test_filter_takes_no_states_and_the_time_of_another_library(client: Client) -> None:
+    """Such as a time of Arrow, which has the methods of a datetime and is none."""
+
+    class Moment:
+        def __init__(self, moment: datetime) -> None:
+            self._moment = moment
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._moment, name)
+
+        def __sub__(self, other: datetime) -> timedelta:
+            return self._moment - other
+
+    submitted = await client.enqueue(reply, Message("a"))
+    asked: Any = client
+    hour_ago = Moment(datetime.now(UTC) - timedelta(hours=1))
+    [found] = await asked.jobs(states=None, since=hour_ago)
+    assert found.id == submitted.job_id
+    assert await asked.jobs(until=hour_ago) == []
+
+
+async def test_id_may_be_a_uuid(client: Client) -> None:
+    """A web framework may turn the id in an address into one."""
     submitted = await client.enqueue(reply, Message("a"))
     asked: Any = client
     job_id = UUID(submitted.job_id)
+    [listed] = await asked.jobs(job_id=job_id)
+    assert listed.id == (await asked.get(job_id)).id == submitted.job_id
+    await asked.run_now(job_id, actor="orla")
+    assert (await asked.cancel(job_id, actor="orla")).state is JobState.CANCELLED
+    assert [entry.actor for entry in await asked.history(job_id)] == ["orla"]
+
+
+async def test_id_of_another_type_is_not_taken_for_an_outage(client: Client) -> None:
+    asked: Any = client
     for call in (
-        asked.get(job_id),
-        asked.history(job_id),
-        asked.jobs(job_id=job_id),
-        asked.cancel(job_id, actor="orla"),
-        asked.run_now(job_id, actor="orla"),
+        asked.get(7),
+        asked.history(7),
+        asked.jobs(job_id=7),
+        asked.cancel(7, actor="orla"),
+        asked.run_now(7, actor="orla"),
     ):
         with pytest.raises(InvalidJobError, match="job_id"):
             await call

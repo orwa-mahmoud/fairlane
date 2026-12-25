@@ -338,6 +338,8 @@ def _codec[T](part: str, options: JobOptions, value_type: type[T] | None) -> Cod
 
 def _require_two_parameters(handler: Callable[..., Any], options: JobOptions) -> None:
     """Refuse a handler that no worker could call, before any job depends on it."""
+    if hasattr(handler, "__signature__"):  # It advertises one, and may take other parameters.
+        return
     try:
         inspect.signature(handler, follow_wrapped=False).bind("context", "payload")
     except TypeError as exc:

@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -13,7 +14,12 @@ import pytest
 import pytest_asyncio
 
 from fairlane import ALL, Client, JobContext, JobRegistry, JobState, Resolution, Settings
-from fairlane.errors import ConfigurationError, StoreError, UncertainOutcomeError
+from fairlane.errors import (
+    ConfigurationError,
+    StoreBusyError,
+    StoreError,
+    UncertainOutcomeError,
+)
 from fairlane.infrastructure.persistence.postgres import PostgresPool
 from fairlane.infrastructure.persistence.silent_server import SILENT_SECONDS
 from support.jobs import Message, registry, reply
@@ -303,3 +309,37 @@ async def test_client_and_worker_leave_a_server_that_takes_no_writes(
     finally:
         await connection.close()
         await database.drop_user(user)
+
+
+@pytest.mark.parametrize("wrong", ["password", "database"])
+async def test_refused_connection_says_what_to_check_in_the_url(
+    database: PostgresDatabase, wrong: str
+) -> None:
+    parts = urlsplit(database.url)
+    host = parts.netloc.rpartition("@")[2]
+    changed = {
+        "password": parts._replace(netloc=f"nobody:wrong@{host}"),
+        "database": parts._replace(path="/fairlane_no_such_database"),
+    }
+    async with Client.connect(urlunsplit(changed[wrong])) as client:
+        with pytest.raises(StoreError, match=wrong):
+            await client.check_schema()
+
+
+async def test_server_that_is_still_starting_is_busy() -> None:
+    """Services that start together find the database before it takes connections."""
+
+    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.read(1024)
+        writer.write(b"N")  # No encryption. The driver then introduces itself.
+        await reader.read(1024)
+        fields = b"SFATAL\0VFATAL\0C57P03\0Mthe database system is starting up\0\0"
+        writer.write(b"E" + (len(fields) + 4).to_bytes(4) + fields)
+        await writer.drain()
+        writer.close()
+
+    async with await asyncio.start_server(answer, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        async with Client.connect(f"postgresql://user:secret@127.0.0.1:{port}/app") as client:
+            with pytest.raises(StoreBusyError):
+                await client.check_schema()
