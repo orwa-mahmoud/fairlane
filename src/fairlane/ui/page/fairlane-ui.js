@@ -20,6 +20,7 @@ import { between, fromField } from "./time.js";
 /** @typedef {import("./api.js").Job} Job */
 /** @typedef {import("./api.js").Schedule} Schedule */
 /** @typedef {import("./recurrence.js").Times} Times */
+/** @typedef {HeadersInit | (() => HeadersInit | Promise<HeadersInit>)} Headers */
 
 /**
  * @typedef {object} Question What the open dialog asks about.
@@ -100,12 +101,8 @@ export class FairlaneUi extends Element {
     return this.getAttribute("address") !== "off";
   }
 
-  /**
-   * Headers for every request, for an app whose login is not a cookie.
-   * A value that was set before this file was loaded is kept.
-   * @type {HeadersInit | (() => HeadersInit | Promise<HeadersInit>)}
-   */
-  headers = Reflect.get(this, "headers") ?? {};
+  /** @type {Headers | undefined} */
+  _headers;
 
   /** @type {Section} */
   _section = "jobs";
@@ -212,6 +209,25 @@ export class FairlaneUi extends Element {
       event.preventDefault();
       this._closeQuestion();
     });
+    const early = Reflect.getOwnPropertyDescriptor(this, "headers");
+    if (early) {
+      // It was set before this file was loaded, and would hide the property of the class.
+      Reflect.deleteProperty(this, "headers");
+      if (early.value) this.headers = early.value;
+    }
+  }
+
+  /** Headers for every request, for an app whose login is not a cookie. @returns {Headers} */
+  get headers() {
+    return this._headers ?? {};
+  }
+
+  set headers(headers) {
+    const first = this._headers === undefined;
+    this._headers = headers ?? undefined;
+    // Angular sets it when the page has asked without a login already. Only the first one counts,
+    // because React gives a new function each time it draws.
+    if (first && this._headers && this.isConnected && this._clock !== undefined) this.reload();
   }
 
   get _main() {
