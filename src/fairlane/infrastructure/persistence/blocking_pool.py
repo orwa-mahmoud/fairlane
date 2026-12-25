@@ -122,12 +122,16 @@ class BlockingPool[ConnectionT: BlockingConnection]:
             )
 
     async def _open(self) -> Lent[ConnectionT]:
+        """Open a connection. One that comes too late for a cancelled caller serves the next."""
         thread = ThreadPoolExecutor(1, thread_name_prefix="fairlane-database")
+        opening = asyncio.get_running_loop().run_in_executor(thread, self._connect)
         try:
-            loop = asyncio.get_running_loop()
-            return Lent(await finish(loop.run_in_executor(thread, self._connect)), thread)
+            return Lent(await finish(opening), thread)
         except BaseException:
-            thread.shutdown(wait=False)
+            if opening.cancelled() or opening.exception() is not None:
+                thread.shutdown(wait=False)
+            else:
+                self._idle.append(Lent(opening.result(), thread))
             raise
 
 

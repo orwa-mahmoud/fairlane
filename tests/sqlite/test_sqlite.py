@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+import threading
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -21,6 +22,7 @@ from fairlane.errors import (
     StoreBusyError,
     StoreError,
 )
+from fairlane.infrastructure.persistence.blocking_pool import BlockingPool
 from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 from support.claims import claim_one, settle_one
 from support.clock import ManualClock
@@ -272,3 +274,32 @@ async def test_connection_that_commits_by_itself_is_refused(
     with pytest.raises(ConfigurationError, match="BEGIN"):
         await client.enqueue(reply, Message("hi"), tenant="acme", connection=connection)
     connection.close()
+
+
+async def test_connection_that_opened_too_late_serves_the_next_caller() -> None:
+    """A slow server would otherwise never renew a lease: each try began with a new connection."""
+    opened: list[sqlite3.Connection] = []
+    answers = threading.Event()
+
+    def connect() -> sqlite3.Connection:
+        assert answers.wait(10)
+        opened.append(sqlite3.connect(":memory:", check_same_thread=False))
+        return opened[-1]
+
+    pool = BlockingPool(connect, size=2)
+
+    async def use() -> None:
+        async with pool.lend() as lent:
+            await lent.call(lambda connection: connection.execute("SELECT 1"))
+
+    late = asyncio.create_task(use())
+    await asyncio.sleep(0)
+    late.cancel()
+    answers.set()
+    with pytest.raises(asyncio.CancelledError):
+        await late
+    await use()
+    await pool.close()
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        opened[0].execute("SELECT 1")
