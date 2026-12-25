@@ -2,7 +2,7 @@
 
 import os
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
@@ -14,6 +14,7 @@ from fairlane.domain.jobs.ports import JobStore
 from support.clock import ManualClock
 from support.databases import Database
 from support.engines import ENGINES, missing_target, open_database
+from support.open_connections import every_connection_closes
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -61,6 +62,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         (kept if wanted else dropped).append(item)
     items[:] = kept
     config.hook.pytest_deselected(items=dropped)
+
+
+@pytest.fixture(autouse=True)
+def _no_sqlite_connection_is_left_open(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    with every_connection_closes(monkeypatch):
+        yield
 
 
 @pytest.fixture
