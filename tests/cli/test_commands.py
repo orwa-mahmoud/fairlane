@@ -572,13 +572,24 @@ def test_answer_that_the_disk_has_no_room_for_is_reported_in_one_line(tmp_path: 
     assert result.stderr.count("\n") == 1
 
 
+@pytest.mark.parametrize(
+    "set_up",
+    [
+        "logging.basicConfig(level='INFO', format='app: %(message)s')",
+        """logging.config.dictConfig({
+            "version": 1,
+            "formatters": {"app": {"format": "app: %(message)s"}},
+            "handlers": {"app": {"class": "logging.StreamHandler", "formatter": "app"}},
+            "root": {"level": "INFO", "handlers": ["app"]},
+        })""",
+    ],
+    ids=["basicConfig", "dictConfig"],
+)
 async def test_worker_writes_the_log_as_the_application_has_set_it_up(
-    database: Database, tmp_path: Path
+    database: Database, tmp_path: Path, set_up: str
 ) -> None:
     (tmp_path / "with_a_log.py").write_text(
-        "import logging\n"
-        "from support.operated_jobs import jobs\n"
-        "logging.basicConfig(level=logging.INFO, format='app: %(message)s')\n"
+        f"import logging.config\nfrom support.operated_jobs import jobs\n{set_up}\n"
     )
     paths = os.pathsep.join((str(tmp_path), str(TESTS)))
     operator = Operator(database.url, PYTHONPATH=paths)

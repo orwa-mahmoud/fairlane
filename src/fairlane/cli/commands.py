@@ -406,6 +406,9 @@ def preview_schedule(arguments: Namespace) -> Answer:
 def write_log() -> None:
     """Send the log to standard error, unless the application has set up its log already."""
     logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # logging.config silences every logger that exists before it, as these do in a command.
+    for logger in logging.getLogger("fairlane").getChildren():
+        logger.disabled = False
 
 
 def load_registry(path: str) -> JobRegistry:
