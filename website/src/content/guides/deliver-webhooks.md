@@ -4,7 +4,7 @@ topic: tasks
 label: "Deliver webhooks"
 title: "Deliver webhooks reliably from Python"
 description: "Send webhooks with retries, a stable event id, the right order and fairness between tenants, from the database your application already has."
-answer: "Make each delivery a job with many attempts and a growing delay, send operation_key as the event id, and name the workspace as the tenant so that one dead endpoint delays nobody else."
+answer: "Make each delivery a job with many attempts and a growing delay, send operation_key as the event id, and name the workspace as the tenant, so that a limit keeps one dead endpoint from delaying the others."
 ---
 
 ## What a good delivery needs
@@ -61,7 +61,8 @@ await client.enqueue(
 
 ## What each part does
 
-- **`tenant`** is the workspace that owns the endpoint. A tenant with a thousand waiting deliveries [does not delay the others](/features/tenant-fairness/).
+- **`tenant`** is the workspace that owns the endpoint. Set [a limit for each tenant](/features/tenant-limits/), and one with a thousand waiting deliveries
+  does not delay the others. Without a limit, a worker that counts jobs delivers first in, first out.
 - **`operation_key`** is the same in every attempt, so the receiver can ignore a repeat.
 - **`ordering_key`** keeps the events of one endpoint in order. It also means that later events wait while an earlier one is retried. Leave it out if the receiver
   can handle events in any order.

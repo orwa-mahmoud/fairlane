@@ -4,11 +4,24 @@ import asyncio
 import itertools
 import logging
 import os
+from contextlib import aclosing
+from datetime import date
 from typing import Any
+from uuid import UUID
 
 import pytest
 
-from fairlane import Client, JobState, Settings, TenantRule, WorkerHealth
+from fairlane import (
+    Client,
+    JobContext,
+    JobRegistry,
+    JobState,
+    Settings,
+    TenantRule,
+    WorkerHealth,
+)
+from fairlane.application.worker import UPKEEP_PAUSE_SECONDS
+from fairlane.domain.jobs.changes import JobChange
 from fairlane.domain.jobs.ports import JobStore, Settlement
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.workers import WorkerReport
@@ -17,7 +30,7 @@ from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import Database
 from support.jobs import Message, registry, reply
-from support.workers import running, until
+from support.workers import DEADLINE_SECONDS, running, until
 
 
 async def test_silent_worker_is_reported_as_lost_and_later_forgotten(
@@ -79,6 +92,44 @@ async def test_waiting_reports_missing_jobs_and_gives_up_on_time(client: Client)
         await client.jobs(tenant="acme", limit=0)
 
 
+async def test_filter_that_can_match_no_job_is_refused(client: Client) -> None:
+    """An empty list would tell somebody who looks for failed jobs that there are none."""
+    asked: Any = client
+    for states in (JobState.FAILED, ["faild"]):
+        with pytest.raises(InvalidJobError, match="states"):
+            await asked.jobs(states=states)
+    assert await asked.jobs(states=["failed"]) == []
+    with pytest.raises(InvalidJobError, match="sort"):
+        await asked.page(sort="newest")
+    with pytest.raises(InvalidJobError, match="since"):
+        await asked.jobs(since=date(2026, 1, 1))
+
+
+async def test_id_that_is_no_text_is_not_taken_for_an_outage(client: Client) -> None:
+    """A web framework may turn the id in an address into a UUID."""
+    submitted = await client.enqueue(reply, Message("a"))
+    asked: Any = client
+    job_id = UUID(submitted.job_id)
+    for call in (
+        asked.get(job_id),
+        asked.history(job_id),
+        asked.jobs(job_id=job_id),
+        asked.cancel(job_id, actor="orla"),
+        asked.run_now(job_id, actor="orla"),
+    ):
+        with pytest.raises(InvalidJobError, match="job_id"):
+            await call
+
+
+async def test_job_that_is_not_registered_is_named(client: Client) -> None:
+    async def send(context: Any, payload: Message) -> None: ...
+
+    asked: Any = client
+    for job, name in ((send, "send"), ("reply", "'reply'")):
+        with pytest.raises(InvalidJobError, match=f"^{name} is not a registered job"):
+            await asked.enqueue(job, Message("a"))
+
+
 async def test_two_workers_share_one_client(client: Client, database: Database) -> None:
     async with running(client, registry) as first, running(client, registry) as second:
 
@@ -119,6 +170,46 @@ async def test_wait_with_long_pauses_finds_a_job_that_ended_within_its_time(
     assert done.state is JobState.SUCCEEDED
 
 
+async def _cancel_while_the_worker_waits(operator: Client, client: Client) -> None:
+    """Cancel a running job and the one behind it. The third has the same key and may then run."""
+    jobs = JobRegistry()
+
+    @jobs.job("wait", Message)
+    async def wait(_: JobContext, payload: Message) -> None:
+        if payload.text != "third":
+            await asyncio.Event().wait()
+
+    async def is_in(job_id: str, state: JobState) -> bool:
+        job = await client.get(job_id)
+        return job is not None and job.state is state
+
+    async with running(client, jobs, poll_seconds=60):
+        start = await operator.enqueue(wait, Message("third"))
+        await until(lambda: is_in(start.job_id, JobState.SUCCEEDED))
+        first, second, third = [
+            (await operator.enqueue(wait, Message(text), ordering_key="one")).job_id
+            for text in ("first", "second", "third")
+        ]
+        await until(lambda: is_in(first, JobState.RUNNING))
+        await asyncio.sleep(4 * UPKEEP_PAUSE_SECONDS)  # The look after the submissions is over.
+        await operator.cancel(second, actor="orla")
+        await operator.cancel(first, actor="orla")
+        await until(lambda: is_in(first, JobState.CANCELLED))
+        await until(lambda: is_in(third, JobState.SUCCEEDED))
+
+
+async def test_cancellation_does_not_wait_for_the_next_poll(client: Client) -> None:
+    await _cancel_while_the_worker_waits(client, client)
+
+
+@pytest.mark.engine("postgres")
+async def test_cancellation_by_another_process_does_not_wait_for_the_next_poll(
+    client: Client, database: Database
+) -> None:
+    async with Client.connect(database.url) as operator:
+        await _cancel_while_the_worker_waits(operator, client)
+
+
 @pytest.mark.engine("sqlite", "sqlserver")
 async def test_use_of_a_client_after_a_fork_is_named_as_the_mistake(
     client: Client, monkeypatch: pytest.MonkeyPatch
@@ -129,6 +220,26 @@ async def test_use_of_a_client_after_a_fork_is_named_as_the_mistake(
             with pytest.raises(StoreError, match="forked"):
                 await use()
     assert await client.jobs() == []
+
+
+async def test_closed_client_opens_again_in_the_event_loop_that_enters_it(
+    database: Database,
+) -> None:
+    """The tests of a web app start its lifespan, with one client, in a new loop each time."""
+    client = Client.connect(database.url)
+
+    async def visit(number: int) -> tuple[int, JobChange]:
+        async with client:
+            await client.migrate()
+            async with asyncio.timeout(DEADLINE_SECONDS), aclosing(client.changes()) as changes:
+                told = asyncio.ensure_future(anext(changes))
+                while not told.done():
+                    await client.enqueue(reply, Message(f"visit {number}"), tenant="acme")
+                    await asyncio.wait([told], timeout=0.2)
+            return len(await client.jobs(tenant="acme")), told.result()
+
+    seen = [await asyncio.to_thread(asyncio.run, visit(number)) for number in range(3)]
+    assert 0 < seen[0][0] < seen[1][0] < seen[2][0]
 
 
 @pytest.mark.engine("postgres", "mysql")

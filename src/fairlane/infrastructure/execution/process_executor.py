@@ -21,6 +21,7 @@ from fairlane.domain.jobs.failures import MAX_MESSAGE_LENGTH, describe
 from fairlane.domain.jobs.operations import Access
 from fairlane.domain.jobs.registration import JobDefinition, JobRegistry
 from fairlane.errors import (
+    ConfigurationError,
     FairlaneError,
     HandlerFailedError,
     HandlerProcessLostError,
@@ -39,6 +40,7 @@ from fairlane.infrastructure.execution.messages import (
     receive,
     send,
 )
+from fairlane.infrastructure.execution.starting import STARTING
 
 logger = logging.getLogger("fairlane.worker")
 
@@ -162,9 +164,15 @@ class ProcessExecutor:
         return reply
 
     def _start(self) -> _Child:
+        if multiprocessing.current_process().daemon:
+            raise ConfigurationError(
+                "A calculation job needs a child process. The program that started this process "
+                "made it daemonic, and Python lets such a process start no child. Run a worker "
+                "for these jobs with the fairlane command or in a program of its own."
+            )
         ours, theirs = self._spawn.Pipe()
         process = self._spawn.Process(
-            target=serve, args=(theirs, self._paths, self._max_bytes), name="fairlane-compute"
+            target=serve, args=(theirs, self._paths, self._max_bytes), name=STARTING
         )
         with stop_signals.held_back():
             process.start()
@@ -205,4 +213,21 @@ def _path(definition: JobDefinition[Any, Any]) -> HandlerPath:
     """Find the name a child can import the job by, and prove that it works."""
     path = (definition.handler.__module__, definition.handler.__qualname__)
     locate(path)
+    if not _child_can_import(definition.handler.__module__):
+        raise ConfigurationError(
+            f"Compute job {definition.handler.__qualname__} runs in a child process, which cannot "
+            "import a program without a file, such as a notebook, an interactive shell or "
+            "standard input. Put the job into a module, and the program into a file."
+        )
     return path
+
+
+def _child_can_import(module: str) -> bool:
+    """Tell whether a child finds a module that this process has. It imports the program first."""
+    program = sys.modules["__main__"]
+    if program.__spec__ is not None:  # It was started by the name of its module.
+        return True
+    file = getattr(program, "__file__", None)
+    if file is None:  # The child then goes on without the program.
+        return module != program.__name__
+    return bool(file != "<stdin>")

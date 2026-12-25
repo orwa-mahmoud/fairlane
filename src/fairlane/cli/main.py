@@ -51,6 +51,12 @@ EXIT_DATABASE: Final = 5
 EXIT_TIMED_OUT: Final = 6
 EXIT_INTERRUPTED: Final = 130
 
+GENERAL_OPTIONS: Final = {"--database", "--json"}
+"""Options of every command, which stand before its name."""
+
+ID_LENGTH: Final = 36
+"""The admin page shows only the first characters of an id, which find no job."""
+
 INTERRUPTED: Final = "Interrupted. What the command had done by then stays done."
 
 _EXIT_CODES: Final[tuple[tuple[type[Exception], int], ...]] = (
@@ -70,7 +76,7 @@ _EXIT_CODES: Final[tuple[tuple[type[Exception], int], ...]] = (
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one command and return its exit code."""
-    arguments = command_parser().parse_args(argv)
+    arguments = _parse(argv)
     if "jobs" not in arguments:  # An application that is loaded may set up a log of its own.
         commands.write_log()
     try:
@@ -81,8 +87,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         print(f"fairlane: {INTERRUPTED}", file=sys.stderr)
         return EXIT_INTERRUPTED
-    _print(as_json(answer.document) if arguments.json else answer.text)
-    return EXIT_OK if answer.succeeded else EXIT_NOT_SUCCEEDED
+    printed = _print(as_json(answer.document) if arguments.json else answer.text)
+    return EXIT_OK if answer.succeeded and printed else EXIT_NOT_SUCCEEDED
+
+
+def _parse(argv: Sequence[str] | None) -> Namespace:
+    parser = command_parser()
+    arguments, unknown = parser.parse_known_args(argv)
+    if unknown:
+        problem = f"unrecognized arguments: {' '.join(unknown)}"
+        if misplaced := GENERAL_OPTIONS & {each.partition("=")[0] for each in unknown}:
+            problem += f". Write {' and '.join(sorted(misplaced))} before the command."
+        parser.error(problem)
+    return arguments
 
 
 def _require_text(arguments: Namespace) -> None:
@@ -98,15 +115,21 @@ def _require_text(arguments: Namespace) -> None:
             ) from exc
 
 
-def _print(text: str) -> None:
-    """Print an answer. Its reader may leave early, as ``head`` does."""
+def _print(text: str) -> bool:
+    """Print an answer, and return whether all of it arrived that somebody wanted to read."""
     if sys.stdout is None:  # The command was started with its output closed.
-        return
+        return True
     try:
         print(writable(text, sys.stdout.encoding), flush=True)
-    except BrokenPipeError:
-        # Python flushes once more when it ends, and would report the closed pipe then.
+    except OSError as exc:
+        # Python flushes once more when it ends, and would report the same problem then.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        if isinstance(exc, BrokenPipeError):  # The reader has left early, as ``head`` does.
+            return True
+        problem = f"The command is done, but its answer could not be written: {exc.strerror}."
+        print(f"fairlane: {problem}", file=sys.stderr)
+        return False
+    return True
 
 
 def _run(arguments: Namespace) -> commands.Answer:
@@ -131,6 +154,10 @@ async def _with_client(arguments: Namespace) -> commands.Answer:
             # SQLite makes an empty file when a command starts in another folder than the app.
             if file := file_of(url):
                 exc.add_note(f"The database is the file {file}. Name another one if it is wrong.")
+            raise
+        except JobNotFoundError as exc:
+            if len(exc.job_id) < ID_LENGTH:
+                exc.add_note(f"Give the whole id, which has {ID_LENGTH} characters.")
             raise
 
 

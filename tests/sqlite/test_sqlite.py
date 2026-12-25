@@ -5,7 +5,7 @@ import sqlite3
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -127,12 +127,12 @@ async def test_long_writer_gives_a_retryable_error(database: SqliteDatabase) -> 
         await client.enqueue(reply, Message("hi"), tenant="acme")
 
 
-async def test_value_that_sqlite_cannot_take_is_reported(database: SqliteDatabase) -> None:
-    async with Client.connect(database.url) as client:
-        await client.migrate()
-        submitted = await client.enqueue(reply, Message("hi"), tenant="acme")
-        with pytest.raises(StoreError, match="type 'Submitted' is not supported"):
-            await client.get(cast("str", submitted), tenant="acme")
+async def test_file_that_is_no_database_is_reported(tmp_path: Path) -> None:
+    file = tmp_path / "notes.txt"
+    file.write_text("These are notes and no database. " * 40)
+    async with Client.connect(f"sqlite:///{file}") as client:
+        with pytest.raises(StoreError, match="not a database"):
+            await client.migrate()
 
 
 async def test_missing_tables_and_newer_schemas_are_reported(database: SqliteDatabase) -> None:

@@ -1,6 +1,6 @@
 /** The look. An app changes it with the custom properties at the top. */
 
-export const STYLE = `
+const STYLE = `
 :host {
   --_font: var(--fairlane-font, system-ui, sans-serif);
   --_mono: var(--fairlane-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
@@ -34,6 +34,13 @@ export const STYLE = `
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
   -webkit-font-smoothing: antialiased;
+  /* The page is written in English, whatever the app around it sets for its own text. */
+  direction: ltr;
+  text-align: start;
+  text-indent: 0;
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: normal;
 }
 :host([theme="light"]) { color-scheme: light; }
 :host([theme="dark"]) { color-scheme: dark; }
@@ -383,7 +390,7 @@ dialog form > h2 { margin-top: 1.25rem; margin-bottom: -0.375rem; }
 dialog form > p:not(.notice) { color: var(--_quiet); text-wrap: pretty; }
 dialog footer { display: flex; justify-content: end; gap: 0.5rem; margin: 0.375rem 0 0; padding: 0.75rem 1.25rem;
   border-top: 1px solid var(--_line); background: color-mix(in oklab, var(--_page) 55%, var(--_panel)); }
-.wide, .periods label { display: grid; gap: 0.3125rem; }
+.wide, .periods label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.3125rem; }
 :is(.wide, .periods) span { font-weight: 500; }
 .choices { display: grid; border: 1px solid var(--_line); border-radius: var(--_radius); overflow: hidden; }
 .choices label { display: flex; gap: 0.75rem; padding: 0.625rem 0.75rem; cursor: pointer; }
@@ -467,7 +474,7 @@ dialog .coming.wrong { color: var(--_bad); }
   tbody tr:last-child { border-bottom: 0; }
   td, :is(th, td):first-child, :is(th, td):last-child { display: block; width: auto; height: auto; padding: 0; border: 0; text-align: start; }
   tr:has([aria-expanded="true"]) td:first-child { box-shadow: none; }
-  .jobs .is-job { order: -1; flex: 1 1 calc(100% - 3rem); }
+  .jobs .is-job { order: -1; flex: 1 1 calc(100% - 3rem); min-width: 0; }
   .jobs .is-choice { order: -2; }
   .jobs:has(.is-choice) .is-state { padding-inline-start: 2.125rem; }
   td:is(.is-choice, .is-state, .is-tenant, .is-owner, .is-when) { width: auto; }
@@ -499,10 +506,48 @@ dialog .coming.wrong { color: var(--_bad); }
 }
 @media (pointer: coarse) {
   button, input:not([type="checkbox"], [type="radio"]) { min-height: 2.75rem !important; }
-  input { font-size: 1rem; }
+  /* Phones zoom in on a field with smaller text. */
+  :is(select, input:not([type="checkbox"], [type="radio"])) { font-size: 1rem; }
+  .recurrence { grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); }
+  .recurrence > .wide:first-child { grid-column: 1 / -1; }
   :is(.kind, .copy) { min-height: 0 !important; }
+}
+/* A high-contrast theme takes away the backgrounds that say what is chosen and how much is done. */
+@media (forced-colors: active) {
+  :is(.count, .ready button)[aria-pressed="true"], .pager [aria-current], .days :checked + span,
+  .tabs [aria-current]::after { forced-color-adjust: none; background: Highlight !important; }
+  :is(.count, .ready button)[aria-pressed="true"], .count[aria-pressed="true"] *, .pager [aria-current],
+  .days :checked + span { color: HighlightText !important; }
+  .count[aria-pressed="true"] * { background: none !important; }
+  .count[aria-pressed="true"] { box-shadow: none; }
+  .chosen { border: 1px solid CanvasText; }
+  tbody td:first-child { border-inline-start: 4px solid Canvas; }
+  tr:has([aria-expanded="true"]) td:first-child { border-inline-start-color: Highlight; }
+  progress { forced-color-adjust: none; outline: 1px solid CanvasText; background: Canvas; }
+  progress::-webkit-progress-value { background: Highlight !important; }
+  progress::-moz-progress-bar { background: Highlight !important; }
+  .key::before, .age.live::before { forced-color-adjust: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after, progress::-webkit-progress-value { transition: none !important; }
 }
 `;
+
+/** An app whose root text is smaller than this part of the browser's does not mean it to be read. */
+const SMALLEST_PART = 0.75;
+
+/**
+ * The look for the page around it. Many apps write `html { font-size: 62.5% }`, so that 1rem is 10
+ * pixels, and the sizes above would be too small to read there.
+ * @param {ShadowRoot} root
+ */
+export function styleFor(root) {
+  const probe = document.createElement("span");
+  probe.style.font = "medium serif";
+  root.append(probe);
+  const usual = parseFloat(getComputedStyle(probe).fontSize);
+  probe.remove();
+  const part = parseFloat(getComputedStyle(document.documentElement).fontSize) / usual;
+  if (!(part < SMALLEST_PART)) return STYLE;
+  return STYLE.replace(/([\d.]+)rem/g, (_, size) => `${Number(size) / part}rem`);
+}

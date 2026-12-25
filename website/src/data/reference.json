@@ -149,7 +149,8 @@
    "name": "Client",
    "text": [
     "A producer's connection to the queue. Use it as an async context manager.",
-    "A ``tenant`` keeps the jobs, schedules and keys of one company or workspace apart. Leave it out for work that belongs to none, such as a job of the system itself. When reading or changing something, leaving it out means the work without a tenant, never that of any tenant."
+    "A ``tenant`` keeps the jobs, schedules and keys of one company or workspace apart. Leave it out for work that belongs to none, such as a job of the system itself. When reading or changing something, leaving it out means the work without a tenant, never that of any tenant.",
+    "A client that was closed opens again when it is entered again, also in another event loop, as the tests of a web application do that start it several times."
    ],
    "attributes": [
     {

@@ -91,6 +91,8 @@ def protected_page(
 
 def open_socket(host: str, port: int) -> socket.socket:
     """Take the address before anything starts, so that a wrong one is reported at once."""
+    if not host:  # The system would take it for every address.
+        raise ConfigurationError("The host is empty. Use 0.0.0.0 to listen on every address.")
     try:
         (family, _, _, _, address), *_ = socket.getaddrinfo(
             host, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE

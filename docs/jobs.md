@@ -302,19 +302,38 @@ the job is retried as usual.
 
 A step without `repeatable=False` is a checkpoint: later attempts reuse its result.
 
+- **Give each step of a job its own name.** A second step with the same name does not run: it returns the
+  result of the first one. In a loop, put the number or the address in the name.
+- **Return plain data or nothing** from a step: text, numbers, booleans, lists and dictionaries with text
+  keys. The response object of a mail library cannot be stored, so the job would become `uncertain`
+  although the mail was sent.
+
 Fairlane cannot detect or undo effects in other systems. It can only refuse to repeat one blindly.
+
+## Calls that block
+
+All async handlers of a worker share one event loop. A call that waits without `await`, such as
+`requests.get(...)` or `time.sleep(...)`, stops every other job of the worker. When it lasts longer
+than `FAIRLANE_LEASE_SECONDS`, the worker cannot say that it is alive, and its jobs count as lost. Use
+an async library, or run the call in a thread:
+
+```python
+answer = await asyncio.to_thread(requests.get, url, timeout=30)
+```
 
 ## CPU work
 
-Async handlers share one event loop, so a long computation in one holds up all of them. Give it the
-compute profile and it runs in a child process:
+A long computation in an async handler holds up all the others, and in a thread it still slows them
+down. Give it the compute profile and it runs in a child process:
 
 ```python
 @jobs.job("render", Report, profile=Profile.COMPUTE, lane=Lane.HEAVY)
 def render(context: ComputeContext, report: Report) -> int: ...
 ```
 
-Define compute jobs at the top level of a module that can be imported. The child gets the job's
+Define compute jobs at the top level of a module that can be imported. Every child imports your program
+first, so start the program below `if __name__ == "__main__":`. Without that line each child would run
+all of it again. The child gets the job's
 identity and payload, and asks its worker to run registered operations. These take and return plain
 values, lists, tuples, sets and dictionaries. Pass the fields of a dataclass and the value of an enum.
 Each call may carry about as much as a payload, which is 64 KiB unless `FAIRLANE_MAX_PAYLOAD_BYTES` says

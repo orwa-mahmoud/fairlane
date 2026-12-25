@@ -55,7 +55,7 @@ async def place_order(client: Client, path: str, order: Order, *, accepted: bool
         connection.close()
 
 
-async def main(path: str) -> None:
+async def main(path: str = "orders.sqlite3") -> None:
     async with Client.connect(f"sqlite:///{path}") as client:
         await client.migrate()
         with sqlite3.connect(path) as setup:
@@ -85,4 +85,4 @@ async def main(path: str) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main(sys.argv[1]))
+    asyncio.run(main(*sys.argv[1:]))

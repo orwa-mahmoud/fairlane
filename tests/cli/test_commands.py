@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import signal
+import subprocess
 import sys
 from asyncio import StreamReader, StreamWriter
 from asyncio.subprocess import Process
@@ -397,6 +398,23 @@ async def test_jobs_without_a_tenant_are_operated_apart(operator: Operator) -> N
     assert (await operator.ok(*cleanup, "--all-tenants"))["failed"] == 1
 
 
+async def test_empty_answer_says_that_the_work_of_tenants_was_left_out(operator: Operator) -> None:
+    job = await operator.ok("enqueue", JOBS, "post", '{"flag": ""}', *TENANT)
+    await operator.ok("cancel", job["job_id"], *TENANT, *ORLA)
+
+    async def says(*command: str) -> bool:
+        process = await operator.start(*command)
+        async with asyncio.timeout(DEADLINE_SECONDS):
+            out, _ = await process.communicate()
+        assert process.returncode == 0
+        return b"--all-tenants" in out
+
+    for command in (("list",), ("schedules", "list"), ("cleanup", "--failed-days", "0")):
+        assert await says(*command)
+        assert not await says(*command, "--tenant", "globex")
+        assert not await says(*command, "--all-tenants")
+
+
 async def test_schedules_are_managed_by_name(operator: Operator, client: Client) -> None:
     await client.schedule(
         reply, Message("a"), name="daily", tenant="acme", rule="0 9 * * *", zone="Asia/Dubai"
@@ -418,6 +436,15 @@ async def test_schedules_are_managed_by_name(operator: Operator, client: Client)
     assert (await operator.run("schedules", "delete", "daily", *TENANT)).code == 3
     runs = await operator.ok("schedules", "preview", "0 9 * * *", "Asia/Dubai", "--count", "2")
     assert len(runs["runs"]) == 2
+
+
+async def test_paused_schedule_is_not_said_to_run_next(operator: Operator, client: Client) -> None:
+    await client.schedule(reply, Message("a"), name="daily", rule="0 9 * * *", zone="UTC")
+    await operator.ok("schedules", "pause", "daily")
+    process = await operator.start("schedules", "change", "daily", "0 17 * * *", "UTC")
+    out, _ = await process.communicate()
+    assert b"paused" in out
+    assert b"Next run" not in out
 
 
 async def test_refusals_have_distinct_codes_and_no_private_data(
@@ -471,6 +498,34 @@ def test_command_in_another_folder_names_the_file_that_it_opened(
     assert str(tmp_path / "jobs.sqlite3") in capsys.readouterr().err
 
 
+@pytest.mark.engine("sqlite")
+def test_database_that_is_a_folder_is_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--database", f"sqlite:///{tmp_path}", "list"]) == 5
+    assert str(tmp_path) in capsys.readouterr().err
+
+
+async def test_part_of_an_id_is_told_from_a_job_that_does_not_exist(operator: Operator) -> None:
+    job_id = (await operator.ok("enqueue", JOBS, "post", '{"flag": ""}', *TENANT))["job_id"]
+    part = await operator.run("show", job_id[:8], *TENANT)
+    other = await operator.run("show", str(uuid4()), *TENANT)
+    assert (part.code, other.code) == (3, 3)
+    assert "whole id" in part.err
+    assert "whole id" not in other.err
+
+
+@pytest.mark.engine("sqlite")
+@pytest.mark.parametrize("option", [["--json"], ["--database=sqlite:///x"]])
+def test_general_option_after_the_command_is_sent_before_it(
+    option: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        main(["list", *option])
+    assert refused.value.code == 2
+    assert "before the command" in capsys.readouterr().err
+
+
 async def test_module_that_starts_the_program_on_import_is_named(
     database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -479,6 +534,18 @@ async def test_module_that_starts_the_program_on_import_is_named(
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     result = await Operator(database.url).run("worker", "started_on_import:jobs")
     assert (result.code, "If started_on_import starts" in result.err) == (1, True)
+
+
+async def test_package_that_the_module_needs_is_told_from_the_module(
+    database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fairlane may be installed apart from the application, as pipx does it."""
+    (tmp_path / "shop_jobs.py").write_text("import package_of_the_shop\n")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    result = await Operator(database.url).run("worker", "shop_jobs:jobs")
+    assert result.code == 2
+    assert "shop_jobs needs 'package_of_the_shop'" in result.err
+    assert sys.prefix in json.loads(result.err)["error"]["message"]
 
 
 async def test_registry_of_another_name_is_suggested(database: Database) -> None:
@@ -494,13 +561,35 @@ def test_command_with_closed_output_still_succeeds(
     assert main(["--database", f"sqlite:///{tmp_path}/jobs.sqlite3", "migrate"]) == 0
 
 
+@pytest.mark.engine("sqlite")
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot limit the size of a file")
+def test_answer_that_the_disk_has_no_room_for_is_reported_in_one_line(tmp_path: Path) -> None:
+    """A limit for the size of a file ends the write as a full disk does."""
+    command = f"ulimit -f 0; exec '{COMMAND}' doctor > '{tmp_path / 'answer.txt'}'"
+    result = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, check=False)
+    assert result.returncode == 1
+    assert result.stderr.startswith("fairlane: ")
+    assert result.stderr.count("\n") == 1
+
+
+@pytest.mark.parametrize(
+    "set_up",
+    [
+        "logging.basicConfig(level='INFO', format='app: %(message)s')",
+        """logging.config.dictConfig({
+            "version": 1,
+            "formatters": {"app": {"format": "app: %(message)s"}},
+            "handlers": {"app": {"class": "logging.StreamHandler", "formatter": "app"}},
+            "root": {"level": "INFO", "handlers": ["app"]},
+        })""",
+    ],
+    ids=["basicConfig", "dictConfig"],
+)
 async def test_worker_writes_the_log_as_the_application_has_set_it_up(
-    database: Database, tmp_path: Path
+    database: Database, tmp_path: Path, set_up: str
 ) -> None:
     (tmp_path / "with_a_log.py").write_text(
-        "import logging\n"
-        "from support.operated_jobs import jobs\n"
-        "logging.basicConfig(level=logging.INFO, format='app: %(message)s')\n"
+        f"import logging.config\nfrom support.operated_jobs import jobs\n{set_up}\n"
     )
     paths = os.pathsep.join((str(tmp_path), str(TESTS)))
     operator = Operator(database.url, PYTHONPATH=paths)

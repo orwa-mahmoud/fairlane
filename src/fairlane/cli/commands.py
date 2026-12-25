@@ -18,6 +18,7 @@ from fairlane.configuration.settings import Settings
 from fairlane.domain.jobs.entities import ALL, All, Job, JobState, Resolution
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.jobs.retention import Retention, TenantDeletion
+from fairlane.domain.schedules.entities import StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence, preview
 from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.errors import ConfigurationError, JobNotFoundError, StaleJobError
@@ -213,6 +214,8 @@ async def list_jobs(client: Client, arguments: Namespace) -> Answer:
     text = output.table(shown, _columns(arguments, JOB_COLUMNS))
     if more is not None:
         text += f"\n\nMore: --before {more}"
+    if not jobs:
+        text += _left_out(arguments)
     return Answer({"jobs": documents, "next_before": more}, text)
 
 
@@ -257,6 +260,8 @@ async def list_schedules(client: Client, arguments: Namespace) -> Answer:
     stored = await client.schedules(tenant=_scope(arguments))
     documents = [schedule_document(schedule) for schedule in stored]
     text = output.table(documents, _columns(arguments, SCHEDULE_COLUMNS))
+    if not stored:
+        text += _left_out(arguments)
     return Answer({"schedules": documents}, text)
 
 
@@ -267,22 +272,19 @@ async def pause_schedule(client: Client, arguments: Namespace) -> Answer:
 
 async def resume_schedule(client: Client, arguments: Namespace) -> Answer:
     stored = await client.resume_schedule(arguments.name, tenant=arguments.tenant)
-    document = schedule_document(stored)
-    return Answer(document, f"Resumed {arguments.name}. Next run: {document['next_run_at']}.")
+    return _scheduled("Resumed", stored)
 
 
 async def change_schedule(client: Client, arguments: Namespace) -> Answer:
     stored = await client.change_schedule(
         arguments.name, tenant=arguments.tenant, rule=arguments.rule, zone=arguments.zone
     )
-    document = schedule_document(stored)
-    return Answer(document, f"Changed {arguments.name}. Next run: {document['next_run_at']}.")
+    return _scheduled("Changed", stored)
 
 
 async def restore_schedule(client: Client, arguments: Namespace) -> Answer:
     stored = await client.restore_schedule(arguments.name, tenant=arguments.tenant)
-    document = schedule_document(stored)
-    return Answer(document, f"Restored {arguments.name}. Next run: {document['next_run_at']}.")
+    return _scheduled("Restored", stored)
 
 
 async def add_schedule(client: Client, arguments: Namespace) -> Answer:
@@ -293,8 +295,14 @@ async def add_schedule(client: Client, arguments: Namespace) -> Answer:
         rule=arguments.rule,
         zone=arguments.zone,
     )
+    return _scheduled("Added", stored)
+
+
+def _scheduled(done: str, stored: StoredSchedule) -> Answer:
+    """Say what was done with a schedule and when it runs next."""
     document = schedule_document(stored)
-    return Answer(document, f"Added {arguments.name}. Next run: {document['next_run_at']}.")
+    then = "It is paused" if document["paused"] else f"Next run: {document['next_run_at']}"
+    return Answer(document, f"{done} {document['name']}. {then}.")
 
 
 async def run_schedule(client: Client, arguments: Namespace) -> Answer:
@@ -335,6 +343,8 @@ async def clean_up(client: Client, arguments: Namespace) -> Answer:
     counts = asdict(await act(retention, tenant=_scope(arguments)))
     lead = "Deleted" if arguments.delete else "Would delete (repeat with --delete)"
     text = f"{lead}: " + ", ".join(f"{count} {name}" for name, count in counts.items())
+    if not any(counts.values()):
+        text += _left_out(arguments)
     return Answer({**counts, "deleted": arguments.delete}, text)
 
 
@@ -351,14 +361,10 @@ async def delete_tenant(client: Client, arguments: Namespace) -> Answer:
         raise ConfigurationError("Say who deletes the tenant with --actor.")
     again = arguments.confirm
     if again is None:
-        print(
+        again = _typed_line(
             f"This deletes {_tenant_counts(found)} of {tenant}, and cannot be undone.\n"
-            "Type the name of the tenant again: ",
-            end="",
-            file=sys.stderr,
-            flush=True,
+            "Type the name of the tenant again: "
         )
-        again = _typed_line()
     if again != tenant:
         raise ConfigurationError(
             "Nothing was deleted, because the name was not repeated exactly. Type it when asked, "
@@ -380,10 +386,11 @@ def _tenant_counts(counts: TenantDeletion) -> str:
     return ", ".join(f"{count} {name}" for name, count in named.items())
 
 
-def _typed_line() -> str:
-    """Read one line, which Ctrl+C ends as it would outside of the event loop."""
+def _typed_line(prompt: str) -> str:
+    """Ask for one line, which Ctrl+C ends as it would outside of the event loop."""
     before = signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
+        print(prompt, end="", file=sys.stderr, flush=True)
         return sys.stdin.readline().rstrip("\r\n")
     finally:
         signal.signal(signal.SIGINT, before)
@@ -399,6 +406,9 @@ def preview_schedule(arguments: Namespace) -> Answer:
 def write_log() -> None:
     """Send the log to standard error, unless the application has set up its log already."""
     logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # logging.config silences every logger that exists before it, as these do in a command.
+    for logger in logging.getLogger("fairlane").getChildren():
+        logger.disabled = False
 
 
 def load_registry(path: str) -> JobRegistry:
@@ -411,6 +421,11 @@ def load_registry(path: str) -> JobRegistry:
     try:
         loaded = import_module(module)
     except ModuleNotFoundError as exc:
+        if exc.name and not f"{module}.".startswith(f"{exc.name}."):
+            raise ConfigurationError(
+                f"{module} needs {exc.name!r}, which is neither in {here} nor installed in "
+                f"{sys.prefix}. Install Fairlane and your application in the same environment."
+            ) from exc
         hint = " Write the name of the module without .py." if module.endswith(".py") else ""
         raise ConfigurationError(f"Cannot import {exc.name!r} from {here}.{hint}") from exc
     except RuntimeError as exc:  # asyncio.run raises it, because the command has a loop already.
@@ -430,6 +445,13 @@ def load_registry(path: str) -> JobRegistry:
 
 def _scope(arguments: Namespace) -> str | All | None:
     return ALL if arguments.all_tenants else arguments.tenant
+
+
+def _left_out(arguments: Namespace) -> str:
+    """Say after an empty answer that the work of tenants was not looked at."""
+    if _scope(arguments) is not None:
+        return ""
+    return "\nThis covers only work without a tenant. For the rest give --tenant or --all-tenants."
 
 
 def _columns(arguments: Namespace, columns: Sequence[str]) -> Sequence[str]:

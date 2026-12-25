@@ -34,7 +34,8 @@ class OutcomeWriter:
             outcome = _Outcome(job, settlement, asyncio.get_running_loop().create_future())
             self._unstored[attempt] = outcome
             self._waiting.append(outcome)
-        if self._writing is None:
+        # A write that was cancelled before it began has ended without clearing its place.
+        if self._writing is None or self._writing.done():
             # The task begins after everything that ends in this turn of the event loop.
             self._writing = asyncio.create_task(self._write_groups())
         return await asyncio.shield(outcome.stored)

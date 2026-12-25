@@ -10,6 +10,7 @@ import pytest
 
 from fairlane import Client
 from fairlane.cli.main import main
+from fairlane.errors import ConfigurationError
 from fairlane.ui.alone import Admin, address_of, open_socket, protected_page
 from support.jobs import Message, reply
 
@@ -106,6 +107,12 @@ def test_the_printed_address_opens_the_page() -> None:
         port = listening.getsockname()[1]
         assert address_of("127.0.0.1", listening) == f"http://127.0.0.1:{port}/"
         assert urlsplit(address_of("::1", listening)).hostname == "::1"
+
+
+def test_an_empty_host_does_not_open_the_page_to_the_network() -> None:
+    """An unset variable in ``--host "$HOST"`` arrives as an empty text."""
+    with pytest.raises(ConfigurationError), open_socket("", 0):
+        pass
 
 
 @pytest.mark.parametrize(

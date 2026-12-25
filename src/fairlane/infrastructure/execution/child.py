@@ -10,7 +10,7 @@ from functools import partial
 from importlib import import_module
 from multiprocessing import parent_process
 from multiprocessing.connection import wait
-from typing import Any, Final
+from typing import Any
 
 from fairlane.domain.jobs.context import ComputeContext
 from fairlane.domain.jobs.failures import describe
@@ -22,7 +22,7 @@ from fairlane.errors import (
     OperationError,
     UncertainOutcomeError,
 )
-from fairlane.infrastructure.execution import stop_signals
+from fairlane.infrastructure.execution import starting, stop_signals
 from fairlane.infrastructure.execution.memory import peak_mib
 from fairlane.infrastructure.execution.messages import (
     Answer,
@@ -33,9 +33,6 @@ from fairlane.infrastructure.execution.messages import (
     receive,
     send,
 )
-
-LONGEST_CHARACTER: Final = 4
-"""The most bytes that UTF-8 needs for one character."""
 
 type HandlerPath = tuple[str, str]
 """The module and the name under which a job is defined in it."""
@@ -56,6 +53,7 @@ def locate(path: HandlerPath) -> JobDefinition[Any, Any]:
 def serve(connection: Pipe, paths: Mapping[tuple[str, int], HandlerPath], max_bytes: int) -> None:
     """Run jobs one after another until the worker closes the connection."""
     stop_signals.outlast()
+    starting.is_ready()
     threading.Thread(target=_exit_with_parent, daemon=True).start()
     definitions = {key: locate(path) for key, path in paths.items()}
     started_at_mib = peak_mib()

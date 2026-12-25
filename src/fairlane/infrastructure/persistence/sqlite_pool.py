@@ -25,7 +25,15 @@ class SqlitePool(BlockingPool[sqlite3.Connection]):
         def connect() -> sqlite3.Connection:
             if not path.parent.is_dir():
                 raise StoreError(f"SQLite cannot open {path}, because its folder does not exist.")
-            connection = sqlite3.connect(path, timeout=busy_timeout_seconds, isolation_level=None)
+            try:
+                connection = sqlite3.connect(
+                    path, timeout=busy_timeout_seconds, isolation_level=None
+                )
+            except sqlite3.OperationalError as exc:
+                raise StoreError(
+                    f"SQLite cannot open {path}. Check that it is a file, and that this user may "
+                    "read and write it and its folder."
+                ) from exc
             connection.execute("PRAGMA synchronous = FULL")
             return connection
 

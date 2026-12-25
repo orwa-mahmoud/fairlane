@@ -408,6 +408,14 @@ def _put_over(found: StoredSchedule, wanted: StoredSchedule) -> StoredSchedule:
 
 
 def _schedule(row: Row) -> StoredSchedule:
+    app_rule = row["app_rule"]
+    try:
+        recurrence = Recurrence.parse(row["cron_rule"], row["zone"])
+        app = None if app_rule is None else Recurrence.parse(app_rule, row["app_zone"])
+    except ConfigurationError as exc:  # Such as a zone that this host has no data for.
+        raise ConfigurationError(
+            f"The schedule {row['name']!r} cannot be read on this host. {exc}"
+        ) from exc
     submission = JobSubmission(
         tenant=tenant_name(row["tenant"]),
         owner=row["owner"],
@@ -422,15 +430,14 @@ def _schedule(row: Row) -> StoredSchedule:
     )
     schedule = Schedule(
         name=row["name"],
-        recurrence=Recurrence.parse(row["cron_rule"], row["zone"]),
+        recurrence=recurrence,
         submission=submission,
         missed=Missed(row["missed"]),
         paused=bool(row["paused"]),
     )
-    app_rule = row["app_rule"]
     return StoredSchedule(
         schedule=schedule,
         next_run_at=from_micros(row["next_run_at"]),
-        app_recurrence=None if app_rule is None else Recurrence.parse(app_rule, row["app_zone"]),
+        app_recurrence=app,
         copy_of=row["copy_of"],
     )

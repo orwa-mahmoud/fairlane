@@ -1,10 +1,11 @@
 """Job submissions, payloads and lifecycle rules."""
 
 import math
-from dataclasses import dataclass, field, make_dataclass, replace
+from dataclasses import InitVar, dataclass, field, make_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from enum import Enum, StrEnum
+from enum import Enum, Flag, StrEnum
+from functools import wraps
 from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -34,6 +35,11 @@ LIMIT = Settings().max_payload_bytes
 class Channel(Enum):
     EMAIL = "email"
     CHAT = "chat"
+
+
+class Days(Flag):
+    SATURDAY = 1
+    SUNDAY = 2
 
 
 @dataclass(frozen=True)
@@ -94,6 +100,31 @@ def test_field_that_allows_one_member_of_an_enum_keeps_it() -> None:
     assert isinstance(decoded.shape, Shape)
     with pytest.raises(InvalidPayloadError, match=r"value\.sent_by"):
         codec.decode('{"shape": "round", "sent_by": "email"}')
+
+
+@pytest.mark.parametrize("chosen", [Days.SATURDAY, Days.SATURDAY | Days.SUNDAY, Days(0)])
+def test_combined_flags_are_kept(chosen: Days) -> None:
+    codec = Codec(Days)
+    assert codec.decode(codec.encode(chosen, max_bytes=LIMIT)) == chosen
+
+
+def test_flag_that_is_not_defined_is_refused() -> None:
+    with pytest.raises(InvalidPayloadError, match="Days"):
+        Codec(Days).decode("4")
+
+
+def test_payload_that_cannot_be_built_from_its_fields_fails_at_registration() -> None:
+    """A worker could never create it, so every such job would fail."""
+
+    @dataclass
+    class Price:
+        net: int
+        rate: InitVar[int]
+
+    async def handle(context: JobContext, payload: Any) -> None: ...
+
+    with pytest.raises(ConfigurationError, match="rate"):
+        JobRegistry().job("price", Price)(handle)
 
 
 def test_equal_payloads_encode_identically() -> None:
@@ -161,7 +192,7 @@ def test_unsupported_payload_type_fails_at_registration(hint: Any, named: str) -
 
     async def handle(context: JobContext, payload: Any) -> None: ...
 
-    with pytest.raises(ConfigurationError, match=named):
+    with pytest.raises(ConfigurationError, match=rf"Unsafe\.content.*{named}"):
         JobRegistry().job("unsafe", unsafe)(handle)
 
 
@@ -214,6 +245,38 @@ def test_profile_must_match_the_handler() -> None:
         JobRegistry().job("reply", Reply, profile=Profile.COMPUTE)(handle)
 
 
+def test_handler_that_cannot_take_what_a_worker_gives_is_refused() -> None:
+    async def without_context(payload: Reply) -> None: ...
+    async def with_more(context: JobContext, payload: Reply, sender: str) -> None: ...
+    async def with_default(context: JobContext, payload: Reply, sender: str = "") -> None: ...
+
+    for handler in (without_context, with_more):
+        registration: Any = JobRegistry().job("reply", Reply)
+        with pytest.raises(ConfigurationError, match=r"'reply'.*\(context, payload\)"):
+            registration(handler)
+
+    @wraps(with_more)
+    async def filled_in(context: JobContext, payload: Reply) -> None:
+        await with_more(context, payload, "a decorator")
+
+    JobRegistry().job("reply", Reply)(with_default)
+    JobRegistry().job("reply", Reply)(filled_in)
+
+
+def test_type_that_no_job_can_carry_is_named_with_the_job_and_its_place() -> None:
+    @dataclass
+    class Upload:
+        content: bytes
+
+    async def handle(context: JobContext, payload: Reply) -> set[str]:
+        return set()
+
+    with pytest.raises(ConfigurationError, match=r"result of job 'reply'.*set"):
+        JobRegistry().job("reply", Reply)(handle)
+    with pytest.raises(ConfigurationError, match=r"payload of job 'upload'.*bytes"):
+        JobRegistry().job("upload", Upload)
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -229,6 +292,7 @@ def test_profile_must_match_the_handler() -> None:
         {"payload_version": True},
         {"lane": "two words"},
         {"due_at": datetime.fromisoformat("2026-01-01T00:00:00")},
+        {"due_at": timedelta(hours=1)},
         {"due_at": datetime.max.replace(tzinfo=ZoneInfo("America/New_York"))},
         {"due_at": datetime(2026, 3, 29, 1, 30, tzinfo=ZoneInfo("Europe/London"))},
     ],
@@ -293,3 +357,11 @@ def test_setting_that_is_no_usable_number_is_refused(value: str) -> None:
     """NaN compares false with everything, so a lease of NaN seconds would never end."""
     with pytest.raises(ConfigurationError, match="lease_seconds"):
         Settings.load({"FAIRLANE_LEASE_SECONDS": value})
+
+
+def test_number_and_text_that_python_cannot_convert_are_an_invalid_payload() -> None:
+    codec = Codec(int)
+    with pytest.raises(InvalidPayloadError):
+        codec.encode(10**5000, max_bytes=65_536)
+    with pytest.raises(InvalidPayloadError):
+        codec.decode("[" * 100_000)

@@ -20,12 +20,25 @@ export function prepareSearch(): void {
   const start = dialog?.querySelector<HTMLElement>("[data-start]");
   if (!dialog || !input || !status || !list || !start) return;
 
-  let index: Promise<Index> | undefined;
-  const open = () => {
+  let index: Index | undefined;
+  let failures = 0;
+  const load = async (): Promise<Index> => {
     // The index is built from the finished pages, so it is no module of this program.
-    index ??= import(/* @vite-ignore */ new URL("/pagefind/pagefind.js", location.origin).href);
+    const address = new URL("/pagefind/pagefind.js", location.origin);
+    // A browser remembers a module that failed, so each new try has an address of its own.
+    if (failures) address.search = `?try=${failures}`;
+    try {
+      return (index ??= await import(/* @vite-ignore */ address.href));
+    } catch (error) {
+      failures += 1;
+      throw error;
+    }
+  };
+  const open = () => {
     dialog.showModal();
     input.select();
+    // The first search tries again, and tells the visitor when that fails too.
+    load().catch((error) => console.error("The search index could not be loaded.", error));
   };
   document.querySelector("[data-search]")?.addEventListener("click", open);
   document.addEventListener("keydown", (event) => {
@@ -64,7 +77,7 @@ export function prepareSearch(): void {
       return;
     }
     try {
-      const answer = await (await index)?.debouncedSearch(words);
+      const answer = await (await load()).debouncedSearch(words);
       const found = await Promise.all((answer?.results ?? []).slice(0, MOST).map((result) => result.data()));
       if (!answer || input.value.trim() !== words) return; // The field has changed in the meantime.
       const pages = answer.results.length === 1 ? "page" : "pages";

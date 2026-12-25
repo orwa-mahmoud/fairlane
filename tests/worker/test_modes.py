@@ -12,7 +12,7 @@ from fairlane import Client, JobContext, JobRegistry, Resources, Worker
 from fairlane.errors import ConfigurationError, InvalidTransitionError
 from support import compute_jobs
 from support.jobs import Message
-from support.workers import eventually, finished, own, running
+from support.workers import eventually, finished, own, running, until
 
 
 class Hall:
@@ -172,6 +172,20 @@ async def test_worker_that_could_not_place_a_job_does_not_start(
     settings = own(client, jobs_at_once=None, cpu_millicores=1000, memory_mib=1000)
     with pytest.raises(ConfigurationError, match=message):
         Worker(client, jobs, settings=settings)
+
+
+async def test_name_of_a_worker_that_a_database_cannot_hold_is_refused(client: Client) -> None:
+    worker = Worker(client, JobRegistry(), name="w" * 200)
+    working = asyncio.create_task(worker.run())
+
+    async def is_listed() -> bool:
+        return bool(await client.workers())
+
+    await until(is_listed)
+    worker.stop()
+    await working
+    with pytest.raises(ConfigurationError, match="201 characters"):
+        Worker(client, JobRegistry(), name="w" * 201)
 
 
 @pytest.mark.parametrize(("most", "told"), [(None, True), (2, False)])

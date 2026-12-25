@@ -25,7 +25,7 @@ async def read_document(context: JobContext, document: Document) -> str:
     return f"Read {document.pages} pages"
 
 
-async def main(path: str) -> None:
+async def main(path: str = "progress.sqlite3") -> None:
     async with Client.connect(f"sqlite:///{path}") as client:
         await client.migrate()
         worker = Worker(client, jobs)
@@ -47,4 +47,4 @@ async def main(path: str) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main(sys.argv[1]))
+    asyncio.run(main(*sys.argv[1:]))

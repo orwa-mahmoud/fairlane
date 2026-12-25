@@ -647,6 +647,37 @@ async def test_disabled_action_is_refused_and_not_offered(client: Client) -> Non
         fairlane_ui(client, guard=Rules(everything), disabled=["edit_schedule"])
 
 
+async def test_schedule_that_the_server_cannot_read_is_named_to_who_may_see_it(
+    client: Client, database: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    for name in ("daily", "weekly"):
+        await client.schedule(
+            reply, Message("a"), name=name, tenant="acme", rule="0 9 * * *", zone="UTC"
+        )
+    transaction = await database.begin()
+    await transaction.run(
+        "UPDATE fairlane_schedules SET zone = 'Mars/Olympus' WHERE name = 'weekly'"
+    )
+    await transaction.commit()
+    await transaction.close()
+    browser = Browser(client, Rules(everything))
+    for answer in (
+        await browser.get("/api/schedules", tenant="acme"),
+        await browser.get("/api/schedule", tenant="acme", name="daily"),
+    ):
+        assert answer.status == 503
+        assert "'weekly'" in answer.document["error"]
+        assert "Mars/Olympus" in answer.document["error"]
+    assert "Mars/Olympus" in caplog.text
+    stranger = Browser(client, Rules(lambda _action, _tenant, _owner: False))
+    for answer in (
+        await stranger.get("/api/schedules", tenant="acme"),
+        await stranger.get("/api/schedule", tenant="acme", name="daily"),
+    ):
+        assert answer.status == 403
+        assert "weekly" not in answer.document["error"]
+
+
 async def test_schedule_with_a_slash_is_paused_resumed_and_deleted_by_name(
     client: Client, caplog: pytest.LogCaptureFixture
 ) -> None:

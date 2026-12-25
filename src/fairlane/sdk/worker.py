@@ -16,7 +16,7 @@ from fairlane.application.worker import WorkerOptions, WorkerRunner
 from fairlane.bootstrap.server import fit_to_server, watch_memory
 from fairlane.configuration.settings import Settings
 from fairlane.domain.events import Observer
-from fairlane.domain.jobs.entities import Profile
+from fairlane.domain.jobs.entities import MAX_KEY_LENGTH, Profile
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.scheduling.capacity import Capacity, Mode
 from fairlane.domain.scheduling.ports import SchedulingPolicy
@@ -24,6 +24,7 @@ from fairlane.domain.scheduling.resources import least
 from fairlane.errors import ConfigurationError
 from fairlane.infrastructure.execution.async_executor import AsyncExecutor
 from fairlane.infrastructure.execution.process_executor import ProcessExecutor
+from fairlane.infrastructure.execution.starting import end_starting_child
 from fairlane.sdk.client import Client
 
 if TYPE_CHECKING:
@@ -78,6 +79,11 @@ class Worker:
         self._client = client
         self._signal = WakeSignal()
         self.name = name or f"{socket.gethostname()}-{os.getpid()}-{uuid4().hex[:8]}"
+        if len(self.name) > MAX_KEY_LENGTH:
+            raise ConfigurationError(
+                f"The name of a worker is {len(self.name)} characters long. "
+                f"The limit is {MAX_KEY_LENGTH}."
+            )
         self._processes = self._most_processes(registry)
         self._without_handler = [f"{o.kind} version {o.version}" for o in registry.without_handler]
         executors: dict[Profile, Executor] = {
@@ -125,6 +131,7 @@ class Worker:
 
     async def run(self) -> None:
         """Run jobs until ``stop`` is called. Cancelling it returns unfinished jobs at once."""
+        end_starting_child("run a worker")
         if self._running:
             raise ConfigurationError(
                 f"Worker {self.name} runs already. Create another Worker to run a second one."

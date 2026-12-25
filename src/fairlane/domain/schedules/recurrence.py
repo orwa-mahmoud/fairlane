@@ -223,8 +223,9 @@ class _Field:
         if text.upper() in self.names:
             return self.low + self.names.index(text.upper())
         if not _is_number(text) or not self.low <= int(text) <= self.high:
+            named = f" or a name such as {self.names[1]}" if self.names else ""
             raise ConfigurationError(
-                f"The {self.name} {text!r} is not a number from {self.low} to {self.high}."
+                f"The {self.name} {text!r} is not a number from {self.low} to {self.high}{named}."
             )
         return int(text)
 

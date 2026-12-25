@@ -54,7 +54,7 @@ async def reply(context: JobContext, question: Question) -> str:
     return f"You asked: {question.text}"
 
 
-async def main(path: str) -> None:
+async def main(path: str = "reports.sqlite3") -> None:
     settings = Settings(cpu_millicores=4000, memory_mib=2048, compute_max="50%")
     host = Resources(cpu_millicores=4000, memory_mib=4096)
     Deployment(host=host, workers=[(settings.capacity, 1)]).require_room_for(jobs.demands)
@@ -88,4 +88,4 @@ async def main(path: str) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main(sys.argv[1]))
+    asyncio.run(main(*sys.argv[1:]))

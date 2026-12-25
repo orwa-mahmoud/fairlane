@@ -11,7 +11,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import MISSING, dataclass, fields, is_dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from enum import Enum
+from enum import Enum, Flag
+from inspect import Parameter, signature
 from types import NoneType, UnionType
 from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 from uuid import UUID
@@ -38,13 +39,17 @@ class Codec[T]:
 
     def encode(self, value: T, *, max_bytes: int) -> str:
         """Return canonical JSON: equal values always give identical text."""
-        text = json.dumps(
-            self._shape.encode(value, "value"),
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            allow_nan=False,
-        )
+        encoded = self._shape.encode(value, "value")
+        try:
+            text = json.dumps(
+                encoded,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+        except ValueError as exc:  # Python limits the digits of a number that becomes text.
+            raise InvalidPayloadError(f"value cannot be written as JSON: {exc}") from exc
         try:
             size = len(text.encode())
         except UnicodeEncodeError as exc:
@@ -56,7 +61,7 @@ class Codec[T]:
     def decode(self, text: str) -> T:
         try:
             data = json.loads(text)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise InvalidPayloadError("value is not valid JSON.") from exc
         decoded: T = self._shape.decode(data, "value")
         return decoded
@@ -85,9 +90,9 @@ def _compile(hint: Any, parents: tuple[type, ...]) -> _Shape:
     if shape is not None:
         return shape
     raise ConfigurationError(
-        f"Payloads cannot carry {hint!r}. Use a dataclass whose fields are text, numbers, "
-        "booleans, dates, UUIDs, decimals, enums, lists, tuples of one type, dictionaries with "
-        "text keys, optional values or other dataclasses."
+        f"{hint!r} cannot be stored. Use text, numbers, booleans, dates, UUIDs, decimals, enums, "
+        "lists of one type, tuples such as tuple[int, ...], dictionaries such as dict[str, int], "
+        "one of these or None, or a dataclass with such fields."
     )
 
 
@@ -187,7 +192,7 @@ def _optional(arguments: tuple[Any, ...], parents: tuple[type, ...]) -> _Shape:
     present = [argument for argument in arguments if argument is not NoneType]
     if len(present) != 1 or NoneType not in arguments:
         raise ConfigurationError(
-            "Payload fields may be one type or that type and None. Other unions are ambiguous."
+            "A value may be of one type, or of one type or None. Other unions are ambiguous."
         )
     inner = _compile(present[0], parents)
     return _Shape(
@@ -199,7 +204,7 @@ def _optional(arguments: tuple[Any, ...], parents: tuple[type, ...]) -> _Shape:
 def _literal(choices: tuple[Any, ...]) -> _Shape:
     plain = [choice.value if isinstance(choice, Enum) else choice for choice in choices]
     if any(type(value) not in (str, int, bool, NoneType) for value in plain):
-        raise ConfigurationError(f"Payloads cannot carry one of the allowed values {choices!r}.")
+        raise ConfigurationError(f"One of the allowed values {choices!r} cannot be stored.")
 
     def convert(given: Sequence[Any], wanted: Sequence[Any]) -> Callable[[Any, str], Any]:
         def run(value: Any, path: str) -> Any:
@@ -250,6 +255,11 @@ def _enumeration(kind: type[Enum]) -> _Shape:
         return raw
 
     def decode(value: Any, path: str) -> Enum:
+        if issubclass(kind, Flag) and type(value) is int:
+            try:
+                return kind(value)  # Combined flags are no member of their own.
+            except ValueError as exc:
+                raise _wrong(path, f"a {kind.__name__}") from exc
         for member in kind.__members__.values():
             if type(member.value) is type(value) and member.value == value:
                 return member
@@ -258,12 +268,33 @@ def _enumeration(kind: type[Enum]) -> _Shape:
     return _Shape(encode, decode)
 
 
+def _shapes_of(kind: type, names: Sequence[str], parents: tuple[type, ...]) -> dict[str, _Shape]:
+    """Compile the fields of a dataclass, which have to be enough to create it again."""
+    hints = type_hints(kind)
+    shapes: dict[str, _Shape] = {}
+    for name in names:
+        try:
+            shapes[name] = _compile(hints[name], parents)
+        except ConfigurationError as exc:
+            raise ConfigurationError(f"{kind.__name__}.{name}: {exc}") from exc
+    for name, parameter in signature(kind).parameters.items():
+        if name not in shapes and parameter.default is Parameter.empty and _is_single(parameter):
+            raise ConfigurationError(
+                f"{kind.__name__} needs {name!r} to be created, which is no field of it. "
+                "Only the fields are stored, so a worker could not create it again."
+            )
+    return shapes
+
+
+def _is_single(parameter: Parameter) -> bool:
+    return parameter.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)
+
+
 def _record(kind: type, parents: tuple[type, ...]) -> _Shape:
     if kind in parents:
         raise ConfigurationError(f"{kind.__name__} contains itself, so its size has no bound.")
-    hints = type_hints(kind)
     members = [field for field in fields(kind) if field.init]
-    shapes = {field.name: _compile(hints[field.name], (*parents, kind)) for field in members}
+    shapes = _shapes_of(kind, [field.name for field in members], (*parents, kind))
     required = {
         field.name
         for field in members
