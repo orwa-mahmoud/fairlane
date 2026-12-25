@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 import pytest_asyncio
@@ -244,3 +245,18 @@ async def test_applications_that_store_their_schedules_at_once_do_not_lock_each_
                 )
             )
         assert [stored.schedule.name for stored in await client.schedules(tenant="acme")] == names
+
+
+@pytest.mark.parametrize("wrong", ["password", "database"])
+async def test_refused_connection_says_what_to_check_in_the_url(
+    database: SqlServerDatabase, wrong: str
+) -> None:
+    parts = urlsplit(database.url)
+    host = parts.netloc.rpartition("@")[2]
+    changed = {
+        "password": parts._replace(netloc=f"nobody:wrong@{host}"),
+        "database": parts._replace(path="/fairlane_no_such_database"),
+    }[wrong]
+    async with Client.connect(changed.geturl()) as client:
+        with pytest.raises(StoreError, match=f"Check the user.*{wrong}"):
+            await client.jobs()

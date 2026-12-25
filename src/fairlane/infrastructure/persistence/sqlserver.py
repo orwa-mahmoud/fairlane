@@ -65,11 +65,10 @@ MOST_UNITS: Final = 4000
 """The longest NVARCHAR that is not NVARCHAR(MAX), in UTF-16 units."""
 
 # Server error numbers, from the SQL Server error reference.
-_DUPLICATE: Final = (2601, 2627)
-_UNDONE: Final = (1205, 3960)
 _LOCK_TIMEOUT: Final = 1222
 _NO_SUCH_TABLE_OR_COLUMN: Final = (208, 207)
 _TIMEOUT_STATES: Final = ("HYT00", "HYT01")
+_TOO_LATE: Final = "SQL Server could not serve the request in time."
 _UNREACHABLE: Final = "08001"
 _LINK_FAILURE: Final = "08"
 """How the state of every error about the connection itself begins."""
@@ -536,15 +535,38 @@ def _store_errors() -> Iterator[None]:
         raise _translated(exc) from exc
 
 
+_MEANINGS: Final[dict[object, tuple[type[StoreError], str]]] = {
+    **dict.fromkeys((2601, 2627), (DuplicateRowError, "SQL Server refused a duplicate row.")),
+    **dict.fromkeys(
+        (1205, 3960),
+        (StoreConflictError, "SQL Server undid a transaction that met another one."),
+    ),
+    _LOCK_TIMEOUT: (StoreBusyError, _TOO_LATE),
+    **dict.fromkeys(
+        (229, 230, 262),
+        (StoreError, "SQL Server refused the operation. Its user lacks a right for it."),
+    ),
+    # A login whose database does not exist is refused with the first of them too.
+    **dict.fromkeys(
+        (18456, 4060),
+        (
+            StoreError,
+            "SQL Server refused the login. Check the user, the password and the database in the "
+            "URL.",
+        ),
+    ),
+}
+"""What the errors of the server mean, by their number in the SQL Server error reference."""
+
+
 def _translated(error: Any) -> StoreError:
-    if error.native_error in _DUPLICATE:
-        return DuplicateRowError("SQL Server refused a duplicate row.")
-    if error.native_error in _UNDONE:
-        return StoreConflictError("SQL Server undid a transaction that met another one.")
-    if error.native_error == _LOCK_TIMEOUT or error.sqlstate in _TIMEOUT_STATES:
-        return StoreBusyError("SQL Server could not serve the request in time.")
     if error.native_error in _NO_SUCH_TABLE_OR_COLUMN:
         return MissingTablesError()
+    if error.native_error in _MEANINGS:
+        kind, message = _MEANINGS[error.native_error]
+        return kind(message)
+    if error.sqlstate in _TIMEOUT_STATES:
+        return StoreBusyError(_TOO_LATE)
     if error.sqlstate == _UNREACHABLE:
         return StoreError(
             f"SQL Server cannot be reached (error {error.native_error}). Check that it runs, and "
