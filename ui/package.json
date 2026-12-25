@@ -1,6 +1,6 @@
 {
   "name": "fairlane-ui",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "The admin page of Fairlane as one web component, for React, Angular, Vue or plain HTML.",
   "keywords": [
     "fairlane",
