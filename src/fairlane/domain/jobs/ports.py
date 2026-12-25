@@ -196,7 +196,7 @@ class JobQuery:
     def __post_init__(self) -> None:
         if isinstance(self.states, str):
             raise InvalidJobError(f"states must be a list, such as [{self.states!r}].")
-        states = tuple(chosen("Each of states", state, JobState) for state in self.states)
+        states = tuple(chosen("Each of states", state, JobState) for state in self.states or ())
         object.__setattr__(self, "states", states)
         if self.job_id is not None:
             object.__setattr__(self, "job_id", job_id_text(self.job_id))

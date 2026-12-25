@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, StrEnum
-from typing import Final, Self
+from typing import Any, Final, Self
 from uuid import UUID
 
 from fairlane.domain.scheduling.resources import Resources
@@ -321,9 +321,12 @@ def as_utc(name: str, value: datetime) -> datetime:
     return instant
 
 
-def require_zone(name: str, value: object) -> None:
-    """Refuse what is no time, and a time that does not say which time zone it is in."""
-    if not isinstance(value, datetime) or value.utcoffset() is None:
+def require_zone(name: str, value: Any) -> None:
+    """Refuse what is no time, and a time that does not say which time zone it is in.
+
+    Libraries such as Arrow have times of their own, with the methods of a datetime.
+    """
+    if not hasattr(value, "astimezone") or value.utcoffset() is None:
         raise InvalidJobError(
             f"{name} must be a datetime with a time zone, for example datetime.now(UTC)."
         )

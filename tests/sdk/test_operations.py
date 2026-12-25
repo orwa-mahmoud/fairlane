@@ -5,7 +5,7 @@ import itertools
 import logging
 import os
 from contextlib import aclosing
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -103,6 +103,27 @@ async def test_filter_that_can_match_no_job_is_refused(client: Client) -> None:
         await asked.page(sort="newest")
     with pytest.raises(InvalidJobError, match="since"):
         await asked.jobs(since=date(2026, 1, 1))
+
+
+async def test_filter_takes_no_states_and_the_time_of_another_library(client: Client) -> None:
+    """Such as a time of Arrow, which has the methods of a datetime and is none."""
+
+    class Moment:
+        def __init__(self, moment: datetime) -> None:
+            self._moment = moment
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._moment, name)
+
+        def __sub__(self, other: datetime) -> timedelta:
+            return self._moment - other
+
+    submitted = await client.enqueue(reply, Message("a"))
+    asked: Any = client
+    hour_ago = Moment(datetime.now(UTC) - timedelta(hours=1))
+    [found] = await asked.jobs(states=None, since=hour_ago)
+    assert found.id == submitted.job_id
+    assert await asked.jobs(until=hour_ago) == []
 
 
 async def test_id_may_be_a_uuid(client: Client) -> None:
