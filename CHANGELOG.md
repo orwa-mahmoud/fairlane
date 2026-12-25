@@ -12,19 +12,19 @@ Jobs start when they should:
 - Work is found behind a long line of jobs that cannot start: for lack of room, because of a limit or
   an ordering key, or because they are for other workers.
 - Many delayed jobs that fall due at the same moment start at once.
+- The next job of an ordering key starts as soon as an operator cancels or resolves the one before it.
 
 Jobs run as often as they should:
 
 - When systemd or another service manager stops a whole service, a running calculation job may finish
   within the time to drain.
-- A handler that calls `sys.exit`, or whose own tasks were cancelled, ends as a failed attempt. It
-  could run again for ever.
+- A handler that calls `sys.exit`, or whose own tasks were cancelled, ends as a failed attempt
+  and follows the job's retry policy.
 - `JobFailedError` and an uncertain outcome keep their meaning in a task group and in the database
   operations of a calculation job.
 - A job that finishes while its worker stops, or while the database is away, keeps its result.
 - Of several unrepeatable steps that run side by side, each one is remembered.
-- The time limit of a calculation job counts from the start of its handler. Before, a slow start of its
-  process used it up.
+- The time limit of a calculation job counts from the start of its handler, not of its process.
 
 Databases and Redis:
 
@@ -32,13 +32,14 @@ Databases and Redis:
   example after a failover. A Redis that went silent is noticed too.
 - A submission in your own transaction on SQLite or SQL Server leaves the event loop free while it
   waits.
-- Long texts on SQL Server no longer end a worker on macOS that stores several at once.
+- A worker on macOS can store several long texts at once on SQL Server.
 - The [guide](docs/databases.md#pgbouncer-in-front-of-postgresql) says how to set up PgBouncer.
 
 Operate a queue:
 
 - Errors say what is wrong and what to do next: in settings, addresses and job definitions, on the
   command line, and when a client is closed or used in a second event loop.
+- A closed client opens again when it is entered again, as the tests of a web application need it.
 - `client.changes()` reports every change after a gap and after late commits, and `explain` names what
   really holds an overdue job.
 - The admin page keeps what you typed when a request fails, goes on with many jobs after an outage and
