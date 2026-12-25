@@ -26,6 +26,7 @@ from fairlane import (
 from fairlane.domain.events import AttemptEnded, WorkerEvent
 from fairlane.domain.jobs.registration import JobKind
 from fairlane.errors import ConfigurationError
+from support import slow_start
 from support.compute_jobs import (
     Order,
     Page,
@@ -297,6 +298,13 @@ async def test_hung_child_is_killed_and_its_slot_freed(client: Client) -> None:
         assert job.state is JobState.FAILED
         following = await client.enqueue(total, Order(2), tenant="acme")
         assert (await finished(client, following.job_id)).state is JobState.SUCCEEDED
+
+
+async def test_time_limit_leaves_out_the_start_of_the_child(client: Client) -> None:
+    async with running(client, slow_start.jobs, compute_max=1):
+        submitted = await client.enqueue(slow_start.quick, Order(7), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.outcome.result) == (JobState.SUCCEEDED, "7")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot fork")

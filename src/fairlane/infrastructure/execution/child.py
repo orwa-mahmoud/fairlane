@@ -30,6 +30,7 @@ from fairlane.infrastructure.execution.messages import (
     Done,
     Message,
     Pipe,
+    Ready,
     Run,
     receive,
     send,
@@ -60,6 +61,7 @@ def serve(connection: Pipe, paths: Mapping[tuple[str, int], HandlerPath], max_by
     threading.Thread(target=_exit_with_parent, daemon=True).start()
     definitions = {key: locate(path) for key, path in paths.items()}
     started_at_mib = peak_mib()
+    send(connection, Ready(), max_bytes=max_bytes)
     while True:
         try:
             message = receive(connection, max_bytes=max_bytes)

@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from functools import partial
 from typing import Any, Final, Protocol
 
 from fairlane import _jitter
@@ -19,12 +20,25 @@ logger = logging.getLogger("fairlane.worker")
 _VERDICTS: Final = (JobFailedError, UncertainOutcomeError)
 """Errors with which a handler says what becomes of its job, also while it is being stopped."""
 
+LONGEST_START_SECONDS: Final = 60.0
+"""How long a child process may take to start before the time limit of its job counts anyway."""
+
 
 class Executor(Protocol):
     """Runs handlers of one profile and returns their encoded results."""
 
-    async def run(self, job: Job, definition: JobDefinition[Any, Any], context: JobContext) -> str:
-        """Run the handler. Cancelling it returns only after the handler has stopped."""
+    async def run(
+        self,
+        job: Job,
+        definition: JobDefinition[Any, Any],
+        context: JobContext,
+        *,
+        begun: Callable[[], None],
+    ) -> str:
+        """Run the handler, and call ``begun`` first, once nothing else has to start for it.
+
+        Cancelling it returns only after the handler has stopped.
+        """
         ...
 
     async def close(self) -> None: ...
@@ -46,7 +60,7 @@ async def run_attempt(
     3.12 leaves it like that. With ``keep_message`` the text of an error is part of the settlement.
     """
     try:
-        attempt = executor.run(job, definition, context)
+        attempt = partial(executor.run, job, definition, context)
         result = await _limited(attempt, definition.options.timeout_seconds)
     except (KeyboardInterrupt, GeneratorExit):
         raise  # Python itself ends the worker or the attempt.
@@ -97,16 +111,28 @@ def _settlement_for_failure(
     )
 
 
-async def _limited(attempt: Awaitable[str], seconds: float | None) -> str:
-    """Await a handler, telling its own timeouts apart from the attempt's limit."""
-    limit = asyncio.timeout(seconds)
+async def _limited(attempt: Callable[..., Awaitable[str]], seconds: float | None) -> str:
+    """Await a handler, telling its own timeouts apart from the attempt's limit.
+
+    The limit counts from the moment the handler begins. A child process that imports a large
+    application would otherwise use it up before the work starts, in every attempt.
+    """
+    allowed = None if seconds is None else LONGEST_START_SECONDS + seconds
+    limit = asyncio.timeout(allowed)
+
+    def begun() -> None:
+        nonlocal allowed
+        if seconds is not None:
+            allowed = seconds
+            limit.reschedule(asyncio.get_running_loop().time() + seconds)
+
     try:
         async with limit:
-            return await attempt
+            return await attempt(begun=begun)
     except _VERDICTS:
         raise
     except (Exception, asyncio.CancelledError) as exc:
         # Also an error in cleaning up, which hides why the handler had to.
-        if seconds is not None and limit.expired():
-            raise AttemptTimeoutError(seconds) from exc
+        if allowed is not None and limit.expired():
+            raise AttemptTimeoutError(allowed) from exc
         raise
