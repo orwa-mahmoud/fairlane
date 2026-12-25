@@ -149,7 +149,8 @@ class ProcessExecutor:
         On Windows this process keeps the pipe open until the child takes its end of it, so the
         pipe alone would not tell that the child is gone.
         """
-        if child.connection not in wait([child.connection, child.process.sentinel]):
+        either: list[Any] = [child.connection, child.process.sentinel]
+        if child.connection not in wait(either):
             raise EOFError("The child process ended before it was ready.")
         return receive(child.connection, max_bytes=self._max_bytes)
 
