@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2 (2026-12-25)
+
+- An SQLite address that names a file which is no database leaves no connection to that file open.
+
 ## 0.2.1 (2026-12-25)
 
 More than a hundred fixes. Settings, tables and the public interface stay as they are: install it and

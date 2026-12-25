@@ -21,7 +21,7 @@ answer: "Start with where the jobs should live. If you already run Redis or Rabb
 | [PgQueuer](https://github.com/janbjorge/pgqueuer) | 2.4.0 | PostgreSQL | Yes | Built in |
 | [DBOS](https://github.com/dbos-inc/dbos-transact-py) | 3.9.0 | PostgreSQL or SQLite | Yes | Built in |
 | [Hatchet](https://github.com/hatchet-dev/hatchet) | SDK 2.1.3 | A server of its own, built on PostgreSQL | Yes | Built in |
-| Fairlane | 0.2.1 | PostgreSQL, MySQL, SQL Server or SQLite | Yes | Built in |
+| Fairlane | 0.2.2 | PostgreSQL, MySQL, SQL Server or SQLite | Yes | Built in |
 
 Taken from each project's own documentation on 22 December 2026, with the versions that were current on that day. arq describes itself as
 being in maintenance only mode.
