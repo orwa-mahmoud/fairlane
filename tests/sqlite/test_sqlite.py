@@ -129,12 +129,26 @@ async def test_long_writer_gives_a_retryable_error(database: SqliteDatabase) -> 
         await client.enqueue(reply, Message("hi"), tenant="acme")
 
 
-async def test_file_that_is_no_database_is_reported(tmp_path: Path) -> None:
+async def test_file_that_is_no_database_is_reported_and_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     file = tmp_path / "notes.txt"
     file.write_text("These are notes and no database. " * 40)
+    opened: list[sqlite3.Connection] = []
+    connect: Any = sqlite3.connect
+
+    def remember(*arguments: Any, **options: Any) -> sqlite3.Connection:
+        opened.append(connect(*arguments, **options, check_same_thread=False))
+        return opened[-1]
+
+    monkeypatch.setattr(sqlite3, "connect", remember)
     async with Client.connect(f"sqlite:///{file}") as client:
         with pytest.raises(StoreError, match="not a database"):
             await client.migrate()
+    assert opened
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")
 
 
 async def test_missing_tables_and_newer_schemas_are_reported(database: SqliteDatabase) -> None:
@@ -170,7 +184,7 @@ async def test_queue_operations_never_scan_the_backlog(
 ) -> None:
     """A scan or a sort of it would make every round slower as the backlog grows."""
     statements: set[str] = set()
-    connect = sqlite3.connect
+    connect: Any = sqlite3.connect
 
     def traced(*arguments: Any, **options: Any) -> sqlite3.Connection:
         connection: sqlite3.Connection = connect(*arguments, **options)
