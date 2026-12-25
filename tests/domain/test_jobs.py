@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import Enum, Flag, StrEnum
 from functools import wraps
-from inspect import Parameter, Signature
+from inspect import Parameter, Signature, signature
 from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -275,6 +275,8 @@ def test_handler_that_cannot_take_what_a_worker_gives_is_refused() -> None:
         await with_more(context, payload, "a decorator")
 
     JobRegistry().job("reply", Reply)(with_default)
+    JobRegistry().job("reply", Reply)(filled_in)
+    vars(filled_in)["__signature__"] = signature(with_more)  # As some decorators leave it.
     JobRegistry().job("reply", Reply)(filled_in)
 
 
