@@ -3,6 +3,7 @@
 import asyncio
 import sqlite3
 import threading
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -145,10 +146,7 @@ async def test_file_that_is_no_database_is_reported_and_closed(
     async with Client.connect(f"sqlite:///{file}") as client:
         with pytest.raises(StoreError, match="not a database"):
             await client.migrate()
-    assert opened
-    for connection in opened:
-        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-            connection.execute("SELECT 1")
+    _assert_closed(opened, count=1)
 
 
 async def test_missing_tables_and_newer_schemas_are_reported(database: SqliteDatabase) -> None:
@@ -314,6 +312,53 @@ async def test_connection_that_opened_too_late_serves_the_next_caller() -> None:
         await late
     await use()
     await pool.close()
-    assert len(opened) == 1
-    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-        opened[0].execute("SELECT 1")
+    _assert_closed(opened, count=1)
+
+
+async def test_connection_at_work_while_its_pool_closes_is_closed_after_it() -> None:
+    """Nobody would ever close it, and its file would stay in use."""
+    opened, connect = _remembered_connections()
+    pool = BlockingPool(connect, size=2)
+    began, go_on = asyncio.Event(), asyncio.Event()
+
+    async def work() -> None:
+        async with pool.lend():
+            began.set()
+            await go_on.wait()
+
+    working = asyncio.create_task(work())
+    await began.wait()
+    await pool.close()
+    go_on.set()
+    await working
+    _assert_closed(opened, count=1)
+
+
+async def test_every_connection_is_closed_when_the_closing_is_cancelled() -> None:
+    opened, connect = _remembered_connections()
+    pool = BlockingPool(connect, size=3)
+    async with pool.lend(), pool.lend():
+        pass
+    closing = asyncio.create_task(pool.close())
+    await asyncio.sleep(0)
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    _assert_closed(opened, count=2)
+
+
+def _remembered_connections() -> tuple[list[sqlite3.Connection], Callable[[], sqlite3.Connection]]:
+    opened: list[sqlite3.Connection] = []
+
+    def connect() -> sqlite3.Connection:
+        opened.append(sqlite3.connect(":memory:", check_same_thread=False))
+        return opened[-1]
+
+    return opened, connect
+
+
+def _assert_closed(connections: list[sqlite3.Connection], *, count: int) -> None:
+    assert len(connections) == count
+    for connection in connections:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")

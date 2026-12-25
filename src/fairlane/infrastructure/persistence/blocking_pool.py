@@ -55,6 +55,7 @@ class BlockingPool[ConnectionT: BlockingConnection]:
         self.gate = ConnectionGate(size)
         self.loop = OneLoopAtATime(self.renew_locks)
         self._idle: list[Lent[ConnectionT]] = []
+        self._closed = False
         self._process = os.getpid()
 
     def renew_locks(self) -> None:
@@ -70,16 +71,14 @@ class BlockingPool[ConnectionT: BlockingConnection]:
     async def lend(self, *, urgent: bool = False) -> AsyncIterator[Lent[ConnectionT]]:
         """Lend a connection. One that could not roll back is closed instead of reused."""
         self._require_own_process()
+        self._closed = False
         with self.loop.use():
             async with self.gate.enter(urgent=urgent):
                 lent = self._idle.pop() if self._idle else await self._open()
                 try:
                     yield lent
                 finally:
-                    if lent.broken:
-                        await lent.close()
-                    else:
-                        self._idle.append(lent)
+                    await self._take_back(lent)
 
     @asynccontextmanager
     async def transaction(
@@ -107,9 +106,24 @@ class BlockingPool[ConnectionT: BlockingConnection]:
         return False
 
     async def close(self) -> None:
+        """Close every connection, even if cancelled. One still at work closes when it comes back.
+
+        The next use opens the pool again.
+        """
         self._require_own_process()
+        self._closed = True
+        await finish(asyncio.ensure_future(self._close_idle()))
+
+    async def _close_idle(self) -> None:
         while self._idle:
             await self._idle.pop().close()
+
+    async def _take_back(self, lent: Lent[ConnectionT]) -> None:
+        """Keep a connection for reuse, unless it is broken or the pool closed meanwhile."""
+        if lent.broken or self._closed:
+            await lent.close()
+        else:
+            self._idle.append(lent)
 
     def _require_own_process(self) -> None:
         """Refuse connections that were opened before a fork, which leaves their threads behind."""
@@ -131,7 +145,7 @@ class BlockingPool[ConnectionT: BlockingConnection]:
             if opening.cancelled() or opening.exception() is not None:
                 thread.shutdown(wait=False)
             else:
-                self._idle.append(Lent(opening.result(), thread))
+                await self._take_back(Lent(opening.result(), thread))
             raise
 
 
