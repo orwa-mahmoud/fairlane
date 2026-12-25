@@ -287,13 +287,14 @@ async def test_a_limit_stays_the_reason_while_the_worker_looks_at_the_queue(
             reported.add(said.name)
 
     async with two_workers(client, site, lambda _: TenantRule(jobs=1), **BY_NUMBER):
-        [_, waiting] = await submit(client, "plain", "acme", 2)
+        submitted = await submit(client, "plain", "acme", 2)
         await eventually(lambda: site.running["acme"] == 1)
         monkeypatch.setattr(client.store, "ready", never_ready)
         monkeypatch.setattr(client.store, "report_worker", report_worker)
         await eventually(lambda: len(reported) == 2)
-        why = await client.explain(waiting, tenant="acme")
-    assert why.reason is WaitReason.TENANT_LIMIT
+        # Either job may have started first, because two workers took them.
+        reasons = [(await client.explain(each, tenant="acme")).reason for each in submitted]
+    assert Counter(reasons) == {None: 1, WaitReason.TENANT_LIMIT: 1}
 
 
 async def test_a_new_plan_counts_from_the_next_start(client: Client) -> None:
