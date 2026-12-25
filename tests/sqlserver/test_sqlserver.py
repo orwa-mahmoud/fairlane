@@ -128,6 +128,23 @@ async def test_lost_connection_is_replaced_without_an_open_transaction(
         assert await client.get(submitted.job_id, tenant="acme") is not None
 
 
+async def test_server_gets_every_text_as_unicode(
+    client: Client, database: SqlServerDatabase
+) -> None:
+    """The driver converts other texts itself, and on macOS two threads at once end the process."""
+    await client.enqueue(reply, Message("a" * 5000), tenant="acme")
+    texts = await database.rows(
+        "SELECT sent.text FROM sys.dm_exec_cached_plans AS plans"
+        " CROSS APPLY sys.dm_exec_sql_text(plans.plan_handle) AS sent"
+        " CROSS APPLY sys.dm_exec_plan_attributes(plans.plan_handle) AS used"
+        " WHERE used.attribute = 'dbid' AND used.value = DB_ID()"
+        " AND sent.text LIKE '(%INSERT INTO fairlane_jobs%'"
+    )
+    declared = [text.partition("INSERT")[0] for (text,) in texts]
+    assert any("nvarchar(max)" in types for types in declared)
+    assert not [types for types in declared if " varchar" in types]
+
+
 async def test_one_commit_ends_a_pooled_transaction(
     database: SqlServerDatabase, pool: SqlServerPool
 ) -> None:

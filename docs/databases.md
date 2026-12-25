@@ -154,6 +154,10 @@ The extra brings Microsoft's ODBC driver, which comes under Microsoft's own lice
 [OpenSSL on macOS and libltdl and Kerberos libraries on Linux](https://learn.microsoft.com/en-us/sql/connect/python/mssql-python/installation?view=sql-server-ver17).
 The URL accepts `encrypt`, `trust_server_certificate` and `authentication`.
 
+On macOS, version 1.19 of the driver can end the whole process when several threads send texts of more
+than 4,000 characters at the same time. Run a worker with such payloads or results in a Linux
+container.
+
 Turn on row versions for the database, as Azure SQL does by default. Fairlane never changes the
 setting itself:
 

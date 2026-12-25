@@ -456,20 +456,24 @@ def _statement(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
     return text.replace("LIMIT ?", "OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY"), flat
 
 
-def _sizes(values: Sequence[object]) -> list[tuple[int, int, int]] | None:
+def _sizes(values: Sequence[object]) -> list[tuple[int, int, int]]:
     """Declare the same types whatever the values are.
 
     The driver would otherwise size each parameter by its value, and SQL Server would plan a
-    statement again for every new length of a name.
+    statement again for every new length of a name. It would also convert plain ASCII text itself,
+    which on macOS ends the process when two threads do it at once.
     """
-    if any(isinstance(value, str) and _units(value) > MOST_UNITS for value in values):
-        return None
     return [
         (mssql_python.SQL_BIGINT, 0, 0)
         if isinstance(value, int)
-        else (mssql_python.SQL_WVARCHAR, MOST_UNITS, 0)
+        else (mssql_python.SQL_WVARCHAR, _length(value), 0)
         for value in values
     ]
+
+
+def _length(value: object) -> int:
+    """Return the length to declare for a text, where 0 stands for NVARCHAR(MAX)."""
+    return 0 if isinstance(value, str) and _units(value) > MOST_UNITS else MOST_UNITS
 
 
 def _units(text: str) -> int:
