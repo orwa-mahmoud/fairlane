@@ -4,7 +4,7 @@ import logging
 from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import Literal
+from typing import Final, Literal
 
 from fairlane.domain.jobs.entities import All, Job, JobEvent, JobSubmission
 from fairlane.domain.jobs.ports import Clock, OperatorAction, Submitted
@@ -33,6 +33,9 @@ from fairlane.infrastructure.persistence.sql_base import (
 )
 
 logger = logging.getLogger("fairlane.store")
+
+HELD_UP_PAUSE_SECONDS: Final = 1.0
+"""When to try a schedule again that another transaction held up."""
 
 
 class ScheduleQueries(SqlBase):
@@ -227,6 +230,7 @@ class ScheduleQueries(SqlBase):
     async def run_schedules(self, *, limit: int) -> float | None:
         async with self._read() as session:
             now = await self._now(session)
+        held_up = False
         last: Row = {"next_run_at": -1, "tenant": "", "name": ""}
         while limit and (due := await self._due_schedules(now, last, limit)):
             for row in due:
@@ -242,20 +246,26 @@ class ScheduleQueries(SqlBase):
                     self._cannot_run.add(schedule)
                 except StoreBusyError:
                     # For example an open transaction that submitted a job with its ordering key.
+                    held_up = True
                     logger.warning(
                         "Schedule %s waits for another transaction to end. Trying again.",
                         row["name"],
                         exc_info=True,
                     )
             last = due[-1]
+        if not limit:
+            return 0.0  # Others may be due too.
         async with self._read() as session:
             upcoming = await session.rows(
                 "SELECT MIN(next_run_at) AS next_run_at FROM fairlane_schedules"
                 " WHERE paused = 0 AND next_run_at > ?",
                 now,
             )
-        next_run_at = upcoming[0]["next_run_at"]
-        return None if next_run_at is None else (next_run_at - now) / 1_000_000
+            now = await self._now(session)  # One of them may have waited for a transaction.
+        waits = [HELD_UP_PAUSE_SECONDS] if held_up else []
+        if (next_run_at := upcoming[0]["next_run_at"]) is not None:
+            waits.append(max(0.0, (next_run_at - now) / 1_000_000))
+        return min(waits, default=None)
 
     async def _due_schedules(self, now: int, last: Row, limit: int) -> Sequence[Row]:
         """Return the next schedules that are due, behind the last one that was looked at."""

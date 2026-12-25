@@ -1109,7 +1109,7 @@
       },
       {
        "name": "timeout_seconds",
-       "text": "The longest one attempt may take. None sets no limit."
+       "text": "The longest a handler may take in one attempt. None sets no limit. The start of a child process is not part of it."
       }
      ]
     },
@@ -1159,7 +1159,7 @@
       },
       {
        "name": "timeout_seconds",
-       "text": "The longest one attempt may take. None sets no limit."
+       "text": "The longest a handler may take in one attempt. None sets no limit. The start of a child process is not part of it."
       }
      ]
     },

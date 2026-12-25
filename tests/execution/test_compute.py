@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -28,6 +29,8 @@ from fairlane import (
 from fairlane.domain.events import AttemptEnded, WorkerEvent
 from fairlane.domain.jobs.registration import JobKind
 from fairlane.errors import ConfigurationError
+from fairlane.infrastructure.execution.process_executor import ProcessExecutor
+from support import slow_start
 from support.compute_jobs import (
     Order,
     Page,
@@ -47,15 +50,18 @@ from support.compute_jobs import (
     jobs,
     keyed,
     leave,
+    leave_a_thread,
     misread,
     outlast_stop,
     panic,
+    read_side_by_side,
     record_and_finish,
     refuse,
     refuse_at_length,
     refuse_in_write,
     spin,
     total,
+    work_beside_a_thread,
 )
 from support.databases import SqliteDatabase
 from support.processes import is_alive, worker_process
@@ -163,6 +169,23 @@ async def test_child_reports_progress_between_its_other_messages(client: Client)
         submitted = await client.enqueue(count, Order(500), tenant="acme")
         job = await finished(client, submitted.job_id)
     assert (job.outcome.result, job.progress) == ('"9.99"', Progress(percent=100))
+
+
+async def test_threads_of_a_child_get_their_own_answers(client: Client) -> None:
+    async with running(client, jobs, compute_max=1):
+        submitted = await client.enqueue(read_side_by_side, Order(100), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.outcome.result) == (JobState.SUCCEEDED, "true")
+
+
+async def test_thread_that_outlives_its_job_reaches_no_other(client: Client) -> None:
+    async with running(client, jobs, compute_max=1):
+        first = await client.enqueue(leave_a_thread, Order(1), tenant="acme")
+        process = json.loads((await finished(client, first.job_id)).outcome.result or "")
+        second = await client.enqueue(work_beside_a_thread, Order(5), tenant="globex")
+        job = await finished(client, second.job_id, tenant="globex")
+    assert job.progress is None
+    assert json.loads(job.outcome.result or "") == [process, True, 5]
 
 
 async def test_event_loop_stays_responsive_during_cpu_work(client: Client) -> None:
@@ -316,6 +339,13 @@ async def test_hung_child_is_killed_and_its_slot_freed(client: Client) -> None:
         assert (await finished(client, following.job_id)).state is JobState.SUCCEEDED
 
 
+async def test_time_limit_leaves_out_the_start_of_the_child(client: Client) -> None:
+    async with running(client, slow_start.jobs, compute_max=1):
+        submitted = await client.enqueue(slow_start.quick, Order(7), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.outcome.result) == (JobState.SUCCEEDED, "7")
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot fork")
 async def test_killed_child_whose_own_process_lives_on_holds_nothing(client: Client) -> None:
     async with running(client, jobs, compute_max=1):
@@ -335,6 +365,27 @@ async def test_cancelling_compute_work_kills_its_process(client: Client) -> None
         job = await finished(client, submitted.job_id)
         assert job.state is JobState.CANCELLED
         assert child not in multiprocessing.active_children()
+
+
+async def test_child_that_is_cancelled_while_it_is_created_is_gone(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    start = ProcessExecutor._start
+    created = threading.Event()
+
+    def start_slowly(executor: ProcessExecutor) -> object:
+        child = start(executor)
+        created.set()
+        time.sleep(0.3)
+        return child
+
+    monkeypatch.setattr(ProcessExecutor, "_start", start_slowly)
+    async with running(client, slow_start.jobs, compute_max=1):
+        submitted = await client.enqueue(slow_start.quick, Order(1), tenant="acme")
+        await eventually(created.is_set)
+        await client.cancel(submitted.job_id, tenant="acme", actor="orla")
+        assert (await finished(client, submitted.job_id)).state is JobState.CANCELLED
+        assert multiprocessing.active_children() == []
 
 
 @pytest.fixture

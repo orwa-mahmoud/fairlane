@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -18,7 +19,7 @@ from typing import Any, cast
 from uuid import UUID
 
 from fairlane import ComputeContext, JobContext, JobRegistry, Lane, Profile, RetryPolicy
-from fairlane.errors import JobFailedError, UncertainOutcomeError
+from fairlane.errors import ConfigurationError, JobFailedError, UncertainOutcomeError
 
 jobs = JobRegistry()
 
@@ -240,3 +241,42 @@ def record(connection: sqlite3.Connection, number: int) -> int:
 @jobs.job("record-and-finish", Order, profile=Profile.COMPUTE)
 def record_and_finish(context: ComputeContext, order: Order) -> int:
     return context.finish(record, order.number)
+
+
+@jobs.job("read-side-by-side", Order, profile=Profile.COMPUTE, max_attempts=1)
+def read_side_by_side(context: ComputeContext, order: Order) -> bool:
+    """Read from several threads, and check that each gets the answer to its own question."""
+    numbers = range(order.number)
+    with ThreadPoolExecutor(8) as threads:
+        quotes = list(threads.map(lambda number: context.read(price, number), numbers))
+    return [quote["number"] for quote in quotes] == list(numbers)
+
+
+class Leftover:
+    """What a thread that outlives its job did after that."""
+
+    ends = threading.Event()
+    refused = threading.Event()
+
+
+@jobs.job("leave-a-thread", Order, profile=Profile.COMPUTE)
+def leave_a_thread(context: ComputeContext, order: Order) -> int:
+    def go_on() -> None:
+        while not Leftover.ends.wait(0.001):
+            context.progress(text=f"Secret {time.monotonic()}")
+            try:
+                context.read(price, order.number)
+            except ConfigurationError:
+                Leftover.refused.set()
+
+    threading.Thread(target=go_on, daemon=True).start()
+    return os.getpid()
+
+
+@jobs.job("work-beside-a-thread", Order, profile=Profile.COMPUTE)
+def work_beside_a_thread(context: ComputeContext, order: Order) -> list[int]:
+    """Work in the process where the thread of an earlier job still runs."""
+    refused = Leftover.refused.wait(order.number)
+    quote = context.read(price, order.number)
+    Leftover.ends.set()
+    return [os.getpid(), int(refused), cast("int", quote["number"])]

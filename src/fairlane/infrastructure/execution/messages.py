@@ -22,6 +22,11 @@ QUOTING: Final = 2
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Ready:
+    """Child to worker: the handlers are imported, so jobs can run."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Run:
     """Worker to child: run this job."""
 
@@ -70,9 +75,9 @@ class Done:
     """How far the child's peak memory rose above what it needed to start."""
 
 
-type Message = Run | Call | Answer | Done | Progress
+type Message = Ready | Run | Call | Answer | Done | Progress
 
-_KINDS: Final = {kind.__name__: kind for kind in (Run, Call, Answer, Done, Progress)}
+_KINDS: Final = {kind.__name__: kind for kind in (Ready, Run, Call, Answer, Done, Progress)}
 
 
 class Pipe(Protocol):

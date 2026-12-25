@@ -337,7 +337,11 @@ all of it again. The child gets the job's
 identity and payload, and asks its worker to run registered operations. These take and return plain
 values, lists, tuples, sets and dictionaries. Pass the fields of a dataclass and the value of an enum.
 Each call may carry about as much as a payload, which is 64 KiB unless `FAIRLANE_MAX_PAYLOAD_BYTES` says
-otherwise. Read more than that in several calls.
+otherwise. Read more than that in several calls. A handler may call them from several threads, and has
+to wait for its threads before it returns.
+
+`timeout_seconds` counts from the moment the handler begins. The start of the child process, which
+imports your application, is not part of it.
 
 [FAIRLANE_COMPUTE_MAX](workers.md#calculation-jobs) sets how many of these jobs run at once. On a worker
 with CPU and memory, [say what the job needs](workers.md#cpu-and-memory):

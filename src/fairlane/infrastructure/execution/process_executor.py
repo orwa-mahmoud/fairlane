@@ -36,6 +36,7 @@ from fairlane.infrastructure.execution.messages import (
     Done,
     Message,
     Pipe,
+    Ready,
     Run,
     receive,
     send,
@@ -48,10 +49,12 @@ REUSABLE_GROWTH_MIB = 64
 """A child that grew further is replaced, because freed memory may not return to the system."""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _Child:
     process: SpawnProcess
     connection: Pipe
+    ready: bool = False
+    """Whether it has imported the handlers."""
 
 
 class ProcessExecutor:
@@ -73,11 +76,20 @@ class ProcessExecutor:
         self._threads = self._new_threads()
         self._idle: list[_Child] = []
 
-    async def run(self, job: Job, definition: JobDefinition[Any, Any], context: JobContext) -> str:
+    async def run(
+        self,
+        job: Job,
+        definition: JobDefinition[Any, Any],
+        context: JobContext,
+        *,
+        begun: Callable[[], None],
+    ) -> str:
         child = None
         done = None
         try:
             child = await self._take()
+            await self._get_ready(child)
+            begun()
             done = await self._converse(child, job, definition, context)
         except (EOFError, OSError) as exc:
             raise HandlerProcessLostError(job.id) from exc
@@ -110,7 +122,26 @@ class ProcessExecutor:
             if child.process.is_alive():
                 return child
             await self._stop(child)
-        return await self._blocking(self._start)
+        return await self._create()
+
+    async def _create(self) -> _Child:
+        """Start a child. One that is no longer wanted by then is stopped before this ends."""
+        starting = asyncio.ensure_future(self._blocking(self._start))
+        try:
+            return await finish(starting)
+        except asyncio.CancelledError:
+            if not starting.cancelled() and starting.exception() is None:
+                await self._stop(starting.result())
+            raise
+
+    async def _get_ready(self, child: _Child) -> None:
+        """Wait until a new child has imported the application, which may take seconds."""
+        if not child.ready:
+            hear = partial(receive, child.connection, max_bytes=self._max_bytes)
+            reply = await self._blocking(hear)
+            if not isinstance(reply, Ready):
+                raise TypeError(f"Expected a child to be ready, got {type(reply).__name__}.")
+            child.ready = True
 
     async def _converse(
         self, child: _Child, job: Job, definition: JobDefinition[Any, Any], context: JobContext
