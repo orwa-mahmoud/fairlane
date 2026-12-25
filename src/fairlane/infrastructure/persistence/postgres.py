@@ -641,6 +641,10 @@ _MEANINGS: Final[tuple[tuple[tuple[type[Exception], ...], Callable[[], StoreErro
         partial(StoreBusyError, "PostgreSQL could not serve the request in time."),
     ),
     (
+        (asyncpg.CannotConnectNowError,),
+        partial(StoreBusyError, "PostgreSQL is starting or stopping. Try again in a moment."),
+    ),
+    (
         (TimeoutError,),
         partial(StoreBusyError, "No PostgreSQL connection was free or answered in time."),
     ),
