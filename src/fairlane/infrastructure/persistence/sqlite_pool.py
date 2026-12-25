@@ -34,7 +34,11 @@ class SqlitePool(BlockingPool[sqlite3.Connection]):
                     f"SQLite cannot open {path}. Check that it is a file, and that this user may "
                     "read and write it and its folder."
                 ) from exc
-            connection.execute("PRAGMA synchronous = FULL")
+            try:
+                connection.execute("PRAGMA synchronous = FULL")
+            except BaseException:  # For example a file that is no database.
+                connection.close()
+                raise
             return connection
 
         super().__init__(connect, size=size)
