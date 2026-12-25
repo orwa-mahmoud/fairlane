@@ -78,7 +78,7 @@
   "/guides/move-from-arq/": "Move asyncio jobs from arq to your own database",
   "/guides/move-from-celery/": "Move background jobs from Celery to your database",
   "/guides/noisy-neighbor/": "Noisy neighbors in a multi-tenant job queue",
-  "/guides/postgres-skip-locked/": "'Build a queue with FOR UPDATE SKIP LOCKED, or not'",
+  "/guides/postgres-skip-locked/": "Build a queue with FOR UPDATE SKIP LOCKED, or not",
   "/guides/send-emails/": "Send emails in the background without duplicates",
   "/guides/sqlalchemy-transaction/": "Enqueue a job in a SQLAlchemy async transaction",
   "/guides/test-background-jobs/": "How to test background jobs with pytest and asyncio",
