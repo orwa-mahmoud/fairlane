@@ -48,7 +48,9 @@ class JobOptions:
     retry: RetryPolicy
     """How long to wait between attempts."""
     timeout_seconds: float | None
-    """The longest one attempt may take. None sets no limit."""
+    """The longest a handler may take in one attempt. None sets no limit.
+
+    The start of a child process is not part of it."""
 
     @property
     def demand(self) -> Resources:
