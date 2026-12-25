@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
+from multiprocessing.connection import wait
 from multiprocessing.context import SpawnProcess
 from typing import Any
 
@@ -137,11 +138,20 @@ class ProcessExecutor:
     async def _get_ready(self, child: _Child) -> None:
         """Wait until a new child has imported the application, which may take seconds."""
         if not child.ready:
-            hear = partial(receive, child.connection, max_bytes=self._max_bytes)
-            reply = await self._blocking(hear)
+            reply = await self._blocking(partial(self._first_message, child))
             if not isinstance(reply, Ready):
                 raise TypeError(f"Expected a child to be ready, got {type(reply).__name__}.")
             child.ready = True
+
+    def _first_message(self, child: _Child) -> Message:
+        """Receive what a new child says first, or raise when it ended before.
+
+        On Windows this process keeps the pipe open until the child takes its end of it, so the
+        pipe alone would not tell that the child is gone.
+        """
+        if child.connection not in wait([child.connection, child.process.sentinel]):
+            raise EOFError("The child process ended before it was ready.")
+        return receive(child.connection, max_bytes=self._max_bytes)
 
     async def _converse(
         self, child: _Child, job: Job, definition: JobDefinition[Any, Any], context: JobContext
