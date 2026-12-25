@@ -181,7 +181,8 @@ class WorkerRunner:
             ]
             for task in needed:
                 task.add_done_callback(lambda _: self._signal.wake())
-            background += [*needed, asyncio.create_task(self._hear(self._store.listen))]
+            background += needed
+            background.append(asyncio.create_task(self._hear(self._store.listen)))
             if self._transport is not None:
                 background.append(asyncio.create_task(self._hear(self._transport.listen)))
             while not self.stopping:

@@ -28,7 +28,8 @@ export function prepareSearch(): void {
     // A browser remembers a module that failed, so each new try has an address of its own.
     if (failures) address.search = `?try=${failures}`;
     try {
-      return (index ??= await import(/* @vite-ignore */ address.href));
+      index ??= (await import(/* @vite-ignore */ address.href)) as Index;
+      return index;
     } catch (error) {
       failures += 1;
       throw error;

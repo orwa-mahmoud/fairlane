@@ -255,6 +255,13 @@ class ScheduleQueries(SqlBase):
             last = due[-1]
         if not limit:
             return 0.0  # Others may be due too.
+        waits = [HELD_UP_PAUSE_SECONDS] if held_up else []
+        if (until_next := await self._until_next_run(now)) is not None:
+            waits.append(until_next)
+        return min(waits, default=None)
+
+    async def _until_next_run(self, now: int) -> float | None:
+        """Return the seconds to the first run after ``now``, or None when nothing is planned."""
         async with self._read() as session:
             upcoming = await session.rows(
                 "SELECT MIN(next_run_at) AS next_run_at FROM fairlane_schedules"
@@ -262,10 +269,8 @@ class ScheduleQueries(SqlBase):
                 now,
             )
             now = await self._now(session)  # One of them may have waited for a transaction.
-        waits = [HELD_UP_PAUSE_SECONDS] if held_up else []
-        if (next_run_at := upcoming[0]["next_run_at"]) is not None:
-            waits.append(max(0.0, (next_run_at - now) / 1_000_000))
-        return min(waits, default=None)
+        next_run_at = upcoming[0]["next_run_at"]
+        return None if next_run_at is None else max(0.0, (next_run_at - now) / 1_000_000)
 
     async def _due_schedules(self, now: int, last: Row, limit: int) -> Sequence[Row]:
         """Return the next schedules that are due, behind the last one that was looked at."""

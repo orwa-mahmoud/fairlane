@@ -545,9 +545,10 @@ export function styleFor(root) {
   const probe = document.createElement("span");
   probe.style.font = "medium serif";
   root.append(probe);
-  const usual = parseFloat(getComputedStyle(probe).fontSize);
+  const usual = Number.parseFloat(getComputedStyle(probe).fontSize);
   probe.remove();
-  const part = parseFloat(getComputedStyle(document.documentElement).fontSize) / usual;
-  if (!(part < SMALLEST_PART)) return STYLE;
-  return STYLE.replace(/([\d.]+)rem/g, (_, size) => `${Number(size) / part}rem`);
+  const part = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) / usual;
+  return part < SMALLEST_PART
+    ? STYLE.replace(/([\d.]{1,9})rem/g, (_, size) => `${Number(size) / part}rem`)
+    : STYLE;
 }

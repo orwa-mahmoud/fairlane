@@ -390,9 +390,9 @@ def _is_percent(value: object) -> bool:
 
     Shares that are added up may end a little above 100, and libraries bring numbers of their own.
     """
-    if isinstance(value, bool) or not isinstance(value, Real):
+    if isinstance(value, bool) or not isinstance(value, Real) or value < 0:
         return False
-    return bool(value < MAX_PERCENT + 1 and not value < 0)
+    return bool(value < MAX_PERCENT + 1)
 
 
 def _validate_count(name: str, value: int, *, minimum: int, maximum: int = MAX_COUNT) -> None:

@@ -1131,7 +1131,7 @@ export class FairlaneUi extends Element {
     const question = this._question;
     if (question.many) return this._changeMany(question, question.many);
     const said = Object.fromEntries(
-      [...new FormData(form)].map(([name, value]) => [name, String(value).trim()]),
+      [...new FormData(form)].map(([name, value]) => [name, /** @type {string} */ (value).trim()]),
     );
     this._busy = true;
     question.error = undefined;

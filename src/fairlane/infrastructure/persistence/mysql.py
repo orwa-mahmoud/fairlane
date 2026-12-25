@@ -34,6 +34,7 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.gate import CLOSED_POOL, ConnectionGate, OneLoop
 from fairlane.infrastructure.persistence.locking import (
+    FREE_ROWS,
     claimable_jobs,
     due_jobs,
     held_jobs,
@@ -244,9 +245,9 @@ class MysqlStore(SqlStore):
     given_time = "?"
     claimable_jobs = claimable_jobs(hint=_BY_ID, lock=" FOR UPDATE OF j SKIP LOCKED")
     held_jobs = held_jobs(hint=_BY_ID, lock=" FOR UPDATE")
-    due_jobs = due_jobs(lock=" FOR UPDATE SKIP LOCKED")
-    lost_job = lost_job(hint=_BY_ID, lock=" FOR UPDATE SKIP LOCKED")
-    free_tenants = limited_tenants(lock=" FOR UPDATE SKIP LOCKED")
+    due_jobs = due_jobs(lock=FREE_ROWS)
+    lost_job = lost_job(hint=_BY_ID, lock=FREE_ROWS)
+    free_tenants = limited_tenants(lock=FREE_ROWS)
     # Finds the committed rows first. A lock on all rows of a tenant would wait for an application
     # that has submitted the first job of the tenant in another lane and has not committed yet.
     limited_tenants = (

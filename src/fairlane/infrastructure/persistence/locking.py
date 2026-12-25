@@ -6,6 +6,9 @@ because it has one writer at a time.
 
 from typing import Final
 
+FREE_ROWS: Final = " FOR UPDATE SKIP LOCKED"
+"""Lock the rows that are free and leave out the others, on PostgreSQL and MySQL."""
+
 _ITS_TURN: Final = (
     " AND (j.ordering_key IS NULL OR j.active_key IS NOT NULL OR ("
     "NOT EXISTS (SELECT 1 FROM fairlane_jobs a"

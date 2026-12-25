@@ -241,7 +241,7 @@ class Intake:
         if not more or not (self._rules.may_limit or by_tenant):
             return None
         running = _in_progress(view.running, self._ended)
-        tenants = {tenant for tenant, _ in running} | self._rules.failing
+        tenants = {scope[0] for scope in running} | self._rules.failing
         rules = self._rules.of({candidate.tenant for candidate in found} | tenants)
         outlook = Outlook(
             TenantLimits(rules, running),
@@ -412,16 +412,20 @@ class Intake:
             jobs = await finish(claim)
         except asyncio.CancelledError:
             if not claim.cancelled() and claim.exception() is None:
-                got = claim.result()
-                for candidate in wanted:
-                    if job := got.get(candidate.job_id):
-                        self._ahead[job.id] = _Taken(candidate, job, claimed_at)
+                self._keep_ahead(claim.result(), wanted, claimed_at)
             raise
         finally:
             for candidate in chosen:
                 if candidate.job_id not in jobs:
                     self._ledger.release(candidate.job_id)
         return jobs
+
+    def _keep_ahead(
+        self, jobs: Mapping[str, Job], wanted: Sequence[Candidate], claimed_at: float
+    ) -> None:
+        for candidate in wanted:
+            if job := jobs.get(candidate.job_id):
+                self._ahead[job.id] = _Taken(candidate, job, claimed_at)
 
 
 class _Look:

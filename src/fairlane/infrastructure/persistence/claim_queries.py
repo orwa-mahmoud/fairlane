@@ -204,14 +204,7 @@ class ClaimQueries(CandidateQueries):
                 over = _Over(owner, tuple(ended))
                 chosen = await self._within_limits(session, chosen, rules, over)
             await self._mark_started(session, chosen, owner, lease_seconds)
-            await session.run_each(
-                "UPDATE fairlane_jobs SET cpu_millicores = ?, memory_mib = ? WHERE id = ?",
-                [
-                    (row["cpu_millicores"], row["memory_mib"], row["id"])
-                    for row in chosen
-                    if sizes and row["id"] in sizes
-                ],
-            )
+            await _keep_sizes(session, [row for row in chosen if row["id"] in (sizes or {})])
             return _started(chosen, owner, lease_seconds)
 
         if not job_ids:
@@ -352,6 +345,14 @@ def _running_in(rows: Sequence[Row]) -> dict[Scope, Resources]:
         )
         for row in rows
     }
+
+
+async def _keep_sizes(session: Session, rows: Sequence[Row]) -> None:
+    """Store the CPU and memory that the jobs of these rows were claimed with."""
+    await session.run_each(
+        "UPDATE fairlane_jobs SET cpu_millicores = ?, memory_mib = ? WHERE id = ?",
+        [(row["cpu_millicores"], row["memory_mib"], row["id"]) for row in rows],
+    )
 
 
 def _sized(row: Row, sizes: Mapping[str, Resources]) -> Row:

@@ -272,13 +272,15 @@ const clockIn = (timeZone) =>
 
 /** Read the fields of an open dialog over what was chosen before. @param {Times} times @param {FormData} said @returns {Times} */
 export function readTimes(times, said) {
-  const given = Object.fromEntries(
-    [...said].filter(([name, value]) => name in times && typeof value === "string"),
+  const given = /** @type {Partial<Times>} */ (
+    Object.fromEntries(
+      [...said].filter(([name, value]) => name in times && typeof value === "string"),
+    )
   );
   return {
     ...times,
-    .../** @type {Partial<Times>} */ (given),
-    zone: String(given.zone ?? times.zone).trim(),
+    ...given,
+    zone: (given.zone ?? times.zone).trim(),
     days: said.has("at") && times.often === "week" ? said.getAll("days").map(String) : times.days,
   };
 }

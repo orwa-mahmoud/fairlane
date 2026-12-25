@@ -35,6 +35,7 @@ from fairlane.infrastructure.persistence.candidate_queries import passed_over
 from fairlane.infrastructure.persistence.claim_queries import STARTED, TENANTS_PER_ROUND
 from fairlane.infrastructure.persistence.gate import CLOSED_POOL, ConnectionGate, OneLoop
 from fairlane.infrastructure.persistence.locking import (
+    FREE_ROWS,
     claimable_jobs,
     due_jobs,
     held_jobs,
@@ -251,9 +252,9 @@ class PostgresStore(SqlStore):
     clock = "(EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::BIGINT"
     claimable_jobs = claimable_jobs(state="j.state || ''", lock=" FOR UPDATE OF j SKIP LOCKED")
     held_jobs = held_jobs(lock=" FOR UPDATE")
-    due_jobs = due_jobs(lock=" FOR UPDATE SKIP LOCKED")
-    lost_job = lost_job(lock=" FOR UPDATE SKIP LOCKED")
-    free_tenants = limited_tenants(lock=" FOR UPDATE SKIP LOCKED")
+    due_jobs = due_jobs(lock=FREE_ROWS)
+    lost_job = lost_job(lock=FREE_ROWS)
+    free_tenants = limited_tenants(lock=FREE_ROWS)
     limited_tenants = limited_tenants(lock=" FOR UPDATE")
     # Adding zero keeps PostgreSQL from walking the whole table in order of its primary key, which
     # it prefers when it expects to meet a matching row soon.

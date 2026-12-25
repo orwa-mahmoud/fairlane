@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import Any, Final
+from urllib.parse import urlunsplit
 
 from fairlane.bootstrap.backends import WEB_SERVER
 from fairlane.domain.jobs.entities import All
@@ -105,7 +106,8 @@ def open_socket(host: str, port: int) -> socket.socket:
 def address_of(host: str, listening: socket.socket) -> str:
     """Return the address to open in a browser. Port 0 let the system choose the port."""
     port = listening.getsockname()[1]
-    return f"http://[{host}]:{port}/" if ":" in host else f"http://{host}:{port}/"
+    name = f"[{host}]" if ":" in host else host
+    return urlunsplit(("http", f"{name}:{port}", "/", "", ""))
 
 
 def web_server(application: Application) -> Any:
