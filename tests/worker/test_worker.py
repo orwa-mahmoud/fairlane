@@ -19,6 +19,7 @@ from fairlane import (
     JobRegistry,
     JobState,
     Progress,
+    RetryPolicy,
     Settings,
     Worker,
 )
@@ -347,6 +348,45 @@ async def test_task_that_outlives_its_job_may_still_wait(shared: Client) -> None
         await shared.wait(submitted.job_id, timeout_seconds=DEADLINE_SECONDS)
         ended.set()
         assert await asyncio.gather(*left) == ["during", "after"]
+
+
+async def test_task_left_by_an_attempt_does_not_lend_out_the_cpu_of_the_next(
+    shared: Client,
+) -> None:
+    jobs = JobRegistry()
+    order: list[str] = []
+    next_attempt, left_waits = asyncio.Event(), asyncio.Event()
+    left: list[asyncio.Task[None]] = []
+
+    at_once = RetryPolicy(first_delay_seconds=0)
+
+    @jobs.job("again", Order, cpu_millicores=100, memory_mib=10, retry=at_once)
+    async def again(context: JobContext, payload: Order) -> None:
+        async def wait_late() -> None:
+            await next_attempt.wait()
+            async with context.waiting():
+                left_waits.set()
+                await asyncio.sleep(0.2)
+
+        if context.attempt == 1:
+            left.append(asyncio.create_task(wait_late()))
+            raise ConnectionError
+        next_attempt.set()
+        await left_waits.wait()
+        await asyncio.sleep(0.3)  # Computes, while the other job looks for CPU.
+        order.append("again ended")
+
+    @jobs.job("other", Order, cpu_millicores=100, memory_mib=10)
+    async def other(context: JobContext, payload: Order) -> None:
+        order.append("other started")
+
+    async with running(shared, jobs, jobs_at_once=None, cpu_millicores=100, memory_mib=20):
+        await shared.enqueue(again, Order(1))
+        await next_attempt.wait()
+        submitted = await shared.enqueue(other, Order(2))
+        await shared.wait(submitted.job_id, timeout_seconds=DEADLINE_SECONDS)
+        await asyncio.gather(*left)
+    assert order == ["again ended", "other started"]
 
 
 async def test_time_limit_around_a_waiting_block_does_not_give_its_cpu_away(

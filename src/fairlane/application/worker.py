@@ -591,26 +591,31 @@ class WorkerRunner:
         self._progress.report(job, progress)
 
     @asynccontextmanager
-    async def without_cpu(self, job_id: str) -> AsyncIterator[None]:
-        self._ledger.pause_cpu(job_id)
-        self._announce_capacity()
+    async def without_cpu(self, job: Job) -> AsyncIterator[None]:
+        if self._progress.holds(job):
+            self._ledger.pause_cpu(job.id)
+            self._announce_capacity()
         try:
             yield
         except asyncio.CancelledError:
-            self._ledger.retake_cpu(job_id)
+            self._retake_cpu(job)
             raise
         except BaseException:
-            await self._regain_cpu(job_id)
+            await self._regain_cpu(job)
             raise
-        await self._regain_cpu(job_id)
+        await self._regain_cpu(job)
 
-    async def _regain_cpu(self, job_id: str) -> None:
+    async def _regain_cpu(self, job: Job) -> None:
         try:
-            while not self._ledger.resume_cpu(job_id):
+            while self._progress.holds(job) and not self._ledger.resume_cpu(job.id):
                 await self._capacity_freed.wait()
         except asyncio.CancelledError:
-            self._ledger.retake_cpu(job_id)
+            self._retake_cpu(job)
             raise
+
+    def _retake_cpu(self, job: Job) -> None:
+        if self._progress.holds(job):  # A task left by an attempt changes nothing for the next.
+            self._ledger.retake_cpu(job.id)
 
     def _announce_capacity(self) -> None:
         self._capacity_freed.set()  # Wakes those who wait now. The next ones wait for a new event.
