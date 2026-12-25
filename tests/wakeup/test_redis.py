@@ -1,5 +1,6 @@
 """Wake-ups through a real Redis server, on the selected database."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -108,3 +109,28 @@ async def test_repeated_hints_run_a_job_once(producer: Client, consumer: Client)
         job = await finished(producer, submitted.job_id)
     assert job.attempts == 1
     assert len(await producer.history(job.id, tenant="acme")) == 1
+
+
+@pytest.mark.engine("sqlite", "sqlserver")
+def test_client_wakes_workers_from_one_event_loop_after_another(
+    database: Database, redis_url: str, namespace: str
+) -> None:
+    """For example a script with several calls of asyncio.run."""
+
+    def connect() -> Client:
+        return Client.connect(
+            database.url, redis_url=redis_url, redis_namespace=namespace, settings=NO_POLLING
+        )
+
+    client = connect()
+
+    async def submit() -> None:
+        await client.migrate()
+        async with connect() as elsewhere, running(elsewhere, registry):
+            for _ in range(3):
+                submitted = await client.enqueue(reply, Message("a"), tenant="acme")
+                assert (await finished(client, submitted.job_id)).state is JobState.SUCCEEDED
+
+    for _ in range(3):
+        asyncio.run(submit())
+    asyncio.run(client.close())
