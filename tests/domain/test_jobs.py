@@ -337,3 +337,11 @@ def test_setting_that_is_no_usable_number_is_refused(value: str) -> None:
     """NaN compares false with everything, so a lease of NaN seconds would never end."""
     with pytest.raises(ConfigurationError, match="lease_seconds"):
         Settings.load({"FAIRLANE_LEASE_SECONDS": value})
+
+
+def test_number_and_text_that_python_cannot_convert_are_an_invalid_payload() -> None:
+    codec = Codec(int)
+    with pytest.raises(InvalidPayloadError):
+        codec.encode(10**5000, max_bytes=65_536)
+    with pytest.raises(InvalidPayloadError):
+        codec.decode("[" * 100_000)

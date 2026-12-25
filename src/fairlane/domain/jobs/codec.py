@@ -39,13 +39,17 @@ class Codec[T]:
 
     def encode(self, value: T, *, max_bytes: int) -> str:
         """Return canonical JSON: equal values always give identical text."""
-        text = json.dumps(
-            self._shape.encode(value, "value"),
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            allow_nan=False,
-        )
+        encoded = self._shape.encode(value, "value")
+        try:
+            text = json.dumps(
+                encoded,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+        except ValueError as exc:  # Python limits the digits of a number that becomes text.
+            raise InvalidPayloadError(f"value cannot be written as JSON: {exc}") from exc
         try:
             size = len(text.encode())
         except UnicodeEncodeError as exc:
@@ -57,7 +61,7 @@ class Codec[T]:
     def decode(self, text: str) -> T:
         try:
             data = json.loads(text)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise InvalidPayloadError("value is not valid JSON.") from exc
         decoded: T = self._shape.decode(data, "value")
         return decoded
