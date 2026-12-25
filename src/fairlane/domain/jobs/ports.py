@@ -18,8 +18,8 @@ from fairlane.domain.jobs.entities import (
     Progress,
     Resolution,
     chosen,
+    job_id_text,
     require_zone,
-    validate_job_id,
     validate_name,
     validate_owner,
     validate_tenant,
@@ -199,7 +199,7 @@ class JobQuery:
         states = tuple(chosen("Each of states", state, JobState) for state in self.states)
         object.__setattr__(self, "states", states)
         if self.job_id is not None:
-            validate_job_id(self.job_id)
+            object.__setattr__(self, "job_id", job_id_text(self.job_id))
         validate_period(self.since, self.until)
         if not isinstance(self.tenant, All):
             validate_tenant(self.tenant)

@@ -105,17 +105,26 @@ async def test_filter_that_can_match_no_job_is_refused(client: Client) -> None:
         await asked.jobs(since=date(2026, 1, 1))
 
 
-async def test_id_that_is_no_text_is_not_taken_for_an_outage(client: Client) -> None:
-    """A web framework may turn the id in an address into a UUID."""
+async def test_id_may_be_a_uuid(client: Client) -> None:
+    """A web framework may turn the id in an address into one."""
     submitted = await client.enqueue(reply, Message("a"))
     asked: Any = client
     job_id = UUID(submitted.job_id)
+    [listed] = await asked.jobs(job_id=job_id)
+    assert listed.id == (await asked.get(job_id)).id == submitted.job_id
+    await asked.run_now(job_id, actor="orla")
+    assert (await asked.cancel(job_id, actor="orla")).state is JobState.CANCELLED
+    assert [entry.actor for entry in await asked.history(job_id)] == ["orla"]
+
+
+async def test_id_of_another_type_is_not_taken_for_an_outage(client: Client) -> None:
+    asked: Any = client
     for call in (
-        asked.get(job_id),
-        asked.history(job_id),
-        asked.jobs(job_id=job_id),
-        asked.cancel(job_id, actor="orla"),
-        asked.run_now(job_id, actor="orla"),
+        asked.get(7),
+        asked.history(7),
+        asked.jobs(job_id=7),
+        asked.cancel(7, actor="orla"),
+        asked.run_now(7, actor="orla"),
     ):
         with pytest.raises(InvalidJobError, match="job_id"):
             await call

@@ -24,7 +24,7 @@ from fairlane.domain.jobs.entities import (
     JobSubmission,
     Resolution,
     chosen,
-    validate_job_id,
+    job_id_text,
     validate_name,
     validate_owner,
 )
@@ -193,7 +193,7 @@ class Client:
 
     async def get(self, job_id: str, *, tenant: str | None = None) -> Job | None:
         """Read one job, or None when there is no such job for this tenant."""
-        validate_job_id(job_id)
+        job_id = job_id_text(job_id)
         return await self.store.get(job_id, tenant=tenant)
 
     async def find(
@@ -375,7 +375,7 @@ class Client:
 
     async def history(self, job_id: str, *, tenant: str | None = None) -> Sequence[HistoryEntry]:
         """Read every ended attempt and operator action of a job, oldest first."""
-        validate_job_id(job_id)
+        job_id = job_id_text(job_id)
         return await self.store.history(job_id, tenant=tenant)
 
     async def cancel(
@@ -403,7 +403,7 @@ class Client:
         commit. A job that is running raises ``JobRunningError``: cancel it after the commit,
         without ``connection``.
         """
-        validate_job_id(job_id)
+        job_id = job_id_text(job_id)
         action = OperatorAction(actor=actor, reason=reason)
         job = await self.store.cancel(
             job_id, tenant=tenant, generation=generation, action=action, connection=connection
@@ -434,7 +434,7 @@ class Client:
         Pass ``connection`` to do it together with your own writes, and call ``wake`` after the
         commit.
         """
-        validate_job_id(job_id)
+        job_id = job_id_text(job_id)
         action = OperatorAction(actor=actor, reason=reason)
         answer = await self.store.run_now(
             job_id, tenant=tenant, action=action, connection=connection

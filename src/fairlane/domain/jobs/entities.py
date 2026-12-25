@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, StrEnum
 from typing import Final, Self
+from uuid import UUID
 
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import InvalidJobError
@@ -335,10 +336,11 @@ def chosen[ChoiceT: StrEnum](name: str, value: object, choices: type[ChoiceT]) -
     raise InvalidJobError(f"{name} must be one of: {', '.join(choices)}. It is {value!r}.")
 
 
-def validate_job_id(job_id: object) -> None:
-    """Refuse an id of another type, which a database driver would report as a failure."""
-    if not isinstance(job_id, str):
+def job_id_text(job_id: object) -> str:
+    """Return an id as it is stored. A database driver would report another type as a failure."""
+    if not isinstance(job_id, (str, UUID)):
         raise InvalidJobError(f"job_id must be text, not {type(job_id).__name__}.")
+    return str(job_id)
 
 
 def validate_name(name: str, value: object, *, limit: int = MAX_NAME_LENGTH) -> None:
