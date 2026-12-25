@@ -392,6 +392,8 @@ text = metrics.prometheus()
 full it is, `fairlane_lane_kept` and `fairlane_lane_most` what each lane gets, and
 `fairlane_compute_most` and `fairlane_compute_reserved` the same for calculation jobs. The label
 `resource` is `tasks` for a worker that counts jobs, or `cpu_millicores` and `memory_mib`.
+`fairlane_waiting_jobs` covers only the jobs next in line that the worker has just looked at. For the
+length of the queue, use `client.counts(tenant=ALL)`.
 
 Serve the text from your own endpoint. Labels are kinds, lanes, outcomes, reasons and workers, never
 tenants or ids. An observer can also be your own function that receives typed events, with the
