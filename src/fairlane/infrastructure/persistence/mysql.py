@@ -70,6 +70,8 @@ NO_SUCH_COLUMN: Final = 1054
 LOCKED_ROW: Final = 3572
 """A locking read with NOWAIT met a row that another transaction holds."""
 
+RIGHT_MISSING: Final = (1142, 1143, 1227)
+NO_FREE_CONNECTION: Final = (1040, 1203, 1226)
 KEY_RETRIEVAL_REFUSED: Final = 2061
 """Raised by the driver itself, before it sends a password over an open connection."""
 
@@ -499,6 +501,12 @@ _MEANINGS: Final[dict[object, tuple[type[StoreError], str]]] = {
     UNREACHABLE: (
         StoreError,
         "MySQL cannot be reached. Check that it runs, and the host and the port in the URL.",
+    ),
+    **dict.fromkeys(
+        NO_FREE_CONNECTION, (StoreBusyError, "MySQL had no connection left for this user.")
+    ),
+    **dict.fromkeys(
+        RIGHT_MISSING, (StoreError, "MySQL refused the operation. Its user lacks a right for it.")
     ),
     LOGIN_REFUSED: (
         StoreError,

@@ -13,7 +13,7 @@ from asyncmy.cursors import DictCursor
 from fairlane import Client, JobContext, JobRegistry, JobState, Settings
 from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.ports import JobStore
-from fairlane.errors import ConfigurationError, StoreConflictError, StoreError
+from fairlane.errors import ConfigurationError, StoreBusyError, StoreConflictError, StoreError
 from fairlane.infrastructure.persistence.mysql import MysqlPool, connection_options
 from fairlane.infrastructure.persistence.silent_server import SILENT_SECONDS
 from support.claims import claim_one
@@ -262,3 +262,29 @@ async def test_refused_connection_says_what_to_check_in_the_url(
     async with Client.connect(urlunsplit(changed[wrong])) as client:
         with pytest.raises(StoreError, match=wrong):
             await client.check_schema()
+
+
+@pytest.mark.parametrize("code", [1040, 1203, 1226])
+async def test_server_without_a_free_connection_is_busy(
+    client: Client, database: MysqlDatabase, code: int
+) -> None:
+    """An application that tries again when the database is busy does so here too."""
+    await _refuse_jobs(database, code)
+    with pytest.raises(StoreBusyError):
+        await client.enqueue(reply, Message("a"), tenant="acme")
+
+
+async def test_user_without_a_right_is_told_so(client: Client, database: MysqlDatabase) -> None:
+    await _refuse_jobs(database, 1142)
+    with pytest.raises(StoreError, match="lacks a right"):
+        await client.enqueue(reply, Message("a"), tenant="acme")
+
+
+async def _refuse_jobs(database: MysqlDatabase, code: int) -> None:
+    """Let the server answer a new job with an error of its own."""
+    server = await database.begin()
+    await server.run(
+        "CREATE TRIGGER refuse BEFORE INSERT ON fairlane_jobs FOR EACH ROW"
+        f" SIGNAL SQLSTATE 'HY000' SET MYSQL_ERRNO = {code}"
+    )
+    await server.close()
