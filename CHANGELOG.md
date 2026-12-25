@@ -23,6 +23,8 @@ Jobs run as often as they should:
   operations of a calculation job.
 - A job that finishes while its worker stops, or while the database is away, keeps its result.
 - Of several unrepeatable steps that run side by side, each one is remembered.
+- The time limit of a calculation job counts from the start of its handler. Before, a slow start of its
+  process used it up.
 
 Databases and Redis:
 
@@ -30,6 +32,7 @@ Databases and Redis:
   example after a failover. A Redis that went silent is noticed too.
 - A submission in your own transaction on SQLite or SQL Server leaves the event loop free while it
   waits.
+- Long texts on SQL Server no longer end a worker on macOS that stores several at once.
 - The [guide](docs/databases.md#pgbouncer-in-front-of-postgresql) says how to set up PgBouncer.
 
 Operate a queue:
