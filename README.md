@@ -84,7 +84,8 @@ Run a worker. Stop it with Ctrl-C: it finishes what is running first.
 fairlane worker app:jobs
 ```
 
-In another terminal, or after the worker has stopped, read the result from the database:
+In another terminal with the same variable, or after the worker has stopped, read the result from the
+database:
 
 ```sh
 fairlane show JOB_ID --tenant acme --content
