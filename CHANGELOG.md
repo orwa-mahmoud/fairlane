@@ -2,7 +2,9 @@
 
 ## 0.2.2 (2026-12-25)
 
-- An SQLite address that names a file which is no database leaves no connection to that file open.
+On SQLite and SQL Server, a client that closes leaves no connection open: neither one that is still at
+work at that moment, nor any other when the closing is cancelled. An SQLite address that names a file
+which is no database leaves none open either.
 
 ## 0.2.1 (2026-12-25)
 
