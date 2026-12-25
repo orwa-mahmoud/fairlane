@@ -94,7 +94,7 @@ const nothingKnown = () => ({
 });
 
 export class FairlaneUi extends Element {
-  static observedAttributes = ["api", "tenant", "owner"];
+  static observedAttributes = ["api", "credentials", "tenant", "owner"];
 
   /** What the page changes in the address. The attribute ``address="off"`` leaves it alone. */
   get _keepsAddress() {
