@@ -319,6 +319,36 @@ async def test_waiting_block_lends_its_cpu_and_takes_it_back(shared: Client) -> 
     assert order == ["second done", "first resumed"]
 
 
+async def test_task_that_outlives_its_job_may_still_wait(shared: Client) -> None:
+    jobs = JobRegistry()
+    ended = asyncio.Event()
+    left: list[asyncio.Task[str]] = []
+
+    @jobs.job("start", Order, cpu_millicores=100, memory_mib=10)
+    async def start(context: JobContext, order: Order) -> None:
+        within = asyncio.Event()
+
+        async def during() -> str:
+            async with context.waiting():
+                within.set()
+                await ended.wait()
+            return "during"
+
+        async def after() -> str:
+            await ended.wait()
+            async with context.waiting():
+                return "after"
+
+        left.extend([asyncio.create_task(during()), asyncio.create_task(after())])
+        await within.wait()
+
+    async with running(shared, jobs, jobs_at_once=None, cpu_millicores=100, memory_mib=10):
+        submitted = await shared.enqueue(start, Order(1))
+        await shared.wait(submitted.job_id, timeout_seconds=DEADLINE_SECONDS)
+        ended.set()
+        assert await asyncio.gather(*left) == ["during", "after"]
+
+
 async def test_time_limit_around_a_waiting_block_does_not_give_its_cpu_away(
     shared: Client,
 ) -> None:
