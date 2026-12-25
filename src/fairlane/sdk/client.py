@@ -4,6 +4,7 @@ import asyncio
 import math
 import time
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack
 from datetime import datetime
 from types import TracebackType
 from typing import Self
@@ -721,12 +722,13 @@ class Client:
 
     async def close(self) -> None:
         """Close the connections the client opened. Leaving ``async with`` does the same."""
-        await self.watch.close()
-        await self._audit.close()
-        if self.transport is not None:
-            await self.transport.close()
-        await self.store.close()
         self._closed = True
+        async with AsyncExitStack() as closing:  # Closes the rest when one fails or is cancelled.
+            closing.push_async_callback(self.store.close)
+            if self.transport is not None:
+                closing.push_async_callback(self.transport.close)
+            closing.push_async_callback(self._audit.close)
+            closing.push_async_callback(self.watch.close)
 
     async def __aenter__(self) -> Self:
         if self._closed and self._open_again is not None:

@@ -312,3 +312,42 @@ async def test_worker_leaves_no_connection_open_when_its_client_was_opened_again
         return not any(each.name.startswith("fairlane-database") for each in threading.enumerate())
 
     await eventually(all_closed)
+
+
+async def test_client_whose_closing_was_cancelled_hears_of_changes_when_opened_again(
+    database: Database,
+) -> None:
+    client = Client.connect(database.url)
+
+    async def first_change() -> str | None:
+        async with aclosing(client.changes()) as changes:
+            async for change in changes:
+                return change.job_id
+        return None
+
+    async def submit_until(told: asyncio.Task[str | None]) -> None:
+        while not told.done():
+            await client.enqueue(reply, Message("a"), tenant="acme")
+            await asyncio.wait([told], timeout=0.2)
+
+    leaving = asyncio.Event()
+
+    async def visit() -> None:
+        async with client:
+            await client.migrate()
+            asyncio.create_task(first_change()).add_done_callback(ends.append)
+            await asyncio.sleep(0)  # The watch now looks, and closing has to wait for it.
+            leaving.set()
+
+    ends: list[asyncio.Task[str | None]] = []
+    visiting = asyncio.create_task(visit())
+    await leaving.wait()
+    visiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await visiting
+    await eventually(lambda: bool(ends))
+
+    async with client, asyncio.timeout(DEADLINE_SECONDS):
+        told = asyncio.create_task(first_change())
+        await submit_until(told)
+        assert told.result() is not None
