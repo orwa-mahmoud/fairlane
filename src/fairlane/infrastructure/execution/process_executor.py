@@ -120,7 +120,17 @@ class ProcessExecutor:
             if child.process.is_alive():
                 return child
             await self._stop(child)
-        return await self._blocking(self._start)
+        return await self._create()
+
+    async def _create(self) -> _Child:
+        """Start a child. One that is no longer wanted by then is stopped before this ends."""
+        starting = asyncio.ensure_future(self._blocking(self._start))
+        try:
+            return await finish(starting)
+        except asyncio.CancelledError:
+            if not starting.cancelled() and starting.exception() is None:
+                await self._stop(starting.result())
+            raise
 
     async def _get_ready(self, child: _Child) -> None:
         """Wait until a new child has imported the application, which may take seconds."""

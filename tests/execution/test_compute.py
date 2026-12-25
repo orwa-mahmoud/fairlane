@@ -6,6 +6,7 @@ import multiprocessing
 import os
 import signal
 import sys
+import threading
 import time
 from collections.abc import AsyncIterator
 from uuid import UUID
@@ -26,6 +27,7 @@ from fairlane import (
 from fairlane.domain.events import AttemptEnded, WorkerEvent
 from fairlane.domain.jobs.registration import JobKind
 from fairlane.errors import ConfigurationError
+from fairlane.infrastructure.execution.process_executor import ProcessExecutor
 from support import slow_start
 from support.compute_jobs import (
     Order,
@@ -326,6 +328,27 @@ async def test_cancelling_compute_work_kills_its_process(client: Client) -> None
         job = await finished(client, submitted.job_id)
         assert job.state is JobState.CANCELLED
         assert child not in multiprocessing.active_children()
+
+
+async def test_child_that_is_cancelled_while_it_is_created_is_gone(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    start = ProcessExecutor._start
+    created = threading.Event()
+
+    def start_slowly(executor: ProcessExecutor) -> object:
+        child = start(executor)
+        created.set()
+        time.sleep(0.3)
+        return child
+
+    monkeypatch.setattr(ProcessExecutor, "_start", start_slowly)
+    async with running(client, slow_start.jobs, compute_max=1):
+        submitted = await client.enqueue(slow_start.quick, Order(1), tenant="acme")
+        await eventually(created.is_set)
+        await client.cancel(submitted.job_id, tenant="acme", actor="orla")
+        assert (await finished(client, submitted.job_id)).state is JobState.CANCELLED
+        assert multiprocessing.active_children() == []
 
 
 @pytest.fixture
