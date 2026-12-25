@@ -27,7 +27,7 @@ from fairlane.domain.workers import WorkerReport
 from fairlane.errors import InvalidJobError, JobFailedError, StoreBusyError
 from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 from support.databases import SqliteDatabase
-from support.jobs import Message
+from support.jobs import Message, registry, reply
 from support.workers import DEADLINE_SECONDS, eventually, finished, own, running, until
 
 BLOCKED = 20
@@ -604,3 +604,27 @@ async def test_sustained_load_does_not_hold_up_cancellation_and_schedules(
             waiting = await client.jobs(tenant="flood", states=[JobState.WAITING], limit=1)
             assert job.state is JobState.CANCELLED
             assert waiting, "The load ended before the worker was tested."
+
+
+async def test_worker_cancelled_while_it_runs_schedules_can_run_again(
+    shared: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looking = asyncio.Event()
+
+    async def look_for_ever(*, limit: int) -> float | None:
+        looking.set()
+        await asyncio.Event().wait()
+        return None
+
+    worker = Worker(shared, registry)
+    with monkeypatch.context() as patched:
+        patched.setattr(shared.store, "run_schedules", look_for_ever)
+        first = asyncio.create_task(worker.run())
+        await looking.wait()
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+    submitted = await shared.enqueue(reply, Message("a"), tenant="acme")
+    second = asyncio.create_task(worker.run())
+    assert (await finished(shared, submitted.job_id)).state is JobState.SUCCEEDED
+    worker.stop()
+    await second

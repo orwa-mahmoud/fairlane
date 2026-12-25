@@ -194,6 +194,7 @@ class WorkerRunner:
             self._ending = True  # A job that ends now lets no other start.
             if self._scheduling is not None:
                 background.append(self._scheduling)
+                self._scheduling = None
             for job_id in self._tasks.keys() - self._leaving.keys():
                 self._stop_reasons.setdefault(job_id, StopReason.SHUTDOWN)
                 _cancel(self._tasks[job_id])
