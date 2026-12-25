@@ -227,7 +227,9 @@ export class FairlaneUi extends Element {
     this._headers = headers ?? undefined;
     // Angular sets it when the page has asked without a login already. Only the first one counts,
     // because React gives a new function each time it draws.
-    if (first && this._headers && this.isConnected && this._clock !== undefined) this.reload();
+    if (!first || !this._headers || !this.isConnected || this._clock === undefined) return;
+    this._askedAbout = undefined; // A login may allow more than a visitor.
+    this.reload();
   }
 
   get _main() {
