@@ -32,6 +32,7 @@ Databases and Redis:
   example after a failover. A Redis that went silent is noticed too.
 - A submission in your own transaction on SQLite or SQL Server leaves the event loop free while it
   waits.
+- A worker keeps its leases when a slow SQL Server takes long to open a connection.
 - A worker on macOS can store several long texts at once on SQL Server.
 - The [guide](docs/databases.md#pgbouncer-in-front-of-postgresql) says how to set up PgBouncer.
 
