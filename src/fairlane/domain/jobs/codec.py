@@ -12,7 +12,7 @@ from dataclasses import MISSING, dataclass, fields, is_dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum, Flag
-from inspect import Parameter, signature
+from inspect import Parameter, getattr_static, signature
 from types import NoneType, UnionType
 from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 from uuid import UUID
@@ -277,7 +277,10 @@ def _shapes_of(kind: type, names: Sequence[str], parents: tuple[type, ...]) -> d
             shapes[name] = _compile(hints[name], parents)
         except ConfigurationError as exc:
             raise ConfigurationError(f"{kind.__name__}.{name}: {exc}") from exc
-    for name, parameter in signature(kind).parameters.items():
+    # A validation library may advertise other names for the class than its constructor takes.
+    _, *parameters = signature(getattr_static(kind, "__init__")).parameters.values()
+    for parameter in parameters:
+        name = parameter.name
         if name not in shapes and parameter.default is Parameter.empty and _is_single(parameter):
             raise ConfigurationError(
                 f"{kind.__name__} needs {name!r} to be created, which is no field of it. "
