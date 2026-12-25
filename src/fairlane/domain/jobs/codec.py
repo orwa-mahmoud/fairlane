@@ -277,11 +277,8 @@ def _shapes_of(kind: type, names: Sequence[str], parents: tuple[type, ...]) -> d
             shapes[name] = _compile(hints[name], parents)
         except ConfigurationError as exc:
             raise ConfigurationError(f"{kind.__name__}.{name}: {exc}") from exc
-    # A validation library may advertise other names for the class than its constructor takes.
-    _, *parameters = signature(getattr_static(kind, "__init__")).parameters.values()
-    for parameter in parameters:
-        name = parameter.name
-        if name not in shapes and parameter.default is Parameter.empty and _is_single(parameter):
+    for name in _needed_to_create(kind):
+        if name not in shapes:
             raise ConfigurationError(
                 f"{kind.__name__} needs {name!r} to be created, which is no field of it. "
                 "Only the fields are stored, so a worker could not create it again."
@@ -289,8 +286,20 @@ def _shapes_of(kind: type, names: Sequence[str], parents: tuple[type, ...]) -> d
     return shapes
 
 
-def _is_single(parameter: Parameter) -> bool:
-    return parameter.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)
+def _needed_to_create(kind: type) -> list[str]:
+    """Name what the constructor cannot do without.
+
+    It is asked itself. A validation library may advertise other names for the class, and a
+    decorator may fill in what the constructor below it needs.
+    """
+    constructor = signature(getattr_static(kind, "__init__"), follow_wrapped=False)
+    _, *parameters = constructor.parameters.values()
+    several = (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)
+    return [
+        each.name
+        for each in parameters
+        if each.default is Parameter.empty and each.kind not in several
+    ]
 
 
 def _record(kind: type, parents: tuple[type, ...]) -> _Shape:

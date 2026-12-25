@@ -142,6 +142,25 @@ def test_payload_may_advertise_other_names_than_its_constructor_takes() -> None:
     assert codec.decode(codec.encode(Price(net=5), max_bytes=100)) == Price(net=5)
 
 
+def test_decorator_may_fill_in_what_the_constructor_of_a_payload_needs() -> None:
+    class Price:
+        net: int
+
+        def __init__(self, net: int, currency: str) -> None:
+            self.net = net
+
+    complete = Price.__init__
+
+    @wraps(complete)
+    def in_euro(self: Any, net: int) -> None:
+        complete(self, net, "EUR")
+
+    price: Any = Price
+    price.__init__ = in_euro
+    codec = Codec(dataclass(init=False)(price))
+    assert codec.decode(codec.encode(price(net=5), max_bytes=100)).net == 5
+
+
 def test_equal_payloads_encode_identically() -> None:
     """Replay detection compares encoded payloads."""
 
