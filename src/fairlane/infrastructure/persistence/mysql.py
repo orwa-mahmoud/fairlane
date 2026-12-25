@@ -53,6 +53,9 @@ from fairlane.infrastructure.persistence.sql_store import (
 from fairlane.infrastructure.persistence.sqlalchemy_connection import SharedDriver
 
 # Server error numbers, from the MySQL error reference.
+DATABASE_REFUSED: Final = 1044
+LOGIN_REFUSED: Final = 1045
+NO_SUCH_DATABASE: Final = 1049
 TABLE_EXISTS: Final = 1050
 DUPLICATE_COLUMN_NAME: Final = 1060
 DUPLICATE_INDEX_NAME: Final = 1061
@@ -496,6 +499,14 @@ _MEANINGS: Final[dict[object, tuple[type[StoreError], str]]] = {
     UNREACHABLE: (
         StoreError,
         "MySQL cannot be reached. Check that it runs, and the host and the port in the URL.",
+    ),
+    LOGIN_REFUSED: (
+        StoreError,
+        "MySQL refused the login. Check the user and the password in the URL.",
+    ),
+    **dict.fromkeys(
+        (DATABASE_REFUSED, NO_SUCH_DATABASE),
+        (StoreError, "MySQL has no database with the name in the URL that this user may use."),
     ),
     KEY_RETRIEVAL_REFUSED: (
         StoreError,

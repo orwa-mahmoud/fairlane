@@ -647,6 +647,18 @@ _MEANINGS: Final[tuple[tuple[tuple[type[Exception], ...], Callable[[], StoreErro
     ((asyncpg.UndefinedTableError, asyncpg.UndefinedColumnError), MissingTablesError),
     ((asyncpg.ReadOnlySQLTransactionError,), partial(ReadOnlyServerError, "PostgreSQL")),
     (
+        (asyncpg.InvalidAuthorizationSpecificationError,),
+        partial(
+            StoreError,
+            "PostgreSQL refused the login. Check the user and the password in the URL, and that "
+            "the server lets this user in from this host.",
+        ),
+    ),
+    (
+        (asyncpg.InvalidCatalogNameError,),
+        partial(StoreError, "PostgreSQL has no database with the name in the URL."),
+    ),
+    (
         (asyncpg.InsufficientPrivilegeError,),
         partial(
             StoreError,

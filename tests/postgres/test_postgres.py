@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -274,3 +275,18 @@ async def test_client_and_worker_leave_a_server_that_takes_no_writes(
     finally:
         await connection.close()
         await database.drop_user(user)
+
+
+@pytest.mark.parametrize("wrong", ["password", "database"])
+async def test_refused_connection_says_what_to_check_in_the_url(
+    database: PostgresDatabase, wrong: str
+) -> None:
+    parts = urlsplit(database.url)
+    host = parts.netloc.rpartition("@")[2]
+    changed = {
+        "password": parts._replace(netloc=f"nobody:wrong@{host}"),
+        "database": parts._replace(path="/fairlane_no_such_database"),
+    }
+    async with Client.connect(urlunsplit(changed[wrong])) as client:
+        with pytest.raises(StoreError, match=wrong):
+            await client.check_schema()

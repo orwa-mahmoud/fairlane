@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import asyncmy
 import pytest
@@ -246,3 +247,18 @@ async def test_client_leaves_a_server_that_takes_no_writes(
         with pytest.raises(StoreError, match="takes no writes"):
             await app.enqueue(reply, Message("b"), tenant="acme")
         await app.enqueue(reply, Message("c"), tenant="acme")
+
+
+@pytest.mark.parametrize("wrong", ["password", "database"])
+async def test_refused_connection_says_what_to_check_in_the_url(
+    database: MysqlDatabase, wrong: str
+) -> None:
+    parts = urlsplit(database.url)
+    host = parts.netloc.rpartition("@")[2]
+    changed = {
+        "password": parts._replace(netloc=f"nobody:wrong@{host}"),
+        "database": parts._replace(path="/fairlane_no_such_database"),
+    }
+    async with Client.connect(urlunsplit(changed[wrong])) as client:
+        with pytest.raises(StoreError, match=wrong):
+            await client.check_schema()
