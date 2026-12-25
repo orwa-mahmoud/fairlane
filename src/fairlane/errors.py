@@ -18,7 +18,11 @@ class UnknownBackendError(ConfigurationError):
     """The selected backend name is not one Fairlane supports."""
 
     def __init__(self, name: str, supported: tuple[str, ...]) -> None:
-        super().__init__(f"Unknown backend {name!r}. Choose one of: {', '.join(supported)}.")
+        text = f"Unknown backend {name!r}. Choose one of: {', '.join(supported)}."
+        _, plus, driver = name.partition("+")
+        if driver:
+            text += f" Write the URL without {plus}{driver}, because Fairlane chooses the driver."
+        super().__init__(text)
         self.name = name
         self.supported = supported
 

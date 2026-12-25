@@ -17,6 +17,11 @@ sqlserver = pytest.importorskip(
 )
 
 
+def test_address_of_another_library_says_what_to_leave_out() -> None:
+    with pytest.raises(ConfigurationError, match=r"without \+asyncpg"):
+        open_store("postgresql+asyncpg://app:word@db.example/jobs", Settings())
+
+
 def test_sqlserver_password_cannot_add_options() -> None:
     text = sqlserver.connection_string(
         "sqlserver://app:p%7D%3BEncrypt%3Dno%40@db.example/jobs?encrypt=yes"

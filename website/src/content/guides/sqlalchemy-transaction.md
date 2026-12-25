@@ -50,6 +50,8 @@ call, because it notifies the workers when you commit.
 | PostgreSQL | `postgresql+asyncpg://` |
 | MySQL | `mysql+asyncmy://` |
 
+The Fairlane client takes the same address without the driver: `postgresql://` or `mysql://`.
+
 Fairlane writes through the session's own connection, so both have to use the same driver. A session with another driver is refused, and
 the message names the one it needs. For SQLite and SQL Server, SQLAlchemy's async engines use other drivers than Fairlane, so
 [pass a connection of the driver](/features/transactional-enqueue/) there.
