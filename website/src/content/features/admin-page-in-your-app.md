@@ -106,7 +106,7 @@ For one job, tenant and owner come from the database and never from the request,
 | Action | The user may |
 | --- | --- |
 | `view` | See jobs with their errors, progress and history, schedules, workers and counts |
-| `view_data` | See what a job was given and what it returned |
+| `view_data` | See what a job was given, what it returned and the [kept messages](/docs/jobs/#retries) of its errors |
 | `retry` | Give a failed job new attempts |
 | `run_now` | Run a job now whose time has not come |
 | `cancel` | Cancel a job, or ask a running one to stop |
@@ -127,8 +127,8 @@ To switch something off for everybody, name it where you mount the page. The gua
 fairlane_ui(client, guard=guard, disabled=["change_schedule", "add_schedule", "run_schedule"])
 ```
 
-What a job was given and what it returned can be private. When the guard refuses `view_data`, it never leaves the server.
-The message of an error is part of `view`, so keep private details out of the errors that your handlers raise.
+What a job was given, what it returned and the kept messages of its errors can be private. When the guard refuses `view_data`, they never leave
+the server. The text of a `JobFailedError` and of the progress is meant to be shown and is part of `view`, so keep private details out of it.
 
 ## Show it in React, Angular or Vue
 
@@ -149,6 +149,20 @@ It has no dependencies, takes over your colours and font through CSS properties,
 
 If your website has another address than the API, name it: `fairlane_ui(client, guard=guard, origins=["https://app.example.com"])`. Requests
 from any other website are refused.
+
+The browser asks for permission as well, which your framework gives. Without it the page says that the server cannot be reached. In FastAPI:
+
+```python
+app.add_middleware(
+    CORSMiddleware,  # from fastapi.middleware.cors
+    allow_origins=["https://app.example.com"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "DELETE"],
+    allow_headers=["*"],
+)
+```
+
+If your login is a cookie, set `credentials="include"` on the element too.
 
 ## Good to know
 

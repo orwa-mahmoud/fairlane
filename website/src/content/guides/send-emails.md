@@ -58,8 +58,9 @@ then harmless.
 
 ## Thousands at once
 
-A newsletter is one job for each recipient and not one job with a loop. Each address then fails and retries alone. Give it `STANDARD`, so that password resets
-in `INTERACTIVE` pass it, and [limit the tenant](/features/tenant-limits/) to what your provider allows.
+A newsletter is one job for each recipient and not one job with a loop. Each address then fails and retries alone. Give it `STANDARD`, and
+[keep room for the lane](/features/priority-lanes/) of password resets with `FAIRLANE_LANES=interactive:10-50`, so that they pass it. Then
+[limit the tenant](/features/tenant-limits/) to what your provider allows.
 
 ## Keep addresses out of sight
 

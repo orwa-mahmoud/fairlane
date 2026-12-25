@@ -8,6 +8,7 @@ from http import HTTPStatus
 from typing import Final
 from urllib.parse import parse_qsl
 
+from fairlane._numbers import LARGEST_NUMBER
 from fairlane.domain.jobs.entities import (
     ALL,
     MAX_KEY_LENGTH,
@@ -19,8 +20,6 @@ from fairlane.domain.jobs.entities import (
 from fairlane.ui.access import Whose
 from fairlane.ui.web import RequestError
 
-LARGEST_NUMBER: Final = 2**63 - 1
-"""The largest whole number that every database can compare with."""
 LONGEST_AGE_DAYS: Final = 36_500
 MOST_JOBS_AT_ONCE: Final = 100
 
@@ -41,7 +40,7 @@ def _wrong(message: str) -> RequestError:
 def _refuse_unknown(names: Collection[str], known: Collection[str]) -> None:
     """A misspelled field would otherwise change the meaning of a request without a word."""
     if unknown := sorted(set(names) - set(known)):
-        raise _wrong(f"This request has no field {unknown[0]!r}.")
+        raise _wrong(f"This request takes no field {unknown[0]!r}.")
 
 
 def _member[KindT: StrEnum](kind: type[KindT], name: str, value: object) -> KindT:

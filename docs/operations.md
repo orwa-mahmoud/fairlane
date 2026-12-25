@@ -19,9 +19,12 @@ for a whole list. It needs `fairlane[ui]`.
 - `--live sse` shows changes within about a second. Without it an open page asks every few seconds.
 - `FAIRLANE_UI_DISABLED=change_schedule,add_schedule,run_schedule` switches actions off for
   everybody. Without it the admin can change when jobs run, add times and run one now.
-- `--hide-data` keeps payloads, results and error messages out of every answer.
+- `--hide-data` keeps payloads, results and [kept error messages](jobs.md#retries) out of every
+  answer. The text of a `JobFailedError` and of the progress is written for operators and stays
+  visible, so put nothing private into it.
 - The password travels with each request, so put a proxy with HTTPS in front of a page that others
-  can reach.
+  can reach. Let the proxy pass the `Host` header on, with its port. Otherwise the page loads, and its
+  buttons can be refused as requests of another website.
 - To use your own login and rules, mount the page
   [in your own app](https://fairlane.orwamahmoud.com/features/admin-page-in-your-app/).
 
@@ -161,12 +164,13 @@ and beside the new ones. [Compatibility and releases](releasing.md#tables) says 
 | Code | Meaning |
 | --- | --- |
 | 0 | Done |
-| 1 | `wait`: the job did not succeed |
+| 1 | `wait`: the job did not succeed. `delete-tenant --delete`: running jobs are left. Any command: it is done, but its answer could not be written, for example to a full disk |
 | 2 | Wrong input or configuration |
 | 3 | No such job or schedule for this tenant, or without a tenant when none was given |
 | 4 | Refused, because the job changed or is in another state |
 | 5 | The database is unavailable or its tables do not match |
 | 6 | `wait`: the time ran out |
+| 130 | Interrupted with Ctrl-C |
 
 ## Troubleshooting
 
@@ -177,12 +181,14 @@ Nothing has to be repaired: workers reconnect and then look for work they missed
 **A job stays `running` after its worker died.** It is taken over when the lease ends, at most
 `FAIRLANE_LEASE_SECONDS` after the last renewal. If no worker is running, nothing takes it over.
 
-**"This worker no longer holds the lease."** The worker was cut off from the database or paused for
-longer than a lease. Its result was discarded and another attempt runs. If it happens often, look
-for code that blocks the event loop.
+**`WORKER_LOST` "The worker stopped responding", although the worker runs.** Its log then says "This
+worker no longer holds the lease" or that a job "changed hands". The worker was cut off from the
+database or paused for longer than a lease. Its result was discarded and another attempt runs, if one
+is left. If it happens often, look for a [call that blocks](jobs.md#calls-that-block) in a handler.
 
 **"SQLite stayed locked by another writer."** Another process holds a write transaction open. Keep
 your own transactions short. Trying again is safe.
 
 **A child process "ended unexpectedly".** It crashed or the system stopped it for using too much
-memory. Raise the job's `memory_mib` and the container's limit.
+memory. Raise the job's `memory_mib` and the container's limit. When it happens to every calculation
+job, look at the lines before it in the log: the child could not import your program.

@@ -3,6 +3,9 @@
 Jobs, leases, schedules and history live in tables whose names start with `fairlane_`. Create them
 with `fairlane migrate`.
 
+A migration tool that compares the database with your own models does not know these tables and may
+propose to drop them. Leave names that start with `fairlane_` out of its comparison.
+
 Version 0.2 is verified on SQLite, PostgreSQL 17, MySQL 8.4 and SQL Server 2022, with and without
 Redis.
 
@@ -30,6 +33,11 @@ client = Client.connect(url, pool=my_pool)
 ```
 
 A pool you pass in stays yours and stays open. It needs at least two connections.
+
+Workers renew the leases of their running jobs through that pool. If your handlers take all its
+connections and keep them for longer than `FAIRLANE_LEASE_SECONDS`, the renewals come too late and
+the jobs start again, although their worker still lives. Give a worker a pool that its handlers do
+not use, or let Fairlane open its own.
 
 ## Your own transactions
 
@@ -103,10 +111,33 @@ worker with the guarded user stops at its start and says so.
 
 To end the guard, drop the policies whose names start with `fairlane_guard_` on every table.
 
+## PgBouncer in front of PostgreSQL
+
+PgBouncer refuses Fairlane's connections until its configuration has this line:
+
+```ini
+ignore_startup_parameters = lock_timeout
+```
+
+It then drops the limit that Fairlane sets for waiting on a lock, `FAIRLANE_DATABASE_WAIT_SECONDS`.
+Give it to the database user instead, 10 seconds by default: `ALTER ROLE app SET lock_timeout = '10s'`.
+
+With `pool_mode = transaction`, two more things apply:
+
+- PgBouncer has to be version 1.21 or later, with `max_prepared_statements` above 0.
+- PostgreSQL's notifications [do not pass](https://www.pgbouncer.org/features.html), so workers find
+  jobs of other processes when they poll. Connect the workers to PostgreSQL directly or add
+  [Redis](#redis) to start them at once.
+
 ## SQLite
 
 One file, on a local disk, for processes on one host. It uses write-ahead logging, so there are two
 more files beside it. Do not put it on a network drive.
+
+In a transaction of your own, submit the job before your own writes. `enqueue` waits for another
+writer without stopping the event loop, and after it your transaction is the only writer. `sqlite3`
+itself stops the loop while it waits. A worker or a client of the same process that is writing then
+cannot finish, and you get `database is locked` after 5 seconds.
 
 ## MySQL
 
@@ -122,6 +153,10 @@ same computer use `?allow_public_key_retrieval=yes`, which logs in without encry
 The extra brings Microsoft's ODBC driver, which comes under Microsoft's own license terms. It needs
 [OpenSSL on macOS and libltdl and Kerberos libraries on Linux](https://learn.microsoft.com/en-us/sql/connect/python/mssql-python/installation?view=sql-server-ver17).
 The URL accepts `encrypt`, `trust_server_certificate` and `authentication`.
+
+On macOS, version 1.19 of the driver can end the whole process when several threads send texts of more
+than 4,000 characters at the same time. Run a worker with such payloads or results in a Linux
+container.
 
 Turn on row versions for the database, as Azure SQL does by default. Fairlane never changes the
 setting itself:
@@ -146,6 +181,9 @@ Workers in other processes then start new jobs without waiting for a poll. The c
 Redis is down, workers [go on polling](operations.md#troubleshooting).
 
 Processes that share a queue need the same `redis_namespace`.
+
+A Redis user with limited rights needs `PUBLISH`, `SUBSCRIBE` and `PING`, and the channel
+`fairlane:default:work`, where `default` is the namespace.
 
 ## Secrets and trust
 

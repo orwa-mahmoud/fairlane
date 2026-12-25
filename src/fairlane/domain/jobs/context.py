@@ -7,7 +7,7 @@ from typing import Any, Protocol, cast
 
 from fairlane.domain.jobs.codec import JsonInput
 from fairlane.domain.jobs.entities import Job, Progress, validate_name
-from fairlane.domain.jobs.operations import Access, Operation, require_plain
+from fairlane.domain.jobs.operations import Access, Operation, require_plain, require_registered
 from fairlane.domain.jobs.ports import Step
 from fairlane.errors import (
     ConfigurationError,
@@ -37,7 +37,7 @@ class WorkerServices(Protocol):
         keywords: Mapping[str, object],
     ) -> ResultT: ...
 
-    def without_cpu(self, job_id: str) -> AbstractAsyncContextManager[None]: ...
+    def without_cpu(self, job: Job) -> AbstractAsyncContextManager[None]: ...
 
     async def step(self, job: Job, name: str) -> Step | None: ...
 
@@ -68,10 +68,14 @@ class JobContext:
         """What the submission passed as ``correlation_id``."""
         self.scheduled_for = job.submission.due_at
         """The due time that was asked for. For a recurring job, the run this job stands for."""
-        self.unconfirmed_effect: str | None = None
-        """The unrepeatable step that has started and is not known to have ended."""
+        self._unconfirmed: list[str] = []
         self._job = job
         self._services = services
+
+    @property
+    def unconfirmed_effect(self) -> str | None:
+        """The first unrepeatable step that has started and is not known to have ended."""
+        return self._unconfirmed[0] if self._unconfirmed else None
 
     async def read[**P, ResultT](
         self, operation: Operation[P, ResultT], *arguments: P.args, **keywords: P.kwargs
@@ -109,7 +113,7 @@ class JobContext:
 
         Memory stays reserved. Leaving the block waits until the CPU is available again.
         """
-        return self._services.without_cpu(self.job_id)
+        return self._services.without_cpu(self._job)
 
     def operation_key(self, name: str) -> str:
         """Return a key that stays the same in every attempt of this job.
@@ -134,20 +138,21 @@ class JobContext:
         if saved is not None and saved.done:
             return cast("ResultT", json.loads(saved.result or "null"))
         if saved is not None:
-            self.unconfirmed_effect = name
+            self._unconfirmed.append(name)
             raise UncertainOutcomeError(f"An earlier attempt stopped during step {name!r}.")
         if not repeatable:
             await self._services.start_step(self._job, name)
-            self.unconfirmed_effect = name
+            self._unconfirmed.append(name)
         try:
             value = await action()
         except EffectNotAppliedError:
             if not repeatable:
                 await self._services.clear_step(self._job, name)
-                self.unconfirmed_effect = None
+                self._unconfirmed.remove(name)
             raise
         await self._services.finish_step(self._job, name, _json(name, value))
-        self.unconfirmed_effect = None
+        if not repeatable:
+            self._unconfirmed.remove(name)
         return value
 
     async def _operate[ResultT](
@@ -159,6 +164,7 @@ class JobContext:
         *,
         ends: bool = False,
     ) -> ResultT:
+        require_registered(operation)
         if operation.access is not access:
             raise ConfigurationError(
                 f"{operation.name!r} is a {operation.access} operation. "
@@ -248,10 +254,17 @@ class ComputeContext:
 
 def _json(name: str, value: JsonInput) -> str:
     """Encode a step's result, refusing values that would read back differently."""
+    kind = type(value).__qualname__
+    refused = OperationResultError(
+        name,
+        kind,
+        explanation=f"Step {name!r} returned a {kind} that cannot be stored for later attempts. "
+        "Return text, numbers, booleans, lists, dictionaries with text keys, or None.",
+    )
     try:
         text = json.dumps(value, allow_nan=False)
     except (TypeError, ValueError) as exc:
-        raise OperationResultError(name, type(value).__qualname__) from exc
+        raise refused from exc
     if json.loads(text) != value:
-        raise OperationResultError(name, type(value).__qualname__)
+        raise refused
     return text

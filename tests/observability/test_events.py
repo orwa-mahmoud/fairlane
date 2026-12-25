@@ -2,7 +2,7 @@
 
 import asyncio
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 
 import pytest
 import pytest_asyncio
@@ -14,7 +14,7 @@ from fairlane.domain.jobs.entities import JobEvent, Lane
 from fairlane.errors import JobFailedError
 from support.databases import Database
 from support.jobs import Message
-from support.workers import finished, own
+from support.workers import eventually, finished, own, running
 
 
 @pytest_asyncio.fixture
@@ -71,6 +71,49 @@ async def test_metrics_count_outcomes_without_identifying_anyone(client: Client)
     assert "request-7" not in text
 
 
+async def test_job_that_fails_on_being_cancelled_counts_as_cancelled(client: Client) -> None:
+    """It would run again, but the database cancels it instead."""
+    jobs, started, metrics = JobRegistry(), asyncio.Event(), Metrics()
+
+    @jobs.job("send", Message, max_attempts=3)
+    async def send(context: JobContext, payload: Message) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise ConnectionError from None
+
+    async with running(client, jobs, observers=[metrics]):
+        submitted = await client.enqueue(send, Message("a"), tenant="acme")
+        async with asyncio.timeout(10):
+            await started.wait()
+        await client.cancel(submitted.job_id, tenant="acme", actor="orla")
+        assert (await finished(client, submitted.job_id)).state is JobState.CANCELLED
+    text = metrics.prometheus()
+    assert 'fairlane_attempts_total{kind="send",lane="standard",outcome="cancelled"} 1.0' in text
+    assert 'outcome="retrying"' not in text
+
+
+async def test_stopped_worker_leaves_no_wait_behind_that_would_raise_an_alarm(
+    client: Client,
+) -> None:
+    jobs, metrics = define(seconds=0.3), Metrics()
+    send = jobs.resolve("send", 1)
+    settings = own(client, jobs_at_once=2, lanes="interactive:1-2")
+    worker = Worker(client, jobs, settings=settings, name="w", observers=[metrics])
+    task = asyncio.create_task(worker.run())
+    for _ in range(3):
+        await client.enqueue(send, Message("a"), tenant="acme")
+    await eventually(lambda: 'fairlane_oldest_wait_seconds{worker="w"' in metrics.prometheus())
+    worker.stop()
+    async with asyncio.timeout(10):
+        await task
+    text = metrics.prometheus()
+    assert 'fairlane_running_jobs{worker="w"} 0.0' in text
+    assert "fairlane_oldest_wait_seconds{" not in text
+    assert "fairlane_waiting_jobs{" not in text
+
+
 async def test_events_carry_the_correlation_for_traces(client: Client) -> None:
     ended: list[AttemptEnded] = []
 
@@ -82,6 +125,19 @@ async def test_events_carry_the_correlation_for_traces(client: Client) -> None:
     (event,) = ended
     assert (event.job.correlation_id, event.outcome) == ("request-7", JobEvent.SUCCEEDED)
     assert event.duration_seconds >= 0
+
+
+async def test_plain_function_that_returns_an_awaitable_receives_events(client: Client) -> None:
+    received: list[WorkerEvent] = []
+
+    async def export(event: WorkerEvent) -> None:
+        received.append(event)
+
+    def forward(event: WorkerEvent) -> Awaitable[None]:
+        return export(event)
+
+    await run(client, define(), ["a"], forward)
+    assert any(isinstance(event, AttemptEnded) for event in received)
 
 
 async def test_stalled_exporter_stops_neither_jobs_nor_renewals(

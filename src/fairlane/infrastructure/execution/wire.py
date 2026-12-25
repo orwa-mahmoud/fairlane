@@ -30,7 +30,8 @@ _COLLECTIONS: Final[dict[str, type]] = {
 
 
 def dumps(value: object, *, max_bytes: int) -> bytes:
-    data = json.dumps(_encode(value), separators=(",", ":")).encode()
+    text = json.dumps(_encode(value), separators=(",", ":"), ensure_ascii=False)
+    data = text.encode(errors="surrogatepass")  # As json.loads reads it.
     if len(data) > max_bytes:
         raise PayloadTooLargeError(len(data), max_bytes)
     return data
@@ -53,7 +54,15 @@ def _encode(value: object) -> object:
         return {_TAG: "dict", "value": [_encode(list(pair)) for pair in value.items()]}
     if isinstance(value, (tuple, set, frozenset)) and kind.__name__ in _COLLECTIONS:
         return {_TAG: kind.__name__, "value": [_encode(member) for member in value]}
-    raise OperationResultError("between a compute job and its worker", kind.__qualname__)
+    raise OperationResultError(
+        "between a compute job and its worker",
+        kind.__qualname__,
+        explanation=(
+            f"{kind.__qualname__!r} cannot pass between a compute job and its worker. Its "
+            "operations take and return plain values, lists, tuples, sets and dictionaries. "
+            "Pass the fields of a dataclass and the value of an enum."
+        ),
+    )
 
 
 def _decode(value: Any) -> Any:

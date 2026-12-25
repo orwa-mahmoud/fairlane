@@ -3,17 +3,17 @@
 import inspect
 from collections.abc import Awaitable, Callable, Collection, Coroutine
 from dataclasses import dataclass, field, is_dataclass
-from typing import Any, Concatenate, cast, get_type_hints, overload
+from typing import Any, Concatenate, cast, overload
 
 from fairlane._numbers import is_positive
-from fairlane.domain.jobs.codec import Codec
+from fairlane.domain.jobs.codec import Codec, type_hints
 from fairlane.domain.jobs.context import ComputeContext, JobContext
 from fairlane.domain.jobs.entities import JobSubmission, Lane, Profile
 from fairlane.domain.jobs.operations import Access, Operation
 from fairlane.domain.jobs.policies import RetryPolicy
 from fairlane.domain.scheduling.capacity import Capacity
 from fairlane.domain.scheduling.resources import Resources
-from fairlane.errors import ConfigurationError, UnknownJobError
+from fairlane.errors import ConfigurationError, InvalidJobError, UnknownJobError
 
 type AsyncHandler[PayloadT, ResultT] = Callable[[JobContext, PayloadT], Awaitable[ResultT]]
 type ComputeHandler[PayloadT, ResultT] = Callable[[ComputeContext, PayloadT], ResultT]
@@ -48,7 +48,9 @@ class JobOptions:
     retry: RetryPolicy
     """How long to wait between attempts."""
     timeout_seconds: float | None
-    """The longest one attempt may take. None sets no limit."""
+    """The longest a handler may take in one attempt. None sets no limit.
+
+    The start of a child process is not part of it."""
 
     @property
     def demand(self) -> Resources:
@@ -170,7 +172,9 @@ class JobRegistry:
             raise ConfigurationError(f"The payload of job {kind!r} must be a dataclass.")
         if (kind, version) in self._kinds:
             raise _already_registered(options)
-        described: JobKind[PayloadT] = JobKind(options=options, payloads=Codec(payload))
+        described: JobKind[PayloadT] = JobKind(
+            options=options, payloads=_codec("payload", options, payload)
+        )
         self._kinds[kind, version] = described
         return described
 
@@ -282,16 +286,17 @@ class Registration[PayloadT]:
                 f"Job {options.kind!r} needs an async handler for the io profile "
                 "and a plain function for the compute profile."
             )
-        hints = get_type_hints(handler)
+        hints = type_hints(handler)
         if "return" not in hints:
             raise ConfigurationError(
                 f"The handler of job {options.kind!r} must declare its return type."
             )
+        _require_two_parameters(handler, options)
         definition: JobDefinition[PayloadT, Any] = JobDefinition(
             options=options,
             handler=handler,
             payloads=self._kind.payloads,
-            results=Codec(hints["return"]),
+            results=_codec("result", options, hints["return"]),
         )
         self._registry.add(definition, to=self._kind)
         return definition
@@ -323,6 +328,26 @@ class OperationRegistration:
         return operation
 
 
+def _codec[T](part: str, options: JobOptions, value_type: type[T] | None) -> Codec[T]:
+    """Return the codec of a job's payload or result, and name both when there is none."""
+    try:
+        return Codec(value_type)
+    except ConfigurationError as exc:
+        raise ConfigurationError(f"The {part} of job {options.kind!r} does not fit: {exc}") from exc
+
+
+def _require_two_parameters(handler: Callable[..., Any], options: JobOptions) -> None:
+    """Refuse a handler that no worker could call, before any job depends on it."""
+    if hasattr(handler, "__signature__"):  # It advertises one, and may take other parameters.
+        return
+    try:
+        inspect.signature(handler, follow_wrapped=False).bind("context", "payload")
+    except TypeError as exc:
+        raise ConfigurationError(
+            f"The handler of job {options.kind!r} must take (context, payload): {exc}."
+        ) from exc
+
+
 def _require_valid(options: JobOptions) -> None:
     """Refuse options that could not make a valid submission or that no worker could follow."""
     JobSubmission(
@@ -342,6 +367,16 @@ def _require_valid(options: JobOptions) -> None:
         )
     if options.timeout_seconds is not None and not is_positive(options.timeout_seconds):
         raise ConfigurationError(f"Job {options.kind!r} needs a timeout greater than zero.")
+
+
+def require_kind(job: object) -> None:
+    """Refuse the name of a job, and a function whose decorator was forgotten."""
+    if not isinstance(job, JobKind):
+        name = getattr(job, "__name__", repr(job))
+        raise InvalidJobError(
+            f"{name} is not a registered job. Pass the function below @jobs.job(...), or what "
+            "jobs.describe(...) returned."
+        )
 
 
 def _already_registered(options: JobOptions) -> ConfigurationError:

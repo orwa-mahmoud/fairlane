@@ -20,6 +20,20 @@ def as_json(value: object) -> str:
     return json.dumps(value, indent=2, ensure_ascii=False)
 
 
+def writable(text: str, encoding: str | None) -> str:
+    """Write what an encoding lacks, such as an emoji on Windows, the way JSON escapes it."""
+    if encoding is None:  # A stream in memory takes every character.
+        return text
+    try:
+        text.encode(encoding)
+    except UnicodeEncodeError:
+        return "".join(
+            character if character.encode(encoding, "ignore") else json.dumps(character).strip('"')
+            for character in text
+        )
+    return text
+
+
 def details(document: Document) -> str:
     """One line per field that has a value."""
     shown = {name: value for name, value in document.items() if value not in (None, "", [])}
@@ -31,7 +45,7 @@ def table(documents: Sequence[Document], columns: Sequence[str]) -> str:
     """Aligned columns under their names, or a plain sentence when there is nothing."""
     if not documents:
         return "Nothing found."
-    rows = [list(columns), *([_text(doc[name]) for name in columns] for doc in documents)]
+    rows = [list(columns), *([_cell(doc[name]) for name in columns] for doc in documents)]
     widths = [max(len(row[index]) for row in rows) for index in range(len(columns))]
     return "\n".join(
         "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
@@ -75,6 +89,11 @@ def _share(amount: Resources, capacity: Capacity) -> str:
         return str(amount.tasks)
     share = max(amount.amount(d) / max(1, capacity.total.amount(d)) for d in capacity.counted)
     return f"{share:.0%}"
+
+
+def _cell(value: object) -> str:
+    """Keep a value on the one line that its row has."""
+    return " ".join(_text(value).splitlines())
 
 
 def _text(value: object) -> str:

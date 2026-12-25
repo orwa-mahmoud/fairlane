@@ -1,8 +1,9 @@
 """Retries, timeouts, cancellation and operator actions."""
 
 import asyncio
+import re
 import sqlite3
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from enum import StrEnum
 from typing import Any
 
@@ -22,12 +23,14 @@ from fairlane import (
     Settings,
     Worker,
 )
+from fairlane.domain.jobs.ports import Settlement
 from fairlane.domain.jobs.registration import JobDefinition
 from fairlane.errors import (
     EffectNotAppliedError,
     InvalidTransitionError,
     JobFailedError,
     StaleJobError,
+    StoreError,
     UncertainOutcomeError,
 )
 from support.databases import Database, SqliteDatabase
@@ -105,6 +108,33 @@ async def test_error_that_a_retry_cannot_fix_fails_at_once(client: Client) -> No
     assert (job.state, job.attempts) == (JobState.FAILED, 1)
 
 
+async def _waits_for_a_cancelled_task(context: JobContext) -> None:
+    other = asyncio.create_task(asyncio.sleep(60))
+    other.cancel()
+    await other
+
+
+async def _exits(context: JobContext) -> None:
+    raise SystemExit(2)
+
+
+@pytest.mark.parametrize(
+    ("handler", "error"),
+    [(_waits_for_a_cancelled_task, "CancelledError"), (_exits, "SystemExit")],
+)
+async def test_handler_that_stops_itself_has_failed(
+    client: Client, handler: Handler, error: str
+) -> None:
+    """It would otherwise run again for ever, or end the worker with all its jobs."""
+    jobs = JobRegistry()
+    task = define(jobs, handler, attempts=2)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts, job.outcome.error) == (JobState.FAILED, 2, error)
+    assert await events(client, job.id) == [JobEvent.RETRYING, JobEvent.FAILED]
+
+
 NOT_TEXT: Any = 429
 
 
@@ -116,6 +146,10 @@ class CardError(JobFailedError):
     pass
 
 
+class PanicError(BaseException):
+    """No Exception, as when a library that is written in another language crashes."""
+
+
 @pytest.mark.parametrize(
     ("error", "code"),
     [
@@ -123,13 +157,14 @@ class CardError(JobFailedError):
         (JobFailedError("paid by a card of 2019", code=Reason.CARD_EXPIRED), "CARD_EXPIRED"),
         (CardError("declined"), "CardError"),
         (ValueError("private"), "ValueError"),
+        (PanicError("index out of bounds"), "PanicError"),
         (JobFailedError("too long", code="x" * 201), "JobFailedError"),
         (JobFailedError("not a text", code=NOT_TEXT), "JobFailedError"),
         (UncertainOutcomeError("no answer"), ErrorCode.UNKNOWN_OUTCOME),
     ],
 )
 async def test_every_error_gives_its_job_a_code(
-    client: Client, error: Exception, code: str
+    client: Client, error: BaseException, code: str
 ) -> None:
     jobs = JobRegistry()
 
@@ -144,6 +179,72 @@ async def test_every_error_gives_its_job_a_code(
     if isinstance(error, JobFailedError):
         assert job.outcome.error == f"{type(error).__name__}: {error}"
     assert job.attempts == (1 if job.state is JobState.UNCERTAIN else 2)
+
+
+class DeclinedError(JobFailedError):
+    """Leaves out the call of ``super().__init__``, which Python allows."""
+
+    def __init__(self, card: str) -> None:
+        self.card = card
+
+
+class NamelessError(JobFailedError):
+    def __str__(self) -> str:
+        raise LookupError("no text")
+
+
+@pytest.mark.parametrize(
+    ("error", "note"),
+    [
+        (DeclinedError("4242"), "DeclinedError: 4242"),
+        (NamelessError("x"), "NamelessError: The error could not be turned into text."),
+    ],
+)
+async def test_an_error_class_with_a_mistake_ends_the_attempt(
+    client: Client, error: JobFailedError, note: str
+) -> None:
+    jobs = JobRegistry()
+
+    async def handler(context: JobContext) -> None:
+        raise error
+
+    task = define(jobs, handler, attempts=1)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.outcome.error) == (JobState.FAILED, note)
+    assert job.outcome.error_code == type(error).__name__
+
+
+@pytest.mark.parametrize(
+    ("raised", "state", "attempts", "note"),
+    [
+        (JobFailedError("no such customer", retry=False), JobState.FAILED, 1, "no such customer"),
+        (UncertainOutcomeError("no answer"), JobState.UNCERTAIN, 1, "no answer"),
+        (JobFailedError("rate limited"), JobState.FAILED, 2, "rate limited"),
+    ],
+)
+async def test_error_of_a_task_group_keeps_what_it_says_about_the_job(
+    client: Client, raised: Exception, state: JobState, attempts: int, note: str
+) -> None:
+    jobs = JobRegistry()
+
+    async def fail(error: Exception) -> None:
+        raise error
+
+    async def handler(context: JobContext) -> None:
+        async with asyncio.TaskGroup() as outer:
+            outer.create_task(fail(ValueError("private")))
+            async with asyncio.TaskGroup() as inner:
+                inner.create_task(fail(raised))
+
+    task = define(jobs, handler, attempts=2)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (state, attempts)
+    assert job.outcome.error is not None
+    assert note in job.outcome.error
 
 
 async def test_job_that_succeeds_after_an_error_has_no_code(client: Client) -> None:
@@ -173,6 +274,88 @@ async def test_last_attempt_that_reaches_the_time_limit_has_its_code(client: Cli
         job = await finished(client, submitted.job_id)
     assert (job.state, job.attempts) == (JobState.FAILED, 2)
     assert job.outcome.error_code == ErrorCode.TIMED_OUT
+
+
+@pytest.mark.parametrize("stop", ["cancel", "shutdown", "time limit"])
+async def test_a_stopped_job_ends_the_same_when_its_handler_fails_to_clean_up(
+    client: Client, stop: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    jobs = JobRegistry()
+    started = asyncio.Event()
+
+    async def handler(context: JobContext) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            raise RuntimeError("the connection was closed already")
+
+    task = define(jobs, handler, attempts=1, timeout=0.05 if stop == "time limit" else None)
+    submitted = await client.enqueue(task, Message("a"), tenant="acme")
+    async with running(client, jobs, drain_seconds=0.05):
+        await asyncio.wait_for(started.wait(), 10)
+        if stop == "cancel":
+            await client.cancel(submitted.job_id, tenant="acme", actor="orla")
+        if stop != "shutdown":
+            await finished(client, submitted.job_id)
+    job = await client.get(submitted.job_id, tenant="acme")
+    assert job is not None
+    assert (job.state, job.attempts, job.outcome.error_code) == {
+        "cancel": (JobState.CANCELLED, 1, None),
+        "shutdown": (JobState.WAITING, 0, None),
+        "time limit": (JobState.FAILED, 1, ErrorCode.TIMED_OUT),
+    }[stop]
+    assert "the connection was closed already" in caplog.text
+
+
+@pytest.mark.parametrize("goes_on", [False, True])
+async def test_a_task_group_that_fails_is_no_stop(client: Client, goes_on: bool) -> None:
+    """A task group cancels the task that waits for it, and Python 3.12 does not take that back."""
+    jobs = JobRegistry()
+
+    async def fail() -> None:
+        raise ValueError("no such customer")
+
+    async def handler(context: JobContext) -> None:
+        try:
+            async with asyncio.TaskGroup() as group:
+                group.create_task(fail())
+        except* ValueError:
+            if not goes_on:
+                raise
+        await asyncio.Event().wait()
+
+    task = define(jobs, handler, attempts=2, timeout=0.1)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.FAILED, 2)
+    assert job.outcome.error_code == (ErrorCode.TIMED_OUT if goes_on else "ExceptionGroup")
+
+
+@pytest.mark.parametrize("stop", ["shutdown", "time limit"])
+async def test_a_handler_that_is_stopped_can_still_say_what_becomes_of_its_job(
+    client: Client, stop: str
+) -> None:
+    jobs = JobRegistry()
+    started = asyncio.Event()
+
+    async def handler(context: JobContext) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise JobFailedError("half of it was sent", code="HALF_SENT", retry=False) from None
+
+    task = define(jobs, handler, timeout=0.05 if stop == "time limit" else None)
+    submitted = await client.enqueue(task, Message("a"), tenant="acme")
+    async with running(client, jobs, drain_seconds=0.05):
+        await asyncio.wait_for(started.wait(), 10)
+        if stop != "shutdown":
+            await finished(client, submitted.job_id)
+    job = await client.get(submitted.job_id, tenant="acme")
+    assert job is not None
+    assert (job.state, job.outcome.error_code) == (JobState.FAILED, "HALF_SENT")
 
 
 class UnreadableError(Exception):
@@ -283,6 +466,68 @@ async def test_failed_send_is_retried_only_when_it_certainly_did_not_happen(
             await client.retry(job, actor="orla")
         resolved = await client.resolve(job, Resolution.SUCCEEDED, actor="orla")
     assert resolved.state is JobState.SUCCEEDED
+    assert (resolved.outcome.error, resolved.outcome.error_code) == (None, None)
+
+
+async def test_send_that_broke_off_is_uncertain_beside_one_that_worked(client: Client) -> None:
+    jobs = JobRegistry()
+    sending, text_sent = asyncio.Event(), asyncio.Event()
+
+    async def send_mail() -> None:
+        sending.set()
+        await text_sent.wait()
+        raise ConnectionResetError
+
+    async def send_text() -> None: ...
+
+    async def handler(context: JobContext) -> None:
+        mail = asyncio.create_task(context.step("mail", send_mail, repeatable=False))
+        await sending.wait()
+        await context.step("text", send_text, repeatable=False)
+        text_sent.set()
+        await mail
+
+    task = define(jobs, handler, attempts=1)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert job.state is JobState.UNCERTAIN
+    assert job.outcome.error is not None
+    assert "'mail'" in job.outcome.error
+
+
+@pytest.mark.parametrize("stopped_by", ["shutdown", "cancellation", "timeout"])
+async def test_attempt_stopped_during_a_send_waits_for_an_operator(
+    client: Client, stopped_by: str
+) -> None:
+    jobs = JobRegistry()
+    sending = asyncio.Event()
+    sent: list[int] = []
+
+    async def handler(context: JobContext) -> None:
+        async def send() -> None:
+            sent.append(context.attempt)
+            sending.set()
+            await asyncio.Event().wait()
+
+        await context.step("send", send, repeatable=False)
+
+    task = define(jobs, handler, timeout=0.05 if stopped_by == "timeout" else None)
+    submitted = await client.enqueue(task, Message("a"), tenant="acme")
+    async with running(client, jobs, drain_seconds=0.05):
+        await sending.wait()
+        if stopped_by == "cancellation":
+            await client.cancel(submitted.job_id, tenant="acme", actor="orla")
+        if stopped_by != "shutdown":
+            await finished(client, submitted.job_id)
+    job = await client.get(submitted.job_id, tenant="acme")
+    assert job is not None
+    assert (job.state, job.outcome.error_code) == (JobState.UNCERTAIN, ErrorCode.UNKNOWN_OUTCOME)
+    assert "'send'" in (job.outcome.error or "")
+    async with running(client, jobs):
+        await client.resolve(job, Resolution.CONTINUE, actor="orla")
+        assert (await finished(client, job.id)).state is JobState.SUCCEEDED
+    assert sent == [1]
 
 
 async def test_finished_step_is_not_repeated_by_a_later_attempt(client: Client) -> None:
@@ -306,6 +551,29 @@ async def test_finished_step_is_not_repeated_by_a_later_attempt(client: Client) 
         await finished(client, submitted.job_id)
     assert downloads == 1
     assert seen == [{"path": "/reports/7"}] * 2
+
+
+async def test_step_whose_result_cannot_be_stored_is_explained(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    jobs = JobRegistry()
+
+    async def send() -> Any:
+        return Response()
+
+    class Response:
+        """What a mail library returns."""
+
+    async def handler(context: JobContext) -> None:
+        await context.step("send", send, repeatable=False)
+
+    task = define(jobs, handler)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert job.state is JobState.UNCERTAIN
+    assert re.search("Step 'send' returned .*Response", caplog.text)
+    assert "Database operation" not in caplog.text
 
 
 async def test_cancelling_is_confirmed_only_after_the_handler_stops(client: Client) -> None:
@@ -431,6 +699,38 @@ async def test_outcome_survives_a_short_database_outage(
     assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
 
 
+async def test_work_that_ended_is_not_repeated_when_its_worker_stops_during_an_outage(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = JobRegistry()
+    settle = client.store.settle
+    refusals = 0
+    draining = True
+
+    async def handler(context: JobContext) -> None: ...
+
+    async def refuse(endings: Sequence[tuple[Job, Settlement]]) -> Mapping[str, JobState]:
+        nonlocal refusals
+        if draining:
+            refusals += 1
+            raise StoreError("The database cannot be reached.")
+        return await settle(endings)
+
+    monkeypatch.setattr(client.store, "settle", refuse)
+    submitted = await client.enqueue(define(jobs, handler), Message("a"), tenant="acme")
+    worker = Worker(client, jobs, settings=own(client, lease_seconds=30.0))
+    run = asyncio.create_task(worker.run())
+    await eventually(lambda: refusals > 1)
+    run.cancel()  # As the end of the drain time does.
+    await asyncio.sleep(0)
+    draining = False
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    job = await client.get(submitted.job_id, tenant="acme")
+    assert job is not None
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
+
+
 @pytest.mark.engine("sqlite")
 async def test_worker_stops_a_job_it_can_no_longer_prove_it_owns(
     client: Client, database: SqliteDatabase
@@ -461,7 +761,69 @@ async def test_worker_stops_a_job_it_can_no_longer_prove_it_owns(
     assert await events(client, job.id) == [JobEvent.LEASE_LOST, JobEvent.SUCCEEDED]
 
 
+async def test_leases_outlive_two_renewals_that_fail(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    renew = client.store.renew
+    renewals = 0
+    renewed = asyncio.Event()
+
+    async def fail_twice(*arguments: Any, **keywords: Any) -> Mapping[str, Job]:
+        nonlocal renewals
+        renewals += 1
+        if renewals <= 2:
+            raise StoreError("the database is away")
+        kept = await renew(*arguments, **keywords)
+        renewed.set()
+        return kept
+
+    async def handler(context: JobContext) -> None:
+        await renewed.wait()
+
+    monkeypatch.setattr(client.store, "renew", fail_twice)
+    jobs = JobRegistry()
+    task = define(jobs, handler)
+    async with running(client, jobs, lease_seconds=1.5):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
+
+
+@pytest.mark.parametrize("wait", [float("nan"), float("inf"), 1.7e12, "30"])
+async def test_wait_that_is_no_time_leaves_the_next_attempt_to_the_retry_policy(
+    client: Client, wait: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def handler(context: JobContext) -> None:
+        if context.attempt == 1:
+            raise JobFailedError("rate limited", retry_after_seconds=wait)
+
+    jobs = JobRegistry()
+    task = define(jobs, handler)
+    async with running(client, jobs):
+        submitted = await client.enqueue(task, Message("a"), tenant="acme")
+        job = await finished(client, submitted.job_id)
+    assert (job.state, job.attempts) == (JobState.SUCCEEDED, 2)
+    assert repr(wait) in caplog.text
+
+
 def test_backoff_grows_to_its_cap_and_spreads() -> None:
     policy = RetryPolicy(first_delay_seconds=2, multiplier=3, longest_delay_seconds=60)
     assert [policy.delay(attempt, spread=0) for attempt in (1, 2, 3, 4, 500)] == [2, 6, 18, 54, 60]
     assert policy.delay(2, spread=1) == 3
+
+
+@pytest.mark.parametrize(
+    ("first", "multiplier", "attempt", "wait"),
+    [
+        (1, 1e6, 60, 300),  # Grown beyond what a float holds.
+        (1, float("inf"), 2, 300),
+        (0, 1e6, 60, 0),
+        (0, float("inf"), 2, 0),
+        (1, 1.01, 600, 300),  # A slow growth reaches the cap too.
+    ],
+)
+def test_backoff_holds_its_cap_after_many_attempts(
+    first: float, multiplier: float, attempt: int, wait: float
+) -> None:
+    policy = RetryPolicy(first_delay_seconds=first, multiplier=multiplier)
+    assert policy.delay(attempt, spread=0) == wait

@@ -36,10 +36,10 @@ _CLOSEST_FIRST: Final = (
 
 _MEANING: Final = {
     WaitReason.QUEUED: "Nothing prevents it. Work whose turn comes first starts before it.",
-    WaitReason.TENANT_LIMIT: "Its tenant already runs as much as it may.",
-    WaitReason.OVER_TENANT_LIMIT: "It can never start, because it alone needs more than its tenant "
-    "may use. Raise the limit of the tenant or cancel the job.",
-    WaitReason.TENANT_RULE_FAILED: "The rule of its tenant could not be read. "
+    WaitReason.TENANT_LIMIT: "The limit of {tenant} is reached.",
+    WaitReason.OVER_TENANT_LIMIT: "It can never start, because it alone needs more than {tenant} "
+    "may use. Raise that limit or cancel the job.",
+    WaitReason.TENANT_RULE_FAILED: "The rule of {tenant} could not be read. "
     "The log of the worker has the error.",
     WaitReason.BUSY: "Every worker that could run it is full.",
     WaitReason.PROTECTED: "The room that is free is kept for other lanes than {lane}.",
@@ -82,19 +82,21 @@ class Explanation:
 def explain(
     job: Job,
     *,
+    is_due: bool,
     blocker: Job | None,
     workers: Sequence[WorkerReport],
     tenant_running: Mapping[str, Resources],
 ) -> Explanation:
     """Explain a job from the stored facts and the latest reports of live workers.
 
+    A job whose time has come waits like any other, also before a worker has seen that it is due.
     ``tenant_running`` is what the running jobs of its tenant count, by lane.
     """
-    if job.state in DELAYED:
+    if job.state in DELAYED and not is_due:
         return _because(job, WaitReason.DELAYED, starts_after=job.due_at)
     if job.worker_lost_at is not None:
         return _because(job, WaitReason.WORKER_LOST)
-    if job.state is not JobState.WAITING:
+    if job.state not in (JobState.WAITING, *DELAYED):
         summary = f"The job is {job.state}."
         return Explanation(state=job.state, reason=None, summary=summary)
     if blocker is not None:
@@ -145,10 +147,11 @@ def _because(
     starts_after: datetime | None = None,
     blocked_by: str | None = None,
 ) -> Explanation:
+    tenant = "the work without a tenant" if job.submission.tenant is None else "its tenant"
     return Explanation(
         state=job.state,
         reason=reason,
-        summary=_MEANING[reason].format(lane=job.submission.lane),
+        summary=_MEANING[reason].format(lane=job.submission.lane, tenant=tenant),
         short_of=short_of,
         starts_after=starts_after,
         blocked_by=blocked_by,

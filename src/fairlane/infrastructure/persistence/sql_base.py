@@ -18,7 +18,7 @@ from fairlane import _jitter
 from fairlane.domain.jobs.entities import All, validate_tenant
 from fairlane.domain.jobs.ports import Clock
 from fairlane.domain.scheduling.resources import Resources
-from fairlane.errors import StoreConflictError
+from fairlane.errors import SchemaError, StoreConflictError, StoreError
 from fairlane.infrastructure.persistence.schema import from_micros, to_micros
 
 type Row = Mapping[str, Any]
@@ -33,6 +33,17 @@ KEY_WAIT_SECONDS: Final = 0.05
 
 It is for databases that cannot tell a key that is being saved from a lock held for a moment.
 """
+
+
+class MissingTablesError(SchemaError):
+    """A statement named a table or a column that the database does not have."""
+
+    def __init__(self) -> None:
+        StoreError.__init__(
+            self,
+            "The database does not have the tables that this release needs. "
+            "Run 'fairlane migrate' first.",
+        )
 
 
 class Unsaid(Enum):
@@ -71,6 +82,19 @@ def for_tenant[**P, T](
             return await method(*args, **kwargs)
 
     return acting
+
+
+class ReadOnlyServerError(StoreError):
+    """The server takes no writes, for example since another one took over from it.
+
+    A pool closes the connection, because the address may lead to the new server by now.
+    """
+
+    def __init__(self, database: str) -> None:
+        super().__init__(
+            f"This {database} server takes no writes. If another one took over from it, the next "
+            "connection may reach that one. Otherwise use the address of the server for writes."
+        )
 
 
 class Session(Protocol):
@@ -189,11 +213,6 @@ def only(*, tenant: str | All | None, **others: str | None) -> tuple[str, list[o
     return "".join(f" AND {name} = ?" for name in wanted), list(wanted.values())
 
 
-def starting_with(text: str) -> str:
-    """Return the pattern for ``LIKE ? ESCAPE '!'`` that finds texts with this beginning."""
-    return "".join(f"!{sign}" if sign in "!%_[" else sign for sign in text) + "%"
-
-
 def tenant_name(value: str) -> str | None:
     """Read the tenant column."""
     return None if value == NO_TENANT else value
@@ -213,6 +232,15 @@ def demand(row: Row) -> Resources:
         memory_mib=row["memory_mib"],
         processes=row["processes"],
     )
+
+
+def padded(job_ids: Sequence[str]) -> tuple[str, ...]:
+    """Fill an ``IN (?)`` list up to a power of two, so that groups share a few statements.
+
+    A database plans every statement text anew. A repeated id changes nothing.
+    """
+    size = 1 << (len(job_ids) - 1).bit_length()
+    return (*job_ids, *[job_ids[-1]] * (size - len(job_ids)))
 
 
 async def repeated[T](

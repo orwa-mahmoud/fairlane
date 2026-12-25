@@ -3,9 +3,13 @@
 import asyncio
 from typing import Any
 
+import pytest
+
 from fairlane import ALL, Cleanup, Retention
 from fairlane.domain.jobs.entities import Job, JobState, JobSubmission
 from fairlane.domain.jobs.ports import JobStore, OperatorAction, Settlement, Submitted
+from fairlane.domain.jobs.retention import LONGEST_DAYS
+from fairlane.errors import ConfigurationError
 from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import Database
@@ -56,6 +60,16 @@ async def test_each_kind_of_row_has_its_own_age(store: JobStore, clock: ManualCl
             replay = await add(store, "done")
             assert (replay.replayed, replay.job_id) == (True, done.job_id)
     assert not (await add(store, "done")).replayed
+
+
+async def test_largest_age_deletes_nothing_and_a_larger_one_is_refused(store: JobStore) -> None:
+    await end(store, await add(store, "done"), JobState.SUCCEEDED)
+    days = LONGEST_DAYS
+    retention = Retention(succeeded_days=days, failed_days=days, history_days=days, key_days=days)
+    assert await store.preview_cleanup(retention, tenant=ALL) == NOTHING
+    assert await store.clean_up(retention, tenant=ALL) == NOTHING
+    with pytest.raises(ConfigurationError, match=f"succeeded_days.* to {LONGEST_DAYS}"):
+        Retention(succeeded_days=LONGEST_DAYS + 1)
 
 
 async def test_unfinished_and_uncertain_work_is_never_deleted(

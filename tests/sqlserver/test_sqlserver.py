@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 import pytest_asyncio
@@ -128,6 +129,23 @@ async def test_lost_connection_is_replaced_without_an_open_transaction(
         assert await client.get(submitted.job_id, tenant="acme") is not None
 
 
+async def test_server_gets_every_text_as_unicode(
+    client: Client, database: SqlServerDatabase
+) -> None:
+    """The driver converts other texts itself, and on macOS two threads at once end the process."""
+    await client.enqueue(reply, Message("a" * 5000), tenant="acme")
+    texts = await database.rows(
+        "SELECT sent.text FROM sys.dm_exec_cached_plans AS plans"
+        " CROSS APPLY sys.dm_exec_sql_text(plans.plan_handle) AS sent"
+        " CROSS APPLY sys.dm_exec_plan_attributes(plans.plan_handle) AS used"
+        " WHERE used.attribute = 'dbid' AND used.value = DB_ID()"
+        " AND sent.text LIKE '(%INSERT INTO fairlane_jobs%'"
+    )
+    declared = [text.partition("INSERT")[0] for (text,) in texts]
+    assert any("nvarchar(max)" in types for types in declared)
+    assert not [types for types in declared if " varchar" in types]
+
+
 async def test_one_commit_ends_a_pooled_transaction(
     database: SqlServerDatabase, pool: SqlServerPool
 ) -> None:
@@ -194,3 +212,51 @@ async def test_strict_isolation_of_a_caller_does_not_lock_a_running_job(
         assert set(await client.store.renew(list(held.values()), lease_seconds=60)) == set(held)
         await transaction.rollback()
         await transaction.close()
+
+
+@pytest.mark.parametrize("row_versions", [True, False])
+async def test_applications_that_store_their_schedules_at_once_do_not_lock_each_other(
+    database: SqlServerDatabase, row_versions: bool
+) -> None:
+    await database.keep_row_versions(row_versions)
+    # Shorter than the time after which the server itself ends a deadlock.
+    settings = Settings(pool_size=6, database_wait_seconds=2)
+    names = [f"report-{number}" for number in range(5)]
+    async with Client.connect(database.url, settings=settings) as client:
+        await client.migrate()
+        for hour in range(4):
+            await asyncio.gather(
+                *(
+                    client.schedule(
+                        reply,
+                        Message("a"),
+                        name=name,
+                        tenant="acme",
+                        rule=f"0 {hour} * * *",
+                        zone="UTC",
+                    )
+                    for name in names
+                )
+            )
+            await asyncio.gather(
+                *(
+                    client.change_schedule(name, tenant="acme", rule=f"30 {hour} * * *", zone="UTC")
+                    for name in names
+                )
+            )
+        assert [stored.schedule.name for stored in await client.schedules(tenant="acme")] == names
+
+
+@pytest.mark.parametrize("wrong", ["password", "database"])
+async def test_refused_connection_says_what_to_check_in_the_url(
+    database: SqlServerDatabase, wrong: str
+) -> None:
+    parts = urlsplit(database.url)
+    host = parts.netloc.rpartition("@")[2]
+    changed = {
+        "password": parts._replace(netloc=f"nobody:wrong@{host}"),
+        "database": parts._replace(path="/fairlane_no_such_database"),
+    }[wrong]
+    async with Client.connect(changed.geturl()) as client:
+        with pytest.raises(StoreError, match=f"Check the user.*{wrong}"):
+            await client.jobs()

@@ -3,7 +3,7 @@
 import threading
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Final
 
 from fairlane.domain.events import (
@@ -21,6 +21,7 @@ MOST_KINDS: Final = 100
 OTHER: Final = "other"
 
 type Labels = tuple[tuple[str, str], ...]
+type Values = Sequence[tuple[Labels, float]]
 
 
 class _Histogram:
@@ -93,106 +94,69 @@ class Metrics:
             yield f"# TYPE {name} histogram"
             for labels, histogram in histograms.items():
                 yield from _histogram_lines(name, labels, histogram)
-        for name, kind, values in self._worker_metrics():
+        for name, (kind, values_of) in _WORKER_METRICS.items():
             yield f"# TYPE {name} {kind}"
-            for labels, value in values:
-                yield _line(name, labels, value)
-
-    def _worker_metrics(self) -> Iterator[tuple[str, str, list[tuple[Labels, float]]]]:
-        samples = [((("worker", name),), sample) for name, sample in self._samples.items()]
-        yield (
-            "fairlane_worker_info",
-            "gauge",
-            [((*w, ("mode", s.capacity.mode.value)), 1) for w, s in samples],
-        )
-        yield "fairlane_running_jobs", "gauge", [(w, s.running) for w, s in samples]
-        yield (
-            "fairlane_reserved",
-            "gauge",
-            [
-                each
-                for w, s in samples
-                for lane, amount in s.used.items()
-                for each in _amounts((*w, ("lane", lane)), amount, s.capacity)
-            ],
-        )
-        yield (
-            "fairlane_capacity",
-            "gauge",
-            [each for w, s in samples for each in _amounts(w, s.capacity.total, s.capacity)],
-        )
-        yield (
-            "fairlane_lane_kept",
-            "gauge",
-            [
-                each
-                for w, s in samples
-                for lane, room in s.capacity.lanes.items()
-                for each in _amounts((*w, ("lane", lane)), room.kept, s.capacity)
-            ],
-        )
-        yield (
-            "fairlane_lane_most",
-            "gauge",
-            [
-                each
-                for w, s in samples
-                for lane in s.capacity.lanes
-                for each in _amounts((*w, ("lane", lane)), s.capacity.obtainable(lane), s.capacity)
-            ],
-        )
-        yield (
-            "fairlane_compute_reserved",
-            "gauge",
-            [each for w, s in samples for each in _amounts(w, s.used_by_compute, s.capacity)],
-        )
-        yield (
-            "fairlane_compute_most",
-            "gauge",
-            [
-                each
-                for w, s in samples
-                for each in _amounts(w, s.capacity.compute_most or s.capacity.total, s.capacity)
-            ],
-        )
-        yield (
-            "fairlane_waiting_jobs",
-            "gauge",
-            [
-                ((*w, ("lane", lane), ("reason", reason.value)), count)
-                for w, s in samples
-                for (lane, reason), count in s.waiting.items()
-            ],
-        )
-        yield (
-            "fairlane_oldest_wait_seconds",
-            "gauge",
-            [
-                ((*w, ("lane", lane)), age)
-                for w, s in samples
-                for lane, age in s.oldest_wait_seconds.items()
-            ],
-        )
-        yield "fairlane_pool_size", "gauge", [(w, s.pool.size) for w, s in samples]
-        yield "fairlane_pool_in_use", "gauge", [(w, s.pool.in_use) for w, s in samples]
-        yield "fairlane_pool_waiting", "gauge", [(w, s.pool.waiting) for w, s in samples]
-        yield "fairlane_pool_lent_total", "counter", [(w, s.pool.lent) for w, s in samples]
-        yield (
-            "fairlane_pool_lent_seconds_total",
-            "counter",
-            [(w, s.pool.lent_seconds) for w, s in samples],
-        )
-        yield "fairlane_wakeups_degraded", "gauge", [(w, s.wakeups_degraded) for w, s in samples]
-        yield (
-            "fairlane_events_dropped_total",
-            "counter",
-            [(w, s.events_dropped) for w, s in samples],
-        )
+            for worker, sample in self._samples.items():
+                for labels, value in values_of(sample):
+                    yield _line(name, (("worker", worker), *labels), value)
 
 
-def _amounts(labels: Labels, amount: Resources, capacity: Capacity) -> list[tuple[Labels, float]]:
+def _amounts(amount: Resources, capacity: Capacity) -> Values:
     """Return one value for each resource that the worker's mode counts."""
-    return [((*labels, ("resource", d.value)), amount.amount(d)) for d in capacity.counted]
+    return [((("resource", d.value),), amount.amount(d)) for d in capacity.counted]
+
+
+def _in_lanes(amounts: Mapping[str, Resources], capacity: Capacity) -> Values:
+    return [
+        ((("lane", lane), *labels), value)
+        for lane, amount in amounts.items()
+        for labels, value in _amounts(amount, capacity)
+    ]
+
+
+def _lanes_kept(sample: WorkerSampled) -> Values:
+    kept = {lane: room.kept for lane, room in sample.capacity.lanes.items()}
+    return _in_lanes(kept, sample.capacity)
+
+
+def _lanes_most(sample: WorkerSampled) -> Values:
+    capacity = sample.capacity
+    return _in_lanes({lane: capacity.obtainable(lane) for lane in capacity.lanes}, capacity)
+
+
+def _waiting(sample: WorkerSampled) -> Values:
+    return [
+        ((("lane", lane), ("reason", reason.value)), count)
+        for (lane, reason), count in sample.waiting.items()
+    ]
+
+
+_WORKER_METRICS: Final[Mapping[str, tuple[str, Callable[[WorkerSampled], Values]]]] = {
+    "fairlane_worker_info": ("gauge", lambda s: [((("mode", s.capacity.mode.value),), 1)]),
+    "fairlane_running_jobs": ("gauge", lambda s: [((), s.running)]),
+    "fairlane_reserved": ("gauge", lambda s: _in_lanes(s.used, s.capacity)),
+    "fairlane_capacity": ("gauge", lambda s: _amounts(s.capacity.total, s.capacity)),
+    "fairlane_lane_kept": ("gauge", _lanes_kept),
+    "fairlane_lane_most": ("gauge", _lanes_most),
+    "fairlane_compute_reserved": ("gauge", lambda s: _amounts(s.used_by_compute, s.capacity)),
+    "fairlane_compute_most": (
+        "gauge",
+        lambda s: _amounts(s.capacity.compute_most or s.capacity.total, s.capacity),
+    ),
+    "fairlane_waiting_jobs": ("gauge", _waiting),
+    "fairlane_oldest_wait_seconds": (
+        "gauge",
+        lambda s: [((("lane", lane),), age) for lane, age in s.oldest_wait_seconds.items()],
+    ),
+    "fairlane_pool_size": ("gauge", lambda s: [((), s.pool.size)]),
+    "fairlane_pool_in_use": ("gauge", lambda s: [((), s.pool.in_use)]),
+    "fairlane_pool_waiting": ("gauge", lambda s: [((), s.pool.waiting)]),
+    "fairlane_pool_lent_total": ("counter", lambda s: [((), s.pool.lent)]),
+    "fairlane_pool_lent_seconds_total": ("counter", lambda s: [((), s.pool.lent_seconds)]),
+    "fairlane_wakeups_degraded": ("gauge", lambda s: [((), s.wakeups_degraded)]),
+    "fairlane_events_dropped_total": ("counter", lambda s: [((), s.events_dropped)]),
+}
+"""The type of each metric that a worker reports, and its values without the worker's name."""
 
 
 def _histogram_lines(name: str, labels: Labels, histogram: _Histogram) -> Iterator[str]:

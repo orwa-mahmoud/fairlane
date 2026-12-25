@@ -20,10 +20,12 @@ from fairlane import (
     Worker,
 )
 from fairlane.domain.jobs.entities import JobSubmission
+from fairlane.domain.jobs.ports import JobStore
 from fairlane.domain.scheduling.capacity import Capacity, LaneRoom, Mode
 from fairlane.domain.scheduling.resources import Dimension
 from fairlane.domain.workers import WorkerReport
 from support.claims import claim_one
+from support.clock import ManualClock
 from support.databases import Database
 from support.jobs import Message, reply
 from support.workers import finished, until
@@ -143,6 +145,18 @@ async def test_tenant_limit_is_explained_without_naming_others(client: Client) -
     assert (await client.explain(other.job_id, tenant="initech")).reason is WaitReason.QUEUED
 
 
+async def test_limit_of_work_without_a_tenant_is_explained_as_such(client: Client) -> None:
+    submitted = await client.enqueue(reply, Message("a"))
+    assert await claim_one(client.store, submitted.job_id)
+    await client.store.report_worker(
+        replace(IDLE, tenant_rule=TenantRule(jobs=1)), next_in_seconds=60
+    )
+    waiting = await client.enqueue(reply, Message("a"))
+    explanation = await client.explain(waiting.job_id)
+    assert explanation.reason is WaitReason.TENANT_LIMIT
+    assert "its tenant" not in explanation.summary.lower()
+
+
 async def test_reason_clears_once_a_large_enough_worker_starts(database: Database) -> None:
     settings = Settings(poll_seconds=0.02, report_seconds=0.05)
     small, large = (
@@ -172,3 +186,15 @@ async def test_reason_clears_once_a_large_enough_worker_starts(database: Databas
         for worker in workers:
             worker.stop()
         await asyncio.gather(*tasks)
+
+
+async def test_a_job_whose_time_has_passed_says_that_no_worker_runs(
+    store: JobStore, clock: ManualClock
+) -> None:
+    client = Client(store, Settings())
+    due_at = clock.now + timedelta(hours=1)
+    submitted = await client.enqueue(reply, Message("hi"), due_at=due_at)
+    assert (await client.explain(submitted.job_id)).reason is WaitReason.DELAYED
+    clock.advance(2 * 3600)
+    explanation = await client.explain(submitted.job_id)
+    assert (explanation.reason, explanation.starts_after) == (WaitReason.NO_WORKER, None)

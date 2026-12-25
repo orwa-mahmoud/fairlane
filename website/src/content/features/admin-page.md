@@ -27,7 +27,7 @@ Open `http://127.0.0.1:8000/` and log in as `admin`. Without a password the comm
 | `FAIRLANE_UI_DISABLED` | Actions that nobody may take, with commas between them. See [what to switch off](#can-i-switch-parts-of-it-off) |
 | `--host` | The address to listen on, `127.0.0.1` if you leave it out |
 | `--port` | The port, `8000` if you leave it out |
-| `--hide-data` | Never send what a job was given or what it returned |
+| `--hide-data` | Never send what a job was given, what it returned or the [kept messages](/docs/jobs/#retries) of its errors. The text of a `JobFailedError` and of the progress stays visible |
 | `--live` | How an open page learns of changes: `poll`, [`sse` or `off`](/features/live-updates/). It is `poll` if you leave it out |
 
 The page needs the tables, so run `fairlane migrate` first. It does not need a running worker.
@@ -125,6 +125,8 @@ fairlane ui --host 0.0.0.0 --port 8000
 ```
 
 The password travels with each request. Put a proxy with HTTPS in front of the page, as for any other login.
+Let the proxy pass the browser's `Host` header on, in nginx with `proxy_set_header Host $http_host;`. The page compares it with the
+address that a request comes from, and can refuse its own buttons otherwise.
 
 The page is a process of its own. Stopping it stops no job, and it uses the database only while someone looks.
 

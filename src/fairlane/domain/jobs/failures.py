@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from fairlane.domain.jobs.entities import MAX_KEY_LENGTH, ErrorCode, validate_name
+from fairlane.domain.jobs.policies import LONGEST_RETRY_WAIT_SECONDS
 from fairlane.errors import (
     AttemptTimeoutError,
     ConfigurationError,
@@ -60,17 +61,59 @@ def describe(error: BaseException) -> Failure:
     if isinstance(error, HandlerFailedError):
         failure: Failure = error.failure
         return failure
+    error = _deciding(error)
     name = type(error).__name__
     asked = error if isinstance(error, JobFailedError) else None
     safe = isinstance(error, _SAFE_TEXT)
     return Failure(
-        note=f"{name}: {_storable(str(error))}" if safe else name,
+        note=f"{name}: {_storable(_text(error))}" if safe else name,
         code=_code(error),
         message=None if safe else _message(error),
-        final=isinstance(error, _PERMANENT) or (asked is not None and not asked.retry),
+        final=_is_final(error),
         uncertain=isinstance(error, UncertainOutcomeError),
-        retry_after_seconds=None if asked is None else asked.retry_after_seconds,
+        retry_after_seconds=None if asked is None else _wait(asked.retry_after_seconds),
     )
+
+
+def _deciding(error: BaseException) -> BaseException:
+    """Return the error of a group, such as a ``TaskGroup`` raises, that says what follows.
+
+    A doubt about an effect comes first, then an error that no other attempt can fix, then one
+    that was raised for operators. A group without any of them stands for itself.
+    """
+    if not isinstance(error, BaseExceptionGroup):
+        return error
+    most = max(map(_deciding, error.exceptions), key=_weight)
+    return most if _weight(most) else error
+
+
+def _weight(error: BaseException) -> int:
+    if isinstance(error, UncertainOutcomeError):
+        return 3
+    return 2 if _is_final(error) else int(isinstance(error, JobFailedError))
+
+
+def _is_final(error: BaseException) -> bool:
+    if isinstance(error, JobFailedError):
+        return not error.retry
+    return isinstance(error, _PERMANENT)
+
+
+def _wait(given: object) -> float | None:
+    """Return the wait that an error asks for, or None to leave it to the job's retry policy.
+
+    A longer wait than any policy may have is a mistake, such as a date in milliseconds.
+    """
+    if given is None:
+        return None
+    if isinstance(given, int | float) and abs(given) <= LONGEST_RETRY_WAIT_SECONDS:
+        return given
+    logger.error(
+        "The wait of %r seconds before another attempt cannot be used. "
+        "The retry policy of the job decides.",
+        given,
+    )
+    return None
 
 
 def _code(error: BaseException) -> str:
@@ -91,14 +134,18 @@ def _code(error: BaseException) -> str:
 
 def _message(error: BaseException) -> str | None:
     """Return the start of an error's text, or None when it has none."""
-    try:
-        text = str(error)
-    except Exception:
-        logger.exception("An error of type %s could not be turned into text.", type(error).__name__)
-        return _UNREADABLE
+    text = _text(error)
     if len(text) > MAX_MESSAGE_LENGTH:
         text = text[: MAX_MESSAGE_LENGTH - len(_CUT)] + _CUT
     return _storable(text) or None
+
+
+def _text(error: BaseException) -> str:
+    try:
+        return str(error)
+    except Exception:
+        logger.exception("An error of type %s could not be turned into text.", type(error).__name__)
+        return _UNREADABLE
 
 
 def _storable(text: str) -> str:

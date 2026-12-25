@@ -1,7 +1,7 @@
 """Settings shared by producers, workers and the command line.
 
 A value passed in code wins over its environment variable, which wins over the default. Each
-variable is the field name in capitals after ``FAIRLANE_``.
+variable is the field name in capitals after ``FAIRLANE_``. An empty variable is not set.
 """
 
 import os
@@ -164,7 +164,7 @@ class Settings:
         values: dict[str, Any] = {}
         for each in fields(cls):
             text = source.get(_variable(each))
-            if text is not None:
+            if text and not text.isspace():  # Empty is how a container passes on no value.
                 values[each.name] = _read(each, text)
         return cls(**(values | overrides))
 
@@ -189,11 +189,12 @@ def _read(setting: Field[Any], text: str) -> str | float | bool:
     """Turn the text of a variable into the value of its setting."""
     if setting.metadata == _TEXT:
         return text
+    word = text.strip().lower()
     if setting.metadata == _SWITCH:
-        if text.lower() not in _SWITCH_WORDS:
-            raise ConfigurationError(f"{_variable(setting)} must be true or false.")
-        return _SWITCH_WORDS[text.lower()]
-    if _is_auto(setting, text.strip().lower()):
+        if word not in _SWITCH_WORDS:
+            raise ConfigurationError(f"{_variable(setting)} must be true or false, got {text!r}.")
+        return _SWITCH_WORDS[word]
+    if _is_auto(setting, word):
         return AUTO
     return _number(setting, text)
 
@@ -223,5 +224,5 @@ def _number(setting: Field[Any], text: str) -> float:
         return int(text) if _is_whole(setting) else float(text)
     except ValueError as exc:
         raise ConfigurationError(
-            f"{_variable(setting)} must be {_kind(setting)}{_or_auto(setting)}."
+            f"{_variable(setting)} must be {_kind(setting)}{_or_auto(setting)}, got {text!r}."
         ) from exc

@@ -11,7 +11,9 @@ async def send_invoice(context: JobContext, invoice: Invoice) -> str: ...
 ```
 
 When a payload changes shape, register the new one with `version=2` beside the old one. Queued jobs
-of version 1 keep running, and a worker never takes a version it has no handler for.
+of version 1 keep running, and a worker never takes a version it has no handler for. A new field with
+a default value needs no new version, but deploy the workers before the callers: a worker with the old
+class fails a job that has the field.
 
 ### Submit without the handler
 
@@ -116,6 +118,8 @@ Another transaction may have saved the same idempotency key without committing y
 waits for it to end. To go on at once instead:
 
 ```python
+from fairlane.errors import IdempotencyKeyBusyError
+
 try:
     await client.enqueue(
         confirm, Order(1), idempotency_key="order-1", connection=connection, wait_for_key=False
@@ -165,7 +169,7 @@ read it, pass the `generation` you read. `cancel` then raises `StaleJobError` an
 ```python
 job = await client.get(job_id, tenant="acme")
 ...
-await client.cancel(job.job_id, tenant="acme", generation=job.generation, actor="orla")
+await client.cancel(job.id, tenant="acme", generation=job.generation, actor="orla")
 ```
 
 ## Use the database in a handler
@@ -190,9 +194,16 @@ An exception leads to another attempt after a growing, capped delay. Change that
 `retry=RetryPolicy(...)`. To decide in the handler:
 
 ```python
+from fairlane.errors import JobFailedError
+
 raise JobFailedError("no such customer", retry=False)
 raise JobFailedError("rate limited", retry_after_seconds=60)
 ```
+
+A wait that is not a number, or is longer than 100 years, is written to the worker's log, and the
+retry policy decides.
+
+The error keeps this meaning when a task of an `asyncio.TaskGroup` raises it.
 
 The text of a `JobFailedError` is stored for operators. Other exceptions are stored by type only,
 because their text may be private. The worker's log has the full error.
@@ -291,20 +302,46 @@ the job is retried as usual.
 
 A step without `repeatable=False` is a checkpoint: later attempts reuse its result.
 
+- **Give each step of a job its own name.** A second step with the same name does not run: it returns the
+  result of the first one. In a loop, put the number or the address in the name.
+- **Return plain data or nothing** from a step: text, numbers, booleans, lists and dictionaries with text
+  keys. The response object of a mail library cannot be stored, so the job would become `uncertain`
+  although the mail was sent.
+
 Fairlane cannot detect or undo effects in other systems. It can only refuse to repeat one blindly.
+
+## Calls that block
+
+All async handlers of a worker share one event loop. A call that waits without `await`, such as
+`requests.get(...)` or `time.sleep(...)`, stops every other job of the worker. When it lasts longer
+than `FAIRLANE_LEASE_SECONDS`, the worker cannot say that it is alive, and its jobs count as lost. Use
+an async library, or run the call in a thread:
+
+```python
+answer = await asyncio.to_thread(requests.get, url, timeout=30)
+```
 
 ## CPU work
 
-Async handlers share one event loop, so a long computation in one holds up all of them. Give it the
-compute profile and it runs in a child process:
+A long computation in an async handler holds up all the others, and in a thread it still slows them
+down. Give it the compute profile and it runs in a child process:
 
 ```python
 @jobs.job("render", Report, profile=Profile.COMPUTE, lane=Lane.HEAVY)
 def render(context: ComputeContext, report: Report) -> int: ...
 ```
 
-Define compute jobs at the top level of a module that can be imported. The child gets the job's
-identity and payload, and asks its worker to run registered operations.
+Define compute jobs at the top level of a module that can be imported. Every child imports your program
+first, so start the program below `if __name__ == "__main__":`. Without that line each child would run
+all of it again. The child gets the job's
+identity and payload, and asks its worker to run registered operations. These take and return plain
+values, lists, tuples, sets and dictionaries. Pass the fields of a dataclass and the value of an enum.
+Each call may carry about as much as a payload, which is 64 KiB unless `FAIRLANE_MAX_PAYLOAD_BYTES` says
+otherwise. Read more than that in several calls. A handler may call them from several threads, and has
+to wait for its threads before it returns.
+
+`timeout_seconds` counts from the moment the handler begins. The start of the child process, which
+imports your application, is not part of it.
 
 [FAIRLANE_COMPUTE_MAX](workers.md#calculation-jobs) sets how many of these jobs run at once. On a worker
 with CPU and memory, [say what the job needs](workers.md#cpu-and-memory):

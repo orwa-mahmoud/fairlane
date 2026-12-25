@@ -1,6 +1,7 @@
 """What each command does, through the same client an application uses."""
 
 import asyncio
+import logging
 import os
 import signal
 import sys
@@ -17,6 +18,7 @@ from fairlane.configuration.settings import Settings
 from fairlane.domain.jobs.entities import ALL, All, Job, JobState, Resolution
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.jobs.retention import Retention, TenantDeletion
+from fairlane.domain.schedules.entities import StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence, preview
 from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.errors import ConfigurationError, JobNotFoundError, StaleJobError
@@ -30,7 +32,7 @@ from fairlane.sdk.documents import (
     worker_document,
 )
 from fairlane.sdk.worker import Worker
-from fairlane.ui.alone import Admin, open_socket, protected_page, web_server
+from fairlane.ui.alone import Admin, address_of, open_socket, protected_page, web_server
 from fairlane.ui.live import Live
 
 ADMIN_VARIABLES: Final = ("FAIRLANE_UI_USER", "FAIRLANE_UI_PASSWORD")
@@ -62,6 +64,13 @@ WORKER_SETTINGS = (
 )
 """The settings that the worker command takes as options, which win over the environment."""
 
+
+def chosen_settings(arguments: Namespace) -> Settings:
+    """Read the settings from the environment and the options that the command was given."""
+    given = {name: getattr(arguments, name, None) for name in WORKER_SETTINGS}
+    return Settings.load(**{name: value for name, value in given.items() if value is not None})
+
+
 type Command = Callable[[Client, Namespace], Awaitable[Answer]]
 
 
@@ -85,9 +94,7 @@ async def check(client: Client, _: Namespace) -> Answer:
 
 async def work(client: Client, arguments: Namespace) -> Answer:
     """Run a worker until the process is told to stop."""
-    given = {name: getattr(arguments, name) for name in WORKER_SETTINGS}
-    settings = Settings.load(**{name: value for name, value in given.items() if value is not None})
-    worker = Worker(client, load_registry(arguments.jobs), settings=settings, name=arguments.name)
+    worker = Worker(client, load_registry(arguments.jobs), name=arguments.name)
     running = asyncio.create_task(worker.run())
 
     def stop() -> None:
@@ -125,7 +132,7 @@ async def serve_ui(client: Client, arguments: Namespace) -> Answer:
         client.watch.end()  # The open pages would otherwise hold their connections.
 
     _on_stop_signal(stop)
-    address = f"http://{arguments.host}:{arguments.port}/"
+    address = address_of(arguments.host, listening)
     print(f"The admin page is at {address}", file=sys.stderr, flush=True)
     await server.serve(sockets=[listening])
     return Answer({"address": address, "stopped": True}, "The admin page stopped.")
@@ -207,6 +214,8 @@ async def list_jobs(client: Client, arguments: Namespace) -> Answer:
     text = output.table(shown, _columns(arguments, JOB_COLUMNS))
     if more is not None:
         text += f"\n\nMore: --before {more}"
+    if not jobs:
+        text += _left_out(arguments)
     return Answer({"jobs": documents, "next_before": more}, text)
 
 
@@ -251,6 +260,8 @@ async def list_schedules(client: Client, arguments: Namespace) -> Answer:
     stored = await client.schedules(tenant=_scope(arguments))
     documents = [schedule_document(schedule) for schedule in stored]
     text = output.table(documents, _columns(arguments, SCHEDULE_COLUMNS))
+    if not stored:
+        text += _left_out(arguments)
     return Answer({"schedules": documents}, text)
 
 
@@ -261,22 +272,19 @@ async def pause_schedule(client: Client, arguments: Namespace) -> Answer:
 
 async def resume_schedule(client: Client, arguments: Namespace) -> Answer:
     stored = await client.resume_schedule(arguments.name, tenant=arguments.tenant)
-    document = schedule_document(stored)
-    return Answer(document, f"Resumed {arguments.name}. Next run: {document['next_run_at']}.")
+    return _scheduled("Resumed", stored)
 
 
 async def change_schedule(client: Client, arguments: Namespace) -> Answer:
     stored = await client.change_schedule(
         arguments.name, tenant=arguments.tenant, rule=arguments.rule, zone=arguments.zone
     )
-    document = schedule_document(stored)
-    return Answer(document, f"Changed {arguments.name}. Next run: {document['next_run_at']}.")
+    return _scheduled("Changed", stored)
 
 
 async def restore_schedule(client: Client, arguments: Namespace) -> Answer:
     stored = await client.restore_schedule(arguments.name, tenant=arguments.tenant)
-    document = schedule_document(stored)
-    return Answer(document, f"Restored {arguments.name}. Next run: {document['next_run_at']}.")
+    return _scheduled("Restored", stored)
 
 
 async def add_schedule(client: Client, arguments: Namespace) -> Answer:
@@ -287,8 +295,14 @@ async def add_schedule(client: Client, arguments: Namespace) -> Answer:
         rule=arguments.rule,
         zone=arguments.zone,
     )
+    return _scheduled("Added", stored)
+
+
+def _scheduled(done: str, stored: StoredSchedule) -> Answer:
+    """Say what was done with a schedule and when it runs next."""
     document = schedule_document(stored)
-    return Answer(document, f"Added {arguments.name}. Next run: {document['next_run_at']}.")
+    then = "It is paused" if document["paused"] else f"Next run: {document['next_run_at']}"
+    return Answer(document, f"{done} {document['name']}. {then}.")
 
 
 async def run_schedule(client: Client, arguments: Namespace) -> Answer:
@@ -329,6 +343,8 @@ async def clean_up(client: Client, arguments: Namespace) -> Answer:
     counts = asdict(await act(retention, tenant=_scope(arguments)))
     lead = "Deleted" if arguments.delete else "Would delete (repeat with --delete)"
     text = f"{lead}: " + ", ".join(f"{count} {name}" for name, count in counts.items())
+    if not any(counts.values()):
+        text += _left_out(arguments)
     return Answer({**counts, "deleted": arguments.delete}, text)
 
 
@@ -345,14 +361,10 @@ async def delete_tenant(client: Client, arguments: Namespace) -> Answer:
         raise ConfigurationError("Say who deletes the tenant with --actor.")
     again = arguments.confirm
     if again is None:
-        print(
+        again = _typed_line(
             f"This deletes {_tenant_counts(found)} of {tenant}, and cannot be undone.\n"
-            "Type the name of the tenant again: ",
-            end="",
-            file=sys.stderr,
-            flush=True,
+            "Type the name of the tenant again: "
         )
-        again = _typed_line()
     if again != tenant:
         raise ConfigurationError(
             "Nothing was deleted, because the name was not repeated exactly. Type it when asked, "
@@ -374,10 +386,11 @@ def _tenant_counts(counts: TenantDeletion) -> str:
     return ", ".join(f"{count} {name}" for name, count in named.items())
 
 
-def _typed_line() -> str:
-    """Read one line, which Ctrl+C ends as it would outside of the event loop."""
+def _typed_line(prompt: str) -> str:
+    """Ask for one line, which Ctrl+C ends as it would outside of the event loop."""
     before = signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
+        print(prompt, end="", file=sys.stderr, flush=True)
         return sys.stdin.readline().rstrip("\r\n")
     finally:
         signal.signal(signal.SIGINT, before)
@@ -390,24 +403,55 @@ def preview_schedule(arguments: Namespace) -> Answer:
     return Answer({"runs": runs}, "\n".join(runs))
 
 
+def write_log() -> None:
+    """Send the log to standard error, unless the application has set up its log already."""
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # logging.config silences every logger that exists before it, as these do in a command.
+    for logger in logging.getLogger("fairlane").getChildren():
+        logger.disabled = False
+
+
 def load_registry(path: str) -> JobRegistry:
-    """Import the registry an operator named as ``module:attribute``."""
+    """Import the registry an operator named as ``module:attribute``, and begin the log."""
     module, _, attribute = path.partition(":")
-    if not module or not attribute:
+    if not module or not attribute or module.startswith("."):
         raise ConfigurationError(f"{path!r} does not look like module:attribute.")
     if (here := str(Path.cwd())) not in sys.path:
         sys.path.insert(0, here)
     try:
-        found = getattr(import_module(module), attribute, None)
+        loaded = import_module(module)
     except ModuleNotFoundError as exc:
-        raise ConfigurationError(f"Cannot import {exc.name!r} from {here}.") from exc
+        if exc.name and not f"{module}.".startswith(f"{exc.name}."):
+            raise ConfigurationError(
+                f"{module} needs {exc.name!r}, which is neither in {here} nor installed in "
+                f"{sys.prefix}. Install Fairlane and your application in the same environment."
+            ) from exc
+        hint = " Write the name of the module without .py." if module.endswith(".py") else ""
+        raise ConfigurationError(f"Cannot import {exc.name!r} from {here}.{hint}") from exc
+    except RuntimeError as exc:  # asyncio.run raises it, because the command has a loop already.
+        exc.add_note(
+            f"If {module} starts your program when it is imported, put that line below "
+            "if __name__ == '__main__': so that the command can import the module."
+        )
+        raise
+    write_log()
+    found = getattr(loaded, attribute, None)
     if not isinstance(found, JobRegistry):
-        raise ConfigurationError(f"{path!r} is not a JobRegistry.")
+        meant = [name for name, value in vars(loaded).items() if isinstance(value, JobRegistry)]
+        hint = f"Did you mean {module}:{meant[0]}?" if meant else f"There is none in {module}."
+        raise ConfigurationError(f"{path!r} is not a JobRegistry. {hint}")
     return found
 
 
 def _scope(arguments: Namespace) -> str | All | None:
     return ALL if arguments.all_tenants else arguments.tenant
+
+
+def _left_out(arguments: Namespace) -> str:
+    """Say after an empty answer that the work of tenants was not looked at."""
+    if _scope(arguments) is not None:
+        return ""
+    return "\nThis covers only work without a tenant. For the rest give --tenant or --all-tenants."
 
 
 def _columns(arguments: Namespace, columns: Sequence[str]) -> Sequence[str]:

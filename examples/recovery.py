@@ -44,7 +44,7 @@ async def post_letter(context: JobContext, message: Message) -> str:
     return "posted"
 
 
-async def main(path: str) -> None:
+async def main(path: str = "recovery.sqlite3") -> None:
     logging.disable(logging.ERROR)  # The failures below are the point of this example.
     async with Client.connect(f"sqlite:///{path}") as client:
         await client.migrate()
@@ -73,4 +73,4 @@ async def main(path: str) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main(sys.argv[1]))
+    asyncio.run(main(*sys.argv[1:]))

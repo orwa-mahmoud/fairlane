@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from http import HTTPStatus
+from inspect import isawaitable
 from typing import Final, Self
 
 from fairlane.domain.jobs.entities import ALL, All, JobSubmission, validate_name
@@ -17,7 +18,10 @@ class Action(StrEnum):
     VIEW = "view"
     """See jobs with their errors, progress and history, schedules, workers and counts."""
     VIEW_DATA = "view_data"
-    """See what a job was given, what it returned and the messages of its errors."""
+    """See what a job was given, what it returned and the kept messages of its errors.
+
+    The text of a ``JobFailedError`` and of the progress is for everybody who may ``view``.
+    """
     RETRY = "retry"
     """Give a failed job new attempts."""
     RUN_NOW = "run_now"
@@ -100,7 +104,10 @@ class Access:
         return self.answers[action, whose]
 
     async def _ask(self, action: Action, whose: Whose) -> str | None:
-        name = await self.guard(self.request, action, whose.tenant, whose.owner)
+        asked = self.guard(self.request, action, whose.tenant, whose.owner)
+        if not isawaitable(asked):
+            raise ConfigurationError("The guard must be an async function.")
+        name = await asked
         if name is None:
             return None
         try:

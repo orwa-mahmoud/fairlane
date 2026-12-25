@@ -16,7 +16,7 @@ from fairlane.application.worker import WorkerOptions, WorkerRunner
 from fairlane.bootstrap.server import fit_to_server, watch_memory
 from fairlane.configuration.settings import Settings
 from fairlane.domain.events import Observer
-from fairlane.domain.jobs.entities import Profile
+from fairlane.domain.jobs.entities import MAX_KEY_LENGTH, Profile
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.scheduling.capacity import Capacity, Mode
 from fairlane.domain.scheduling.ports import SchedulingPolicy
@@ -24,6 +24,7 @@ from fairlane.domain.scheduling.resources import least
 from fairlane.errors import ConfigurationError
 from fairlane.infrastructure.execution.async_executor import AsyncExecutor
 from fairlane.infrastructure.execution.process_executor import ProcessExecutor
+from fairlane.infrastructure.execution.starting import end_starting_child
 from fairlane.sdk.client import Client
 
 if TYPE_CHECKING:
@@ -47,6 +48,9 @@ class Worker:
     ``pick=lambda jobs: reversed(jobs)`` for the newest first. Without it the mode decides. Room,
     lanes, limits and ordering keys are checked as always. It is called often and holds up the
     worker while it runs, so it must be quick and must not ask a database.
+
+    ``name`` is what the list of workers and the metrics call it. Workers with the same name show up
+    as one there, so give each its own, or leave it out.
 
     ``observers`` receive typed events, for example a ``Metrics`` object. They run in the
     background and can neither delay nor fail a job.
@@ -73,8 +77,12 @@ class Worker:
         self._capacity = chosen.capacity
         _require_known(registry, self._capacity)
         self._client = client
-        self._signal = WakeSignal()
         self.name = name or f"{socket.gethostname()}-{os.getpid()}-{uuid4().hex[:8]}"
+        if len(self.name) > MAX_KEY_LENGTH:
+            raise ConfigurationError(
+                f"The name of a worker is {len(self.name)} characters long. "
+                f"The limit is {MAX_KEY_LENGTH}."
+            )
         self._processes = self._most_processes(registry)
         self._without_handler = [f"{o.kind} version {o.version}" for o in registry.without_handler]
         executors: dict[Profile, Executor] = {
@@ -84,29 +92,38 @@ class Worker:
             executors[Profile.COMPUTE] = ProcessExecutor(
                 registry, slots=self._processes, max_message_bytes=chosen.max_payload_bytes
             )
-        self._runner = WorkerRunner(
-            store=client.store,
-            registry=registry,
-            capacity=self._capacity,
-            policy=policy or SchedulingPolicy(),
-            pick=pick,
-            options=WorkerOptions(
-                lease_seconds=chosen.lease_seconds,
-                poll_seconds=chosen.poll_seconds,
-                drain_seconds=chosen.drain_seconds,
-                report_seconds=chosen.report_seconds,
-                max_result_bytes=chosen.max_payload_bytes,
-                keep_error_messages=chosen.keep_error_messages,
-                jobs_ahead=chosen.jobs_ahead,
-            ),
-            signal=self._signal,
-            transport=client.transport,
-            observers=observers,
-            name=self.name,
-            memory=watch_memory(chosen, worker=self.name),
-            executors=executors,
+        options = WorkerOptions(
+            lease_seconds=chosen.lease_seconds,
+            poll_seconds=chosen.poll_seconds,
+            drain_seconds=chosen.drain_seconds,
+            report_seconds=chosen.report_seconds,
+            max_result_bytes=chosen.max_payload_bytes,
+            keep_error_messages=chosen.keep_error_messages,
+            jobs_ahead=chosen.jobs_ahead,
         )
+        memory = watch_memory(chosen, worker=self.name)
+
+        def new_runner(signal: WakeSignal) -> WorkerRunner:
+            return WorkerRunner(
+                store=client.store,
+                registry=registry,
+                capacity=self._capacity,
+                policy=policy or SchedulingPolicy(),
+                pick=pick,
+                options=options,
+                signal=signal,
+                transport=client.transport,
+                observers=observers,
+                name=self.name,
+                memory=memory,
+                executors=executors,
+            )
+
+        self._new_runner = new_runner
+        self._runner = new_runner(WakeSignal())  # Refuses settings that do not fit.
         self._warn_of_jobs_too_large(registry)
+        self._has_handlers = bool(registry.options)
+        self._running = False
 
     @property
     def capacity(self) -> Capacity:
@@ -120,8 +137,22 @@ class Worker:
 
     async def run(self) -> None:
         """Run jobs until ``stop`` is called. Cancelling it returns unfinished jobs at once."""
-        with self._server_to_itself():
-            await self._run()
+        end_starting_child("run a worker")
+        if self._running:
+            raise ConfigurationError(
+                f"Worker {self.name} runs already. Create another Worker to run a second one."
+            )
+        if self.stopping:
+            logger.warning(
+                "Worker %s was stopped, so it takes no jobs. Create a new Worker to run jobs.",
+                self.name,
+            )
+        self._running = True
+        try:
+            with self._server_to_itself():
+                await self._run()
+        finally:
+            self._running = False
 
     @contextmanager
     def _server_to_itself(self) -> Iterator[None]:
@@ -154,6 +185,12 @@ class Worker:
                 self.name,
                 ", ".join(self._without_handler),
             )
+        if not self._has_handlers:
+            logger.warning(
+                "Worker %s has no handler at all, so it runs no job. Import the modules of your "
+                "handlers where the job registry is loaded.",
+                self.name,
+            )
         counts_jobs = self._capacity.mode is Mode.FIFO
         if self._processes and counts_jobs and self._capacity.compute_most is None:
             logger.info(
@@ -161,11 +198,23 @@ class Worker:
                 "Set FAIRLANE_COMPUTE_MAX to limit them.",
                 self._processes,
             )
-        self._client.signals.add(self._signal)
+        signal = WakeSignal()
+        self._renew_runner(signal)
+        self._client.signals.add(signal)
         try:
             await self._runner.run()
         finally:
-            self._client.signals.discard(self._signal)
+            self._client.signals.discard(signal)
+
+    def _renew_runner(self, signal: WakeSignal) -> None:
+        """Begin each run with nothing left from the one before.
+
+        Since then the client may have been closed and opened again, also in another event loop.
+        """
+        stopping = self.stopping
+        self._runner = self._new_runner(signal)
+        if stopping:
+            self._runner.stop()
 
     def stop(self) -> None:
         """Take on no new jobs. ``run`` returns once running jobs end or the drain time is up."""

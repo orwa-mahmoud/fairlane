@@ -64,4 +64,4 @@ ready = report.state is JobState.SUCCEEDED
 ```
 
 Let the page ask every few seconds, or let the job submit an [email](/guides/send-emails/) when it is done. When one tenant orders a hundred reports,
-[the others still get theirs](/features/tenant-fairness/).
+[a limit for each tenant](/features/tenant-limits/) lets the others get theirs in between.

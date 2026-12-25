@@ -2,13 +2,15 @@
 
 import asyncio
 import logging
+import os
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Any, Protocol
 
 from fairlane._finish import finish
-from fairlane.infrastructure.persistence.gate import ConnectionGate
+from fairlane.errors import StoreError
+from fairlane.infrastructure.persistence.gate import ConnectionGate, OneLoopAtATime
 
 logger = logging.getLogger("fairlane.store")
 
@@ -51,7 +53,13 @@ class BlockingPool[ConnectionT: BlockingConnection]:
     def __init__(self, connect: Callable[[], ConnectionT], *, size: int) -> None:
         self._connect = connect
         self.gate = ConnectionGate(size)
+        self.loop = OneLoopAtATime(self.renew_locks)
         self._idle: list[Lent[ConnectionT]] = []
+        self._process = os.getpid()
+
+    def renew_locks(self) -> None:
+        """Get ready for another event loop, while nobody uses the pool."""
+        self.gate.renew_locks()
 
     @property
     def in_use(self) -> int:
@@ -61,15 +69,17 @@ class BlockingPool[ConnectionT: BlockingConnection]:
     @asynccontextmanager
     async def lend(self, *, urgent: bool = False) -> AsyncIterator[Lent[ConnectionT]]:
         """Lend a connection. One that could not roll back is closed instead of reused."""
-        async with self.gate.enter(urgent=urgent):
-            lent = self._idle.pop() if self._idle else await self._open()
-            try:
-                yield lent
-            finally:
-                if lent.broken:
-                    await lent.close()
-                else:
-                    self._idle.append(lent)
+        self._require_own_process()
+        with self.loop.use():
+            async with self.gate.enter(urgent=urgent):
+                lent = self._idle.pop() if self._idle else await self._open()
+                try:
+                    yield lent
+                finally:
+                    if lent.broken:
+                        await lent.close()
+                    else:
+                        self._idle.append(lent)
 
     @asynccontextmanager
     async def transaction(
@@ -97,16 +107,31 @@ class BlockingPool[ConnectionT: BlockingConnection]:
         return False
 
     async def close(self) -> None:
+        self._require_own_process()
         while self._idle:
             await self._idle.pop().close()
 
+    def _require_own_process(self) -> None:
+        """Refuse connections that were opened before a fork, which leaves their threads behind."""
+        if not self._idle:
+            self._process = os.getpid()
+        elif self._process != os.getpid():
+            raise StoreError(
+                "This client was used before its process was forked, as a web server does that "
+                "loads the application first. Open a client in each process with Client.connect."
+            )
+
     async def _open(self) -> Lent[ConnectionT]:
+        """Open a connection. One that comes too late for a cancelled caller serves the next."""
         thread = ThreadPoolExecutor(1, thread_name_prefix="fairlane-database")
+        opening = asyncio.get_running_loop().run_in_executor(thread, self._connect)
         try:
-            loop = asyncio.get_running_loop()
-            return Lent(await finish(loop.run_in_executor(thread, self._connect)), thread)
+            return Lent(await finish(opening), thread)
         except BaseException:
-            thread.shutdown(wait=False)
+            if opening.cancelled() or opening.exception() is not None:
+                thread.shutdown(wait=False)
+            else:
+                self._idle.append(Lent(opening.result(), thread))
             raise
 
 

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import Final
 
+from fairlane._numbers import is_zero_or_more
 from fairlane.domain.jobs.entities import Job, JobEvent, JobState, Resolution
 from fairlane.errors import ConfigurationError, InvalidTransitionError
 
@@ -50,6 +51,9 @@ RESOLVED_STATE: Final = {
     Resolution.CONTINUE: JobState.WAITING,
 }
 
+LONGEST_RETRY_WAIT_SECONDS: Final = 100 * 365 * 86400.0
+"""A hundred years. A wait that ends after the year 9999 could be stored but not read again."""
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RetryPolicy:
@@ -63,9 +67,11 @@ class RetryPolicy:
     """No wait is longer than this."""
 
     def __post_init__(self) -> None:
-        if self.first_delay_seconds < 0 or self.multiplier < 1:
+        # NaN fails every comparison, so each one asks for what is right.
+        if not (is_zero_or_more(self.first_delay_seconds) and self.multiplier >= 1):
             raise ConfigurationError("A retry delay cannot be negative or shrink.")
-        if self.longest_delay_seconds < self.first_delay_seconds:
+        long_enough = self.longest_delay_seconds >= self.first_delay_seconds
+        if not long_enough:
             raise ConfigurationError("The longest retry delay is shorter than the first.")
 
     def delay(self, attempt: int, *, spread: float) -> float:
@@ -74,9 +80,20 @@ class RetryPolicy:
         ``spread`` from 0 to 1 shortens the wait by up to half, so that jobs which failed
         together do not all come back together.
         """
-        # The exponent is capped because a large one overflows before the cap applies.
-        grown = self.first_delay_seconds * self.multiplier ** min(attempt - 1, 64)
-        return min(grown, self.longest_delay_seconds) * (1 - spread / 2)
+        if not self.first_delay_seconds:
+            return 0.0
+        longest = min(self.longest_delay_seconds, LONGEST_RETRY_WAIT_SECONDS)
+        try:
+            grown = self.first_delay_seconds * self.multiplier ** (attempt - 1)
+        except OverflowError:
+            grown = longest
+        return min(grown, longest) * (1 - spread / 2)
+
+
+def state_after_attempt(ended_as: JobState, *, cancel_requested: bool) -> JobState:
+    """Decide what an attempt leaves its job in. A cancelled job does not run again."""
+    runs_again = ended_as in (JobState.RETRYING, JobState.WAITING)
+    return JobState.CANCELLED if cancel_requested and runs_again else ended_as
 
 
 def state_after_lost_lease(job: Job, *, effect_unconfirmed: bool) -> JobState:

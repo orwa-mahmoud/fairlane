@@ -17,6 +17,9 @@ from fairlane.domain.jobs.entities import (
     JobSubmission,
     Progress,
     Resolution,
+    chosen,
+    job_id_text,
+    require_zone,
     validate_name,
     validate_owner,
     validate_tenant,
@@ -115,6 +118,9 @@ class ReadyWork:
     """When the next delayed job becomes ready, if any is stored."""
     cut: bool = False
     """Whether jobs of tenants that do not appear may be waiting as well."""
+    read_out: Collection[Scope] = ()
+    """Tenants that take turns and have no job left in a lane that this worker could start and
+    that does not appear. They may have none at all."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -154,6 +160,13 @@ class Step:
     result: str | None = field(default=None, repr=False)
 
 
+def validate_period(since: datetime | None, until: datetime | None) -> None:
+    """Refuse a time that does not say which time zone it is in."""
+    for name, moment in (("since", since), ("until", until)):
+        if moment is not None:
+            require_zone(name, moment)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class JobQuery:
     """One page of the jobs of a tenant, of no tenant or of ALL, newest first."""
@@ -181,9 +194,13 @@ class JobQuery:
     limit: int = 50
 
     def __post_init__(self) -> None:
-        for name, moment in (("since", self.since), ("until", self.until)):
-            if moment is not None and moment.tzinfo is None:
-                raise InvalidJobError(f"{name} needs a time zone.")
+        if isinstance(self.states, str):
+            raise InvalidJobError(f"states must be a list, such as [{self.states!r}].")
+        states = tuple(chosen("Each of states", state, JobState) for state in self.states or ())
+        object.__setattr__(self, "states", states)
+        if self.job_id is not None:
+            object.__setattr__(self, "job_id", job_id_text(self.job_id))
+        validate_period(self.since, self.until)
         if not isinstance(self.tenant, All):
             validate_tenant(self.tenant)
         validate_owner(self.owner)
@@ -225,6 +242,7 @@ class PageQuery:
     page: int = 1
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "sort", chosen("sort", self.sort, JobSort))
         if self.page < 1:
             raise InvalidJobError("The first page is number 1.")
 
@@ -293,6 +311,10 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         ...
 
     async def get(self, job_id: str, *, tenant: str | None) -> Job | None: ...
+
+    async def is_due(self, job: Job) -> bool:
+        """Tell whether the job's time has come, by the clock of the database."""
+        ...
 
     async def find(self, kind: str, idempotency_key: str, *, tenant: str | None) -> Job | None:
         """Read the job a repeated submission with this key would return."""
@@ -380,10 +402,11 @@ class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
         """Extend leases that are still valid. Jobs missing from the answer are lost."""
         ...
 
-    async def settle(self, endings: Sequence[tuple[Job, Settlement]]) -> Collection[str]:
-        """Record how attempts ended, in one write, and return the ids of their jobs.
+    async def settle(self, endings: Sequence[tuple[Job, Settlement]]) -> Mapping[str, JobState]:
+        """Record how attempts ended, in one write, and return the state of each job by its id.
 
-        A job missing from the answer was lost, and nothing about it was changed.
+        A job that was to run again is cancelled instead when someone asked for that. A job
+        missing from the answer was lost, and nothing about it was changed.
         """
         ...
 

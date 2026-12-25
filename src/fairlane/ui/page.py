@@ -7,7 +7,7 @@ from http import HTTPMethod, HTTPStatus
 from importlib.resources import files
 from typing import Final
 
-from fairlane.ui.web import Request, RequestError, Send
+from fairlane.ui.web import Request, RequestError, Send, path_as_sent
 
 CONTENT_TYPES: Final = {
     ".html": b"text/html; charset=utf-8",
@@ -67,8 +67,8 @@ async def send_file(send: Send, request: Request, file: File) -> None:
 
 async def send_to_folder(send: Send, request: Request) -> None:
     """Add the slash that the page's own addresses start from, whatever stands in front of it."""
-    last = str(request.scope["path"]).rpartition("/")[2]
-    headers = [(b"location", f"{last}/".encode()), (b"content-length", b"0")]
+    last = path_as_sent(request.scope).rpartition(b"/")[2]
+    headers = [(b"location", last + b"/"), (b"content-length", b"0")]
     status = int(HTTPStatus.TEMPORARY_REDIRECT)
     await send({"type": "http.response.start", "status": status, "headers": headers})
     await send({"type": "http.response.body", "body": b""})

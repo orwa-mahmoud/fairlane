@@ -27,6 +27,7 @@ def build_report(context: ComputeContext, report: Report) -> float: ...
 
 - The handler is a plain function, not an async one.
 - Define it at the top level of a module that can be imported, because the child imports it by name.
+- Start your program below `if __name__ == "__main__":`. The child imports the program too, and must not run it again.
 
 ## Limit how many run at once
 
@@ -49,9 +50,14 @@ AI service only waits, and needs no process of its own.
 ## Use the database from the child
 
 The child gets the job's identity and payload, and no database connection. It asks its worker to run
-[registered operations](/docs/jobs/#use-the-database-in-a-handler).
+[registered operations](/docs/jobs/#use-the-database-in-a-handler), which take and return plain values, lists,
+tuples, sets and dictionaries. Pass the fields of a dataclass and the value of an enum. Each call may carry about
+as much as a payload, 64 KiB by default, so read a large table in several calls.
 
 ## Waiting is not computing
+
+A call that waits without `await`, such as `requests.get(...)`, blocks the event loop too, but it needs a thread and no
+process: `await asyncio.to_thread(requests.get, url, timeout=30)`.
 
 An async handler that waits for a slow service needs no child process. On a worker with CPU and memory, lend its
 CPU to others during the wait:

@@ -4,7 +4,9 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, StrEnum
-from typing import Final, Self
+from numbers import Real
+from typing import Any, Final, Self
+from uuid import UUID
 
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import InvalidJobError
@@ -14,6 +16,8 @@ MAX_KEY_LENGTH: Final = 200
 MAX_PRIORITY: Final = 100
 MAX_PERCENT: Final = 100
 MAX_PROGRESS_LENGTH: Final = 200
+MAX_COUNT: Final = 2**31 - 1
+"""The largest number that every database keeps in the column of a count."""
 
 _LANE_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 LANE_NAME_RULE: Final = (
@@ -209,9 +213,7 @@ class Progress:
         """Check what a handler reported."""
         if percent is None and text is None:
             raise InvalidJobError("Progress needs a percent, a text or both.")
-        if percent is not None and not (
-            type(percent) in (int, float) and 0 <= percent <= MAX_PERCENT
-        ):
+        if percent is not None and not _is_percent(percent):
             raise InvalidJobError(
                 f"The percent of progress must be a number from 0 to {MAX_PERCENT}."
             )
@@ -308,14 +310,41 @@ class HistoryEntry:
 
 def as_utc(name: str, value: datetime) -> datetime:
     """Convert to UTC, refusing times that do not name exactly one instant."""
-    if value.tzinfo is None or value.utcoffset() is None:
-        raise InvalidJobError(f"{name} must carry a time zone, for example datetime.now(UTC).")
-    instant = value.astimezone(UTC)
+    require_zone(name, value)
+    try:
+        instant = value.astimezone(UTC)
+    except OverflowError as exc:
+        raise InvalidJobError(f"{name} is not within the years 1 to 9999 in UTC.") from exc
     if instant.astimezone(value.tzinfo).replace(tzinfo=None) != value.replace(tzinfo=None):
         raise InvalidJobError(
             f"{name} falls in an hour that {value.tzinfo} skips when its clocks change."
         )
     return instant
+
+
+def require_zone(name: str, value: Any) -> None:
+    """Refuse what is no time, and a time that does not say which time zone it is in.
+
+    Libraries such as Arrow have times of their own, with the methods of a datetime.
+    """
+    if not hasattr(value, "astimezone") or value.utcoffset() is None:
+        raise InvalidJobError(
+            f"{name} must be a datetime with a time zone, for example datetime.now(UTC)."
+        )
+
+
+def chosen[ChoiceT: StrEnum](name: str, value: object, choices: type[ChoiceT]) -> ChoiceT:
+    """Return the member that ``value`` is or names, or say what there is to choose from."""
+    if isinstance(value, str) and value in choices:
+        return choices(value)
+    raise InvalidJobError(f"{name} must be one of: {', '.join(choices)}. It is {value!r}.")
+
+
+def job_id_text(job_id: object) -> str:
+    """Return an id as it is stored. A database driver would report another type as a failure."""
+    if not isinstance(job_id, (str, UUID)):
+        raise InvalidJobError(f"job_id must be text, not {type(job_id).__name__}.")
+    return str(job_id)
 
 
 def validate_name(name: str, value: object, *, limit: int = MAX_NAME_LENGTH) -> None:
@@ -356,6 +385,16 @@ def validate_owner(owner: str | None) -> None:
         validate_name("owner", owner)
 
 
-def _validate_count(name: str, value: int, *, minimum: int, maximum: int = 2**31 - 1) -> None:
+def _is_percent(value: object) -> bool:
+    """Tell whether a number is a percent once it is rounded down.
+
+    Shares that are added up may end a little above 100, and libraries bring numbers of their own.
+    """
+    if isinstance(value, bool) or not isinstance(value, Real) or value < 0:
+        return False
+    return bool(value < MAX_PERCENT + 1)
+
+
+def _validate_count(name: str, value: int, *, minimum: int, maximum: int = MAX_COUNT) -> None:
     if type(value) is not int or not minimum <= value <= maximum:
         raise InvalidJobError(f"{name} must be a whole number from {minimum} to {maximum}.")

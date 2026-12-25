@@ -1,20 +1,23 @@
 """Takes on as many jobs as a worker has room for."""
 
+import asyncio
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Container, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
-from itertools import islice
+from datetime import datetime, timedelta
+from itertools import islice, product
 from typing import Final
 
 from fairlane import _jitter
+from fairlane._finish import finish
 from fairlane.application.memory import MemoryWatch
 from fairlane.application.tenants import RuleBook
 from fairlane.domain.jobs.entities import Job
 from fairlane.domain.jobs.ports import LARGEST_GROUP, JobStore, ReadyWork, WorkFilter
 from fairlane.domain.scheduling.budget import ResourceLedger
 from fairlane.domain.scheduling.limits import TenantLimits
+from fairlane.domain.scheduling.outlook import Outlook
 from fairlane.domain.scheduling.ports import (
     Candidate,
     Decision,
@@ -23,6 +26,7 @@ from fairlane.domain.scheduling.ports import (
     WorkerLoad,
 )
 from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.scheduling.room import Room
 from fairlane.domain.scheduling.tenants import Scope, TenantRule, counted
 
 FIRST_PAUSE_SECONDS: Final = 0.002
@@ -36,7 +40,7 @@ MOST_HELD: Final = 500
 class Intake:
     """Matches ready jobs with free capacity.
 
-    The queue is read once per round and the decision is made without a connection. The chosen
+    The queue is read once per look and the decision is made without a connection. The chosen
     jobs are claimed together, in a separate short transaction that checks each choice again.
 
     A worker without a free slot may also claim jobs ahead. They are kept here and start without
@@ -68,7 +72,7 @@ class Intake:
         """What a kind and payload version needs, as the handler of this worker states it."""
         self._kinds_by_size: dict[Resources, set[tuple[str, int]]] = {}
         for kind in (kind for kinds in work.kinds for kind in kinds):
-            self._kinds_by_size.setdefault(counted(demand_of(*kind)), set()).add(kind)
+            self._kinds_by_size.setdefault(demand_of(*kind), set()).add(kind)
         self._sizes: dict[str, Resources] = {}
         """What the handlers state for jobs in view that were stored with other numbers."""
         self._owner = owner
@@ -80,11 +84,12 @@ class Intake:
         self._most_ahead = jobs_ahead
         self._memory = memory
         self._ahead: dict[str, _Taken] = {}
+        self._viewed: _Moment | None = None
         self._last_started: dict[Scope, datetime] = {}
         self._lane_started: dict[str, datetime] = {}
         self._refusals = 0
         self._likely_room = 0
-        """How many jobs the last round started, and the places it could not fill."""
+        """How many jobs the last look started, and the places it could not fill."""
         self.waiting: Counter[tuple[str, WaitReason]] = Counter()
         self.oldest_wait_seconds: dict[str, float] = {}
 
@@ -109,10 +114,10 @@ class Intake:
 
         Yields each with the seconds that it was kept.
         """
-        if not self._ahead:
+        if not self._ahead or self._viewed is None:
             return
         candidates = [taken.candidate for taken in self._ahead.values()]
-        now = datetime.now(UTC)
+        now = self._viewed.now + timedelta(seconds=time.monotonic() - self._viewed.at)
         # Their tenants' limits counted them when they were claimed. Only the shares matter now.
         rules = self._rules.of({candidate.tenant for candidate in candidates})
         shares = {t: TenantRule(weight=rule.weight) for t, rule in rules.items() if rule}
@@ -137,27 +142,9 @@ class Intake:
         # Short jobs end during the look. A worker that just started some may start as many again.
         room = max(self._ledger.places, self._likely_room) + self.wanted_ahead
         view = await self._read(room)
-        ended = self._ended
-        look = _Look(view, self._unfinished, ended)
-        rules = self._rules.of({candidate.tenant for candidate in look.waiting.values()})
-        while True:
-            load = self._load(view.now, rules, look.running, look.last_started, look.taken_keys)
-            decision = self._scheduler.pick(list(look.waiting.values()), load)
-            chosen = decision.starts[:LARGEST_GROUP]
-            early = self._choose_ahead(look.waiting, chosen, load)
-            if not (chosen or early):
-                break
-            claimed_at = time.monotonic()
-            jobs = await self._claim(chosen, early, ended, rules)
-            for _, job in look.settle(chosen, jobs):
-                look.begun += 1
-                self._lane_started[job.submission.lane] = view.now
-                start(job, claimed_at)
-            for candidate, job in look.settle(early, jobs):
-                self._ahead[job.id] = _Taken(candidate, job, claimed_at)
-                keep(job, claimed_at)
-            if len(jobs) == len(decision.starts) + len(early):
-                break  # Everything went as decided, so nothing else can start.
+        self._viewed = _Moment(now=view.now, at=time.monotonic())
+        look = _Look(view, self._unfinished, self._ended)
+        decision = await self._start_from(look, start, keep)
         self._last_started = look.last_started
         self._likely_room = look.begun if look.waiting else look.begun + self._ledger.places
         self._remember(look.waiting, decision, view.now)
@@ -170,37 +157,63 @@ class Intake:
             due_in=due_in,
         )
 
+    async def _start_from(
+        self, look: "_Look", start: Callable[[Job, float], None], keep: Callable[[Job, float], None]
+    ) -> Decision:
+        """Choose and claim until nothing else in view may start, and return the last decision.
+
+        Another worker may take some of the chosen jobs first, which leaves room for others.
+        """
+        rules = self._rules.of({candidate.tenant for candidate in look.waiting.values()})
+        while True:
+            load = self._load(look.now, rules, look.running, look.last_started, look.taken_keys)
+            decision = self._scheduler.pick(list(look.waiting.values()), load)
+            chosen = decision.starts[:LARGEST_GROUP]
+            ahead = self._choose_ahead(look.waiting, chosen, load)
+            if not (chosen or ahead):
+                return decision
+            claimed_at = time.monotonic()
+            jobs = await self._claim(chosen, ahead, look.ended, rules)
+            for _, job in look.settle(chosen, jobs):
+                look.begun += 1
+                self._lane_started[job.submission.lane] = look.now
+                start(job, claimed_at)
+            for candidate, job in look.settle(ahead, jobs):
+                self._ahead[job.id] = _Taken(candidate, job, claimed_at)
+                keep(job, claimed_at)
+            if len(jobs) == len(decision.starts) + len(ahead):
+                return decision  # Everything went as decided, so nothing else can start.
+
     @property
     def _ended(self) -> Sequence[Job]:
         """Jobs whose work has ended while the database still has them as running."""
         return tuple(islice(self._leaving.values(), LARGEST_GROUP))
 
     async def _read(self, room: int) -> ReadyWork:
-        """Read the queue, and read on when tenants may start fewer jobs than were found of them.
+        """Read the queue, and read on when fewer jobs may start than were found.
 
-        A long line of jobs that their tenant's limit holds back would otherwise hide the jobs
-        behind it. The answer is ``cut`` only when even this left places that others might fill.
+        A long line of jobs that a limit of their tenant holds back, or that have no room, would
+        otherwise hide the jobs behind it. The answer is ``cut`` only when even this left places
+        that others might fill.
         """
         self._rules.forget()
         self._sizes = {}
         view = await self._store.ready(self._work, room=room)
         found = {candidate.job_id: candidate for candidate in self._sized(view.candidates)}
         last_started = dict(view.last_started)
-        cut = False
-        if self._rules.may_limit:
-            work = self._work
-            for _ in range(READS_PER_LOOK):
-                usable, held = self._held(found.values(), _in_progress(view.running, self._ended))
-                further = replace(work, held=held)
-                others = view.cut or any(further.kinds_of(*scope) for scope in held)
-                if usable >= room or not others or held == work.held:
-                    break
-                work = further
-                view = await self._store.ready(work, room=room - usable)
-                found |= {candidate.job_id: candidate for candidate in self._sized(view.candidates)}
-                last_started |= view.last_started
-            else:
-                cut = True
+        work, cut = self._work, False
+        read_out: set[Scope] = set()
+        for _ in range(READS_PER_LOOK):
+            read_out.update(view.read_out)
+            further = self._further(found.values(), view, room, read_out)
+            if further is None or further.work == work:
+                break
+            work = further.work
+            view = await self._store.ready(work, room=further.room)
+            found |= {candidate.job_id: candidate for candidate in self._sized(view.candidates)}
+            last_started |= view.last_started
+        else:
+            cut = True
         return ReadyWork(
             now=view.now,
             candidates=tuple(found.values()),
@@ -210,37 +223,71 @@ class Intake:
             cut=cut,
         )
 
-    def _held(
-        self, found: Collection[Candidate], running: Mapping[Scope, Resources]
-    ) -> tuple[int, Mapping[Scope, Collection[tuple[str, int]]]]:
-        """Return how many of the jobs the rules let start, and the kinds they hold back.
+    def _further(
+        self,
+        found: Collection[Candidate],
+        view: ReadyWork,
+        room: int,
+        read_out: Collection[Scope],
+    ) -> "_Further | None":
+        """Say what else to look for, once as many of the jobs found as may start have a place.
 
-        Nothing is held back while every job that was found may start.
+        That is None when they fill every place or when nothing else waits that could start.
+        ``read_out`` names the tenants and lanes in which no other job is left to find.
         """
-        tenants = {tenant for tenant, _ in running} | self._rules.failing
+        by_tenant = self._work.by_tenant
+        seen = {(job.tenant, job.lane) for job in found}
+        more = view.cut or (by_tenant and not seen <= set(read_out))
+        if not more or not (self._rules.may_limit or by_tenant):
+            return None
+        running = _in_progress(view.running, self._ended)
+        tenants = {scope[0] for scope in running} | self._rules.failing
         rules = self._rules.of({candidate.tenant for candidate in found} | tenants)
-        limits = TenantLimits(rules, running)
-        usable = 0
-        stuck: dict[str | None, None] = {}
-        for candidate in found:
-            job = candidate.tenant, candidate.lane, candidate.demand
-            if limits.wait(*job) is None:
-                limits.take(*job)
-                usable += 1
-            else:
-                stuck[candidate.tenant] = None
-        if not stuck:
-            return usable, {}
+        outlook = Outlook(
+            TenantLimits(rules, running),
+            self._free_room(view.now),
+            beyond=max(0, room - self._ledger.places),
+        )
+        stuck = dict.fromkeys(job.tenant for job in found if not outlook.take(job))
+        lanes = [
+            lane
+            for lane in self._work.lanes
+            if any(outlook.has_place(lane, size) for size in self._kinds_by_size)
+        ]
+        in_the_way = stuck or read_out  # Tenants in the view that others could take the place of.
+        if outlook.usable >= room or not (in_the_way and lanes):
+            return None
         limited = [t for t, rule in rules.items() if rule is None or rule.has_limits]
-        held: dict[Scope, frozenset[tuple[str, int]]] = {}
-        for tenant in islice(stuck | dict.fromkeys(limited), MOST_HELD):
-            for lane in self._work.lanes:
-                sizes = [s for s in self._kinds_by_size if limits.wait(tenant, lane, s)]
-                if sizes:
-                    held[tenant, lane] = frozenset().union(
-                        *(self._kinds_by_size[size] for size in sizes)
-                    )
-        return usable, held
+        held_back = dict.fromkeys([*stuck, *limited, *(tenant for tenant, _ in read_out)])
+        held = self._held(islice(held_back, MOST_HELD), lanes, outlook, read_out)
+        further = replace(self._work, lanes=lanes, held=held)
+        others = view.cut or any(further.kinds_of(*scope) for scope in held)
+        return _Further(further, room - outlook.usable) if others else None
+
+    def _held(
+        self,
+        tenants: Iterable[str | None],
+        lanes: Sequence[str],
+        outlook: Outlook,
+        read_out: Collection[Scope],
+    ) -> dict[Scope, frozenset[tuple[str, int]]]:
+        """Name the kinds that a further read may leave out, because none of them could start."""
+        held = {}
+        for tenant, lane in product(tenants, lanes):
+            waiting = [
+                kinds
+                for size, kinds in self._kinds_by_size.items()
+                if (tenant, lane) in read_out or not outlook.may_start(tenant, lane, size)
+            ]
+            if waiting:
+                held[tenant, lane] = frozenset().union(*waiting)
+        return held
+
+    def _free_room(self, now: datetime) -> Room | None:
+        """Return what is free here. Every job fits every place of a worker that counts jobs."""
+        if not self._work.by_tenant:
+            return None
+        return Room(self._ledger.capacity, self._load(now, {}, {}, {}, set()))
 
     def _sized(self, candidates: Sequence[Candidate]) -> Iterator[Candidate]:
         """Give each job what its handler states now.
@@ -327,22 +374,32 @@ class Intake:
             longest = self.oldest_wait_seconds.get(candidate.lane, 0.0)
             self.oldest_wait_seconds[candidate.lane] = max(longest, waited)
 
+    def forget_waits(self) -> None:
+        """Say nothing more about jobs passed over, once this worker looks at the queue no more."""
+        self.waiting = Counter()
+        self.oldest_wait_seconds = {}
+
     async def _claim(
         self,
         chosen: Sequence[Candidate],
-        early: Sequence[Candidate],
+        ahead: Sequence[Candidate],
         ended: Sequence[Job],
         rules: Mapping[str | None, TenantRule | None],
     ) -> Mapping[str, Job]:
-        """Hold the capacity first, so that a job claimed to start always has room to run."""
+        """Hold the capacity first, so that a job claimed to start always has room to run.
+
+        A claim that has begun is always waited for. When the worker is cancelled meanwhile, the
+        jobs it got count as claimed ahead, and those are returned to the queue as it stops.
+        """
         jobs: Mapping[str, Job] = {}
-        wanted = [*chosen, *early]
+        wanted = [*chosen, *ahead]
         asked = {candidate.tenant: rules.get(candidate.tenant) for candidate in wanted}
         limited = {tenant: rule for tenant, rule in asked.items() if rule and rule.has_limits}
         for candidate in chosen:
             self._ledger.reserve(candidate.job_id, candidate.lane, candidate.demand)
-        try:
-            jobs = await self._store.claim(
+        claimed_at = time.monotonic()
+        claim = asyncio.ensure_future(
+            self._store.claim(
                 [candidate.job_id for candidate in wanted],
                 owner=self._owner,
                 lease_seconds=self._lease_seconds,
@@ -350,11 +407,25 @@ class Intake:
                 sizes={c.job_id: self._sizes[c.job_id] for c in wanted if c.job_id in self._sizes},
                 ended=[job.id for job in ended] if limited else (),
             )
+        )
+        try:
+            jobs = await finish(claim)
+        except asyncio.CancelledError:
+            if not claim.cancelled() and claim.exception() is None:
+                self._keep_ahead(claim.result(), wanted, claimed_at)
+            raise
         finally:
             for candidate in chosen:
                 if candidate.job_id not in jobs:
                     self._ledger.release(candidate.job_id)
         return jobs
+
+    def _keep_ahead(
+        self, jobs: Mapping[str, Job], wanted: Sequence[Candidate], claimed_at: float
+    ) -> None:
+        for candidate in wanted:
+            if job := jobs.get(candidate.job_id):
+                self._ahead[job.id] = _Taken(candidate, job, claimed_at)
 
 
 class _Look:
@@ -374,7 +445,9 @@ class _Look:
         """How many jobs were started, without those claimed ahead."""
         self.refused = False
         """Whether another worker was quicker for one of them."""
-        self._now = view.now
+        self.now = view.now
+        self.ended = ended
+        """The jobs whose work had ended by then. They count as running no more."""
         self._seen = {(candidate.tenant, candidate.lane) for candidate in self.waiting.values()}
 
     def settle(
@@ -390,7 +463,7 @@ class _Look:
                 self.refused = True
                 continue
             _count(self.running, candidate)
-            self.last_started[candidate.tenant, candidate.lane] = self._now
+            self.last_started[candidate.tenant, candidate.lane] = self.now
             yield candidate, job
 
     def only_limits_hold(self, decision: Decision) -> bool:
@@ -425,6 +498,25 @@ def _in_progress(
         if scope in left:
             left[scope] -= counted(job.submission.demand)
     return left
+
+
+@dataclass(frozen=True, slots=True)
+class _Further:
+    """What to look for in another read of the queue."""
+
+    work: WorkFilter
+    room: int
+    """How many more jobs could start."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Moment:
+    """When the queue was last read. The clocks of a worker and its database may differ."""
+
+    now: datetime
+    """The database's time."""
+    at: float
+    """The monotonic time of the worker."""
 
 
 @dataclass(frozen=True, slots=True)

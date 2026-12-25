@@ -302,15 +302,6 @@ pre[data-language="console"] {
   }
 }
 
-.hidden-text {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
 .skip {
   position: absolute;
   left: var(--edge);

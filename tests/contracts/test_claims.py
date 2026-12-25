@@ -1,13 +1,23 @@
 """Claiming, ordering and fencing, on every database."""
 
 import asyncio
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from fairlane.domain.jobs.entities import Job, JobEvent, JobState, JobSubmission, Lane, Progress
+from fairlane import Client
+from fairlane.domain.jobs.entities import (
+    MAX_COUNT,
+    Job,
+    JobEvent,
+    JobState,
+    JobSubmission,
+    Lane,
+    Progress,
+)
 from fairlane.domain.jobs.ports import (
     JobQuery,
     JobStore,
@@ -18,7 +28,7 @@ from fairlane.domain.jobs.ports import (
 )
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.scheduling.tenants import TenantRule
-from fairlane.errors import InvalidTransitionError, StoreError
+from fairlane.errors import InvalidTransitionError, StoreBusyError, StoreError
 from fairlane.infrastructure.persistence.sql_store import SqlStore
 from support.claims import claim_one, settle_one
 from support.clock import ManualClock
@@ -30,9 +40,20 @@ LEASE = 30.0
 DONE = Settlement(state=JobState.SUCCEEDED, result="null")
 
 
-async def add(store: JobStore, **options: Any) -> str:
+async def add(store: JobStore, connection: object | None = None, **options: Any) -> str:
     submission = JobSubmission(**({"tenant": "acme", "kind": "reply", "payload": "{}"} | options))
-    return (await store.enqueue(submission)).job_id
+    return (await store.enqueue(submission, connection=connection)).job_id
+
+
+async def add_many(
+    store: JobStore, database: Database, options: Iterable[Mapping[str, Any]]
+) -> list[str]:
+    """Submit many jobs quickly, in one transaction."""
+    transaction = await database.begin()
+    jobs = [await add(store, transaction.connection, **each) for each in options]
+    await transaction.commit()
+    await transaction.close()
+    return jobs
 
 
 async def ready_ids(store: JobStore, work: WorkFilter = EVERYTHING) -> list[str]:
@@ -50,6 +71,19 @@ async def state(store: JobStore, job_id: str) -> JobState:
     job = await store.get(job_id, tenant="acme")
     assert job is not None
     return job.state
+
+
+async def test_jobs_of_very_many_tenants_with_keys_are_found_together(
+    store: JobStore, database: Database
+) -> None:
+    options = [
+        {"tenant": f"{lane}-{number}", "lane": lane, "ordering_key": "chat"}
+        for lane in Lane
+        for number in range(170)
+    ]
+    jobs = await add_many(store, database, options)
+    view = await store.ready(EVERYTHING, room=len(jobs))
+    assert {candidate.job_id for candidate in view.candidates} == set(jobs)
 
 
 async def test_competing_workers_claim_each_job_once(
@@ -106,6 +140,14 @@ async def test_retry_keeps_its_place_in_the_conversation(
     assert (retried.attempts, retried.generation) == (2, 2)
     assert await settle_one(store, retried, Settlement(state=JobState.FAILED, error="still busy"))
     assert await ready_ids(store) == [second]
+
+
+async def test_failure_with_the_largest_number_of_attempts_can_be_retried(store: JobStore) -> None:
+    job_id = await add(store, max_attempts=MAX_COUNT)
+    broken = Settlement(state=JobState.FAILED, error="broken")
+    assert await settle_one(store, await claim(store, job_id), broken)
+    await store.retry(job_id, tenant="acme", generation=1, action=OperatorAction(actor="orla"))
+    assert (await claim(store, job_id)).attempts == 2
 
 
 @pytest.mark.parametrize("by_tenant", [True, False])
@@ -309,6 +351,55 @@ async def test_reclaimed_job_is_reported_even_when_the_next_one_fails(
     assert reports == [(first, JobState.FAILED), (second, JobState.FAILED)]
 
 
+@pytest.mark.engine("postgres", "mysql", "sqlserver")
+async def test_lost_job_in_a_transaction_that_hangs_holds_up_no_other_work(
+    store: JobStore, database: Database, clock: ManualClock
+) -> None:
+    """A worker may freeze while it renews its leases. SQLite has one writer at a time."""
+    held, free = [await add(store) for _ in range(2)]
+    for job_id in (held, free):
+        await claim(store, job_id)
+    clock.advance(LEASE)
+    frozen = await database.begin()
+    try:
+        renewal = ("UPDATE fairlane_jobs SET revision = revision + 1 WHERE id = '", held, "'")
+        await frozen.run("".join(renewal))
+        assert await store.reclaim(limit=10) == [free]
+        await frozen.rollback()
+    finally:
+        await frozen.close()
+    assert await store.reclaim(limit=10) == [held]
+
+
+@pytest.mark.engine("postgres", "mysql", "sqlserver")
+@pytest.mark.parametrize(
+    "rules", [None, {"acme": TenantRule(jobs=5), "globex": TenantRule(jobs=5)}]
+)
+async def test_tenant_of_a_claim_that_hangs_holds_up_no_other_tenant(
+    client: Client, database: Database, rules: dict[str | None, TenantRule] | None
+) -> None:
+    """A worker may lose its network in the middle of a claim. SQLite has one writer at a time."""
+    jobs = [await add(client.store, tenant=tenant) for tenant in ("acme", "globex")]
+    settings = replace(client.settings, database_wait_seconds=1)
+    async with Client.connect(database.url, settings=settings) as impatient:
+        frozen = await database.begin()
+        try:
+            await frozen.run(
+                "UPDATE fairlane_tenants SET last_started_at = 1 WHERE tenant = 'acme'"
+            )
+            with pytest.raises(StoreBusyError):
+                await claim_all(impatient.store, jobs, rules=rules)
+            assert list(await claim_all(impatient.store, jobs, rules=rules)) == [jobs[1]]
+            await frozen.rollback()
+        finally:
+            await frozen.close()
+        assert list(await claim_all(impatient.store, jobs, rules=rules)) == [jobs[0]]
+
+
+async def claim_all(store: JobStore, job_ids: list[str], **options: Any) -> Mapping[str, Job]:
+    return await store.claim(job_ids, owner="worker", lease_seconds=LEASE, **options)
+
+
 async def test_tenant_limit_holds_across_workers(store: JobStore, other_store: JobStore) -> None:
     jobs = [await add(store) for _ in range(6)]
     claims = await asyncio.gather(
@@ -406,6 +497,21 @@ async def test_long_and_blocked_conversations_hide_nothing(
     assert len(found) == 4
     assert elsewhere not in found
     assert elsewhere in await ready_ids(store)
+
+
+@pytest.mark.parametrize("work", [EVERYTHING, IN_TURNS])
+async def test_very_many_conversations_in_progress_hide_nothing(
+    store: JobStore, database: Database, work: WorkFilter
+) -> None:
+    keys = [{"ordering_key": f"chat-{number}"} for number in range(1200)]
+    busy = await add_many(store, database, keys)
+    for start in range(0, len(busy), 100):
+        await store.claim(busy[start : start + 100], owner="w", lease_seconds=LEASE)
+    await add_many(store, database, keys)
+    first = await add(store, ordering_key="new", priority=-10)
+    await add(store, ordering_key="new")
+    plain = await add(store)
+    assert await ready_ids(store, work) == [first, plain]
 
 
 async def test_one_job_that_cannot_start_does_not_keep_its_group_waiting(

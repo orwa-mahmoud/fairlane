@@ -2,15 +2,19 @@
 
 import asyncio
 import sqlite3
+import threading
+from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
-from fairlane import Client, JobContext, JobRegistry, JobState, Lane, Settings, TenantRule
+from fairlane import ALL, Client, JobContext, JobRegistry, JobState, Lane, Settings, TenantRule
 from fairlane.bootstrap.stores import open_store
 from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.ports import Settlement, WorkFilter
+from fairlane.domain.jobs.retention import Retention
 from fairlane.errors import (
     ConfigurationError,
     JobRunningError,
@@ -18,6 +22,8 @@ from fairlane.errors import (
     StoreBusyError,
     StoreError,
 )
+from fairlane.infrastructure.persistence.blocking_pool import BlockingPool
+from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import SqliteDatabase
@@ -46,6 +52,70 @@ async def test_default_python_connection_joins_its_implicit_transaction(
     assert await client.get(job.job_id, tenant="acme") is not None
 
 
+async def test_connection_that_returns_dictionaries_is_joined(
+    client: Client, database: SqliteDatabase
+) -> None:
+    connection = sqlite3.connect(database.path)
+    connection.row_factory = lambda cursor, row: {
+        column[0]: value for column, value in zip(cursor.description, row, strict=True)
+    }
+    first, again = [
+        await client.enqueue(
+            reply,
+            Message("hi"),
+            tenant="acme",
+            idempotency_key="k",
+            wait_for_key=False,
+            connection=connection,
+        )
+        for _ in range(2)
+    ]
+    connection.commit()
+    connection.close()
+    assert (again.job_id, again.replayed) == (first.job_id, True)
+
+
+async def test_use_in_two_event_loops_at_once_is_named_as_the_mistake(tmp_path: Path) -> None:
+    pool = SqlitePool(tmp_path / "jobs.db", size=2, busy_timeout_seconds=1)
+
+    async def use() -> None:
+        async with asyncio.timeout(5), pool.write():
+            pass
+
+    def use_in_a_thread() -> None:
+        asyncio.run(use())
+
+    async with pool.write():
+        with pytest.raises(StoreError, match="another event loop"):
+            await asyncio.to_thread(use_in_a_thread)
+    await asyncio.to_thread(use_in_a_thread)
+    await use()
+    await pool.close()
+
+
+async def test_caller_waits_for_a_writer_that_needs_the_event_loop(
+    client: Client, database: SqliteDatabase
+) -> None:
+    """A worker or a client of the same process is one."""
+    connection = sqlite3.connect(database.path, timeout=1)
+    pool = SqlitePool(database.path, size=2, busy_timeout_seconds=1)
+    writes = asyncio.Event()
+
+    async def write() -> None:
+        async with pool.write():
+            writes.set()
+            await asyncio.sleep(0.05)
+
+    async with asyncio.TaskGroup() as group:
+        group.create_task(write())
+        await writes.wait()
+        job = await client.enqueue(reply, Message("hi"), tenant="acme", connection=connection)
+    connection.commit()
+    connection.close()
+    await pool.close()
+    assert await client.get(job.job_id, tenant="acme") is not None
+
+
 async def test_long_writer_gives_a_retryable_error(database: SqliteDatabase) -> None:
     settings = Settings(database_wait_seconds=0.05)
     async with Client.connect(database.url, settings=settings) as client:
@@ -59,17 +129,17 @@ async def test_long_writer_gives_a_retryable_error(database: SqliteDatabase) -> 
         await client.enqueue(reply, Message("hi"), tenant="acme")
 
 
-async def test_value_that_sqlite_cannot_take_is_reported(database: SqliteDatabase) -> None:
-    async with Client.connect(database.url) as client:
-        await client.migrate()
-        submitted = await client.enqueue(reply, Message("hi"), tenant="acme")
-        with pytest.raises(StoreError, match="type 'Submitted' is not supported"):
-            await client.get(cast("str", submitted), tenant="acme")
+async def test_file_that_is_no_database_is_reported(tmp_path: Path) -> None:
+    file = tmp_path / "notes.txt"
+    file.write_text("These are notes and no database. " * 40)
+    async with Client.connect(f"sqlite:///{file}") as client:
+        with pytest.raises(StoreError, match="not a database"):
+            await client.migrate()
 
 
 async def test_missing_tables_and_newer_schemas_are_reported(database: SqliteDatabase) -> None:
     async with Client.connect(database.url) as client:
-        with pytest.raises(StoreError, match="no such table"):
+        with pytest.raises(SchemaError, match="fairlane migrate"):
             await client.enqueue(reply, Message("hi"), tenant="acme")
         await client.migrate()
         connection = sqlite3.connect(database.path)
@@ -98,7 +168,7 @@ async def test_relative_path_is_resolved_from_the_working_directory(
 async def test_queue_operations_never_scan_the_backlog(
     database: SqliteDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A scan would make every round slower as the backlog grows."""
+    """A scan or a sort of it would make every round slower as the backlog grows."""
     statements: set[str] = set()
     connect = sqlite3.connect
 
@@ -115,26 +185,39 @@ async def test_queue_operations_never_scan_the_backlog(
     store = open_store(database.url, Settings(), clock=clock)
     submission = JobSubmission(tenant="acme", kind="reply", payload="{}", ordering_key="chat")
     submitted = await store.enqueue(submission)
+    later = replace(submission, due_at=clock.now + timedelta(seconds=1), ordering_key=None)
+    await store.enqueue(later)
+    clock.advance(seconds=1)
     work = WorkFilter(lanes=[Lane.STANDARD], kinds=[[("reply", 1)]])
-    await store.ready(work)
+    assert len((await store.ready(work, room=2)).candidates) == 2
     job = await claim_one(store, submitted.job_id, rules={"acme": TenantRule(jobs=1)})
     assert job is not None
     assert await settle_one(store, job, Settlement(state=JobState.SUCCEEDED))
     await store.reclaim(limit=1)
+    clock.advance(seconds=2)
+    second = timedelta(seconds=1) / timedelta(days=1)
+    expired = Retention(
+        succeeded_days=second, failed_days=second, history_days=second, key_days=second
+    )
+    assert (await store.clean_up(expired, tenant=ALL)).succeeded == 1
     await store.close()
     monkeypatch.undo()
 
     connection = sqlite3.connect(database.path)
-    scans = [
+    plans = [
         (detail, sql)
         for sql in statements
-        if sql.startswith(("SELECT", "UPDATE"))
+        if sql.startswith(("SELECT", "UPDATE", "DELETE"))
         for *_, detail in connection.execute("EXPLAIN QUERY PLAN " + sql)
-        if detail.startswith("SCAN") and detail != "SCAN bounded"
     ]
     connection.close()
     assert len(statements) > 8
-    assert scans == []
+    assert [
+        plan for plan in plans if plan[0].startswith("SCAN") and plan[0] != "SCAN bounded"
+    ] == []
+    # There are never many running jobs, so those may be sorted.
+    sorts = [sql for detail, sql in plans if detail == "USE TEMP B-TREE FOR ORDER BY"]
+    assert [sql for sql in sorts if "state = 'running'" not in sql] == []
 
 
 async def test_handler_stops_when_its_lease_ends_during_a_slow_renewal(
@@ -191,3 +274,32 @@ async def test_connection_that_commits_by_itself_is_refused(
     with pytest.raises(ConfigurationError, match="BEGIN"):
         await client.enqueue(reply, Message("hi"), tenant="acme", connection=connection)
     connection.close()
+
+
+async def test_connection_that_opened_too_late_serves_the_next_caller() -> None:
+    """A slow server would otherwise never renew a lease: each try began with a new connection."""
+    opened: list[sqlite3.Connection] = []
+    answers = threading.Event()
+
+    def connect() -> sqlite3.Connection:
+        assert answers.wait(10)
+        opened.append(sqlite3.connect(":memory:", check_same_thread=False))
+        return opened[-1]
+
+    pool = BlockingPool(connect, size=2)
+
+    async def use() -> None:
+        async with pool.lend() as lent:
+            await lent.call(lambda connection: connection.execute("SELECT 1"))
+
+    late = asyncio.create_task(use())
+    await asyncio.sleep(0)
+    late.cancel()
+    answers.set()
+    with pytest.raises(asyncio.CancelledError):
+        await late
+    await use()
+    await pool.close()
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        opened[0].execute("SELECT 1")

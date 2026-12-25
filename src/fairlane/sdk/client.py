@@ -1,7 +1,10 @@
 """Submits jobs and reads them back."""
 
 import asyncio
-from collections.abc import AsyncGenerator, Mapping, Sequence
+import math
+import time
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack
 from datetime import datetime
 from types import TracebackType
 from typing import Self
@@ -21,6 +24,8 @@ from fairlane.domain.jobs.entities import (
     JobState,
     JobSubmission,
     Resolution,
+    chosen,
+    job_id_text,
     validate_name,
     validate_owner,
 )
@@ -35,8 +40,9 @@ from fairlane.domain.jobs.ports import (
     PageQuery,
     RunNow,
     Submitted,
+    validate_period,
 )
-from fairlane.domain.jobs.registration import JobKind
+from fairlane.domain.jobs.registration import JobKind, require_kind
 from fairlane.domain.jobs.retention import Cleanup, Retention, TenantDeletion
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
@@ -44,9 +50,12 @@ from fairlane.domain.scheduling.explain import Explanation, explain
 from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.domain.workers import StoredWorker, WorkerHealth
 from fairlane.errors import InvalidJobError, JobNotFoundError
+from fairlane.infrastructure.execution.starting import end_starting_child
 from fairlane.sdk.audit import AuditLog, audit_logger, whose_work
 
 FIRST_PAUSE_SECONDS = 0.01
+LAST_LOOK_SECONDS = 0.1
+"""How long before its time runs out a wait looks once more, however long its pauses are by then."""
 
 
 class Client:
@@ -55,6 +64,9 @@ class Client:
     A ``tenant`` keeps the jobs, schedules and keys of one company or workspace apart. Leave it
     out for work that belongs to none, such as a job of the system itself. When reading or
     changing something, leaving it out means the work without a tenant, never that of any tenant.
+
+    A client that was closed opens again when it is entered again, also in another event loop, as
+    the tests of a web application do that start it several times.
     """
 
     def __init__(
@@ -67,6 +79,8 @@ class Client:
         self.watch = ChangeWatch(store)
         """Notices changed jobs for the open pages and for ``changes()``."""
         self._audit = AuditLog(store)
+        self._closed = False
+        self._open_again: Callable[[], tuple[JobStore, WakeTransport | None]] | None = None
 
     @classmethod
     def connect(
@@ -91,8 +105,17 @@ class Client:
         ``clock`` replaces the database's time, for tests that move time themselves.
         """
         chosen = settings or Settings.load()
-        transport = open_redis(redis_url, namespace=redis_namespace) if redis_url else None
-        return cls(open_store(url, chosen, pool=pool, clock=clock), chosen, transport)
+
+        def transport() -> WakeTransport | None:
+            return open_redis(redis_url, namespace=redis_namespace) if redis_url else None
+
+        def store() -> JobStore:
+            return open_store(url, chosen, pool=pool, clock=clock)
+
+        client = cls(store(), chosen, transport())
+        # A pool of the application stays in the event loop in which the application opened it.
+        client._open_again = lambda: (store() if pool is None else client.store, transport())
+        return client
 
     async def migrate(self, *, guard: TenantGuard | None = None) -> None:
         """Create or upgrade Fairlane's tables.
@@ -136,6 +159,8 @@ class Client:
         """
         if not wait_for_key and idempotency_key is None:
             raise InvalidJobError("wait_for_key=False needs an idempotency_key.")
+        if idempotency_key is None:  # With a key the program would only find its job again.
+            end_starting_child("submit a job")
         submission = self._submission(
             job,
             payload,
@@ -169,6 +194,7 @@ class Client:
 
     async def get(self, job_id: str, *, tenant: str | None = None) -> Job | None:
         """Read one job, or None when there is no such job for this tenant."""
+        job_id = job_id_text(job_id)
         return await self.store.get(job_id, tenant=tenant)
 
     async def find(
@@ -284,6 +310,7 @@ class Client:
         ``until`` count only the jobs that were submitted in that time.
         """
         validate_owner(owner)
+        validate_period(since, until)
         if stop_at is not None and stop_at < 1:
             raise InvalidJobError("stop_at must be at least 1.")
         return await self.store.counts(
@@ -318,6 +345,7 @@ class Client:
         workers = await self.store.workers()
         return explain(
             job,
+            is_due=await self.store.is_due(job),
             blocker=await self.store.blocker(job),
             workers=[w.report for w in workers if w.health is WorkerHealth.RUNNING],
             tenant_running=await self.store.running_of(tenant),
@@ -348,6 +376,7 @@ class Client:
 
     async def history(self, job_id: str, *, tenant: str | None = None) -> Sequence[HistoryEntry]:
         """Read every ended attempt and operator action of a job, oldest first."""
+        job_id = job_id_text(job_id)
         return await self.store.history(job_id, tenant=tenant)
 
     async def cancel(
@@ -375,11 +404,14 @@ class Client:
         commit. A job that is running raises ``JobRunningError``: cancel it after the commit,
         without ``connection``.
         """
+        job_id = job_id_text(job_id)
         action = OperatorAction(actor=actor, reason=reason)
         job = await self.store.cancel(
             job_id, tenant=tenant, generation=generation, action=action, connection=connection
         )
         await self._audit.record("cancel", job, action, connection=connection)
+        if connection is None:
+            self.wake()
         return job
 
     async def run_now(
@@ -403,6 +435,7 @@ class Client:
         Pass ``connection`` to do it together with your own writes, and call ``wake`` after the
         commit.
         """
+        job_id = job_id_text(job_id)
         action = OperatorAction(actor=actor, reason=reason)
         answer = await self.store.run_now(
             job_id, tenant=tenant, action=action, connection=connection
@@ -461,7 +494,7 @@ class Client:
             job.id,
             tenant=job.submission.tenant,
             generation=job.generation,
-            resolution=resolution,
+            resolution=chosen("resolution", resolution, Resolution),
             action=action,
             connection=connection,
         )
@@ -628,7 +661,9 @@ class Client:
         action = OperatorAction(actor=actor, reason=reason)
         validate_name("tenant", tenant)
         audit_logger.info("delete everything by %s: work %s", action.actor, whose_work(tenant))
-        return await self.store.delete_tenant(tenant, action=action)
+        deleted = await self.store.delete_tenant(tenant, action=action)
+        self.wake()
+        return deleted
 
     async def wait(
         self, job_id: str, *, tenant: str | None = None, timeout_seconds: float | None = None
@@ -637,8 +672,12 @@ class Client:
 
         Raises ``TimeoutError`` when that takes longer than ``timeout_seconds``. The job itself
         is not affected.
+
+        Do not wait for a job inside a handler. The waiting job keeps its place, and nothing runs
+        once every place of the workers is taken like this.
         """
         pause = FIRST_PAUSE_SECONDS
+        ends_at = math.inf if timeout_seconds is None else time.monotonic() + timeout_seconds
         async with asyncio.timeout(timeout_seconds):
             while True:
                 job = await self.get(job_id, tenant=tenant)
@@ -646,7 +685,8 @@ class Client:
                     raise JobNotFoundError(job_id, tenant=tenant)
                 if job.state in SETTLED:
                     return job
-                await asyncio.sleep(pause)
+                last_look_in = ends_at - LAST_LOOK_SECONDS - time.monotonic()
+                await asyncio.sleep(min(pause, last_look_in) if last_look_in > 0 else pause)
                 pause = min(2 * pause, self.settings.poll_seconds)
 
     def _submission[PayloadT](
@@ -662,6 +702,7 @@ class Client:
         idempotency_key: str | None = None,
         correlation_id: str | None = None,
     ) -> JobSubmission:
+        require_kind(job)
         options = job.options
         return JobSubmission(
             tenant=tenant,
@@ -681,13 +722,19 @@ class Client:
 
     async def close(self) -> None:
         """Close the connections the client opened. Leaving ``async with`` does the same."""
-        await self.watch.close()
-        await self._audit.close()
-        if self.transport is not None:
-            await self.transport.close()
-        await self.store.close()
+        self._closed = True
+        async with AsyncExitStack() as closing:  # Closes the rest when one fails or is cancelled.
+            closing.push_async_callback(self.store.close)
+            if self.transport is not None:
+                closing.push_async_callback(self.transport.close)
+            closing.push_async_callback(self._audit.close)
+            closing.push_async_callback(self.watch.close)
 
     async def __aenter__(self) -> Self:
+        if self._closed and self._open_again is not None:
+            self.store, self.transport = self._open_again()
+            self.watch, self._audit = ChangeWatch(self.store), AuditLog(self.store)
+            self._closed = False
         return self
 
     async def __aexit__(

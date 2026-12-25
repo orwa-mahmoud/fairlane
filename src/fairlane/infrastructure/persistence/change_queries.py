@@ -52,16 +52,20 @@ class _Finder:
         )
         self._running: dict[str, tuple[int, str | None, bool]] = {}
         self._due_soon: set[str] = set()
+        self._watched_until: int | None = None
+        """Jobs that are due later than this were in no look at what is due soon."""
 
     async def find(self) -> Sequence[JobChange]:
         jobs, history = self._jobs.place, self._history.place
         running, due_soon = self._running, self._due_soon
+        watched_until = self._watched_until
         try:
             return await self._find()
         except BaseException:
             # What was read is not told, so the next call has to read it again.
             self._jobs.place, self._history.place = jobs, history
             self._running, self._due_soon = running, due_soon
+            self._watched_until = watched_until
             raise
 
     async def _find(self) -> Sequence[JobChange]:
@@ -101,18 +105,20 @@ class _Finder:
         return [row for row in rows if before.get(row["id"]) != self._running[row["id"]]]
 
     async def _became_ready(self, session: Session, now: int) -> list[Row]:
+        unwatched = await self._due_unwatched(session, now)
+        self._watched_until = now + micros(DUE_SOON_SECONDS)
         soon = await session.rows(
             "SELECT id FROM fairlane_jobs WHERE state IN ('scheduled', 'retrying')"
             " AND due_at <= ? ORDER BY due_at, sequence LIMIT ?",
-            now + micros(DUE_SOON_SECONDS),
+            self._watched_until,
             DUE_SOON,
         )
         before = self._due_soon
         self._due_soon = {row["id"] for row in soon}
         gone = before - self._due_soon
         if not gone:
-            return []
-        return await session.rows(
+            return unwatched
+        return unwatched + await session.rows(
             "".join(
                 (
                     _SELECT_FIELDS,
@@ -121,6 +127,22 @@ class _Finder:
                 )
             ),
             tuple(gone),
+        )
+
+    async def _due_unwatched(self, session: Session, now: int) -> list[Row]:
+        """Find jobs that became due unseen, because the last look was too long ago."""
+        if self._watched_until is None or now <= self._watched_until:
+            return []
+        return await session.rows(
+            "".join(
+                (
+                    _SELECT_FIELDS,
+                    " FROM fairlane_jobs j WHERE j.state = 'waiting'"
+                    " AND j.due_at > ? AND j.due_at <= ?",
+                )
+            ),
+            self._watched_until,
+            now,
         )
 
 
@@ -177,7 +199,8 @@ class _Numbered:
     def _advance(self, numbers: Sequence[int]) -> None:
         newest = numbers[-1]
         # A server that restarts may skip thousands of numbers that nobody will ever use.
-        expected = range(max(self.place.last + 1, newest - NUMBERS_WATCHED), newest)
+        watched = ROWS_PER_READ + NUMBERS_WATCHED
+        expected = range(max(self.place.last + 1, newest - watched), newest)
         until = time.monotonic() + MISSING_SECONDS
         missing = self.place.missing | dict.fromkeys(
             sorted(set(expected).difference(numbers)), until

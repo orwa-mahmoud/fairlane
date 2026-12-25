@@ -3,7 +3,7 @@
 import asyncio
 from dataclasses import dataclass
 
-from fairlane.domain.jobs.entities import Job
+from fairlane.domain.jobs.entities import Job, JobState
 from fairlane.domain.jobs.ports import LARGEST_GROUP, JobStore, Settlement
 from fairlane.errors import StoreError
 
@@ -21,8 +21,8 @@ class OutcomeWriter:
         self._unstored: dict[tuple[str, int], _Outcome] = {}
         self._writing: asyncio.Task[None] | None = None
 
-    async def write(self, job: Job, settlement: Settlement) -> Settlement | None:
-        """Store how an attempt ended and return that, or None when its job was lost before.
+    async def write(self, job: Job, settlement: Settlement) -> JobState | None:
+        """Store how an attempt ended and return the job's state, or None when the job was lost.
 
         The first outcome of an attempt counts. Cancelling a caller does not take it back, and
         a second call for the same attempt waits for it. A group that fails raises
@@ -34,10 +34,11 @@ class OutcomeWriter:
             outcome = _Outcome(job, settlement, asyncio.get_running_loop().create_future())
             self._unstored[attempt] = outcome
             self._waiting.append(outcome)
-        if self._writing is None:
+        # A write that was cancelled before it began has ended without clearing its place.
+        if self._writing is None or self._writing.done():
             # The task begins after everything that ends in this turn of the event loop.
             self._writing = asyncio.create_task(self._write_groups())
-        return outcome.settlement if await asyncio.shield(outcome.stored) else None
+        return await asyncio.shield(outcome.stored)
 
     async def close(self) -> None:
         """Give up what nobody waits for any more."""
@@ -63,7 +64,7 @@ class OutcomeWriter:
                     one.stored.set_exception(_failed(answer))
                     one.stored.exception()  # Mark it as seen. A caller may have left.
                 else:
-                    one.stored.set_result(one.job.id in answer)
+                    one.stored.set_result(answer.get(one.job.id))
         finally:
             for one in group:
                 del self._unstored[one.job.id, one.job.generation]
@@ -80,4 +81,4 @@ def _failed(cause: BaseException) -> StoreError:
 class _Outcome:
     job: Job
     settlement: Settlement
-    stored: asyncio.Future[bool]
+    stored: asyncio.Future[JobState | None]

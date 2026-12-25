@@ -5,8 +5,10 @@ row versioning. No database setting is changed. SQL Server has no notifications 
 workers in other processes find work by polling.
 """
 
+import asyncio
 import re
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from inspect import iscoroutinefunction
@@ -15,6 +17,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 import mssql_python
 
+from fairlane._finish import finish
 from fairlane.domain.jobs.operations import Operation
 from fairlane.domain.jobs.ports import Clock
 from fairlane.errors import (
@@ -28,14 +31,23 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.blocking_pool import BlockingPool, Lent
 from fairlane.infrastructure.persistence.gate import ConnectionGate
-from fairlane.infrastructure.persistence.schema import TypeNames
-from fairlane.infrastructure.persistence.sql_base import Row, Session, Then, expand
-from fairlane.infrastructure.persistence.sql_store import (
-    SqlStore,
+from fairlane.infrastructure.persistence.locking import (
     claimable_jobs,
     due_jobs,
     held_jobs,
     limited_tenants,
+    lost_job,
+)
+from fairlane.infrastructure.persistence.schema import TypeNames
+from fairlane.infrastructure.persistence.sql_base import (
+    MissingTablesError,
+    Row,
+    Session,
+    Then,
+    expand,
+)
+from fairlane.infrastructure.persistence.sql_store import (
+    SqlStore,
 )
 
 DEFAULT_PORT: Final = 1433
@@ -53,10 +65,11 @@ MOST_UNITS: Final = 4000
 """The longest NVARCHAR that is not NVARCHAR(MAX), in UTF-16 units."""
 
 # Server error numbers, from the SQL Server error reference.
-_DUPLICATE: Final = (2601, 2627)
-_UNDONE: Final = (1205, 3960)
 _LOCK_TIMEOUT: Final = 1222
+_NO_SUCH_TABLE_OR_COLUMN: Final = (208, 207)
 _TIMEOUT_STATES: Final = ("HYT00", "HYT01")
+_TOO_LATE: Final = "SQL Server could not serve the request in time."
+_UNREACHABLE: Final = "08001"
 _LINK_FAILURE: Final = "08"
 """How the state of every error about the connection itself begins."""
 _EXACT: Final = "COLLATE Latin1_General_100_BIN2"
@@ -146,7 +159,17 @@ class SqlServerStore(SqlStore):
     claimable_jobs = claimable_jobs(hint=f" WITH (UPDLOCK, READPAST, ROWLOCK, {_BY_ID})")
     held_jobs = held_jobs(hint=f" WITH (UPDLOCK, ROWLOCK, {_BY_ID})")
     due_jobs = due_jobs(hint=" WITH (UPDLOCK, READPAST, ROWLOCK)")
-    limited_tenants = limited_tenants(hint=" WITH (UPDLOCK, ROWLOCK, FORCESEEK)")
+    lost_job = lost_job(hint=f" WITH (UPDLOCK, READPAST, ROWLOCK, {_BY_ID})")
+    free_tenants = limited_tenants(hint=" WITH (UPDLOCK, READPAST, ROWLOCK)")
+    # Finds the committed rows first. A lock on all rows of a tenant would wait for an application
+    # that has submitted the first job of the tenant in another lane and has not committed yet.
+    limited_tenants = (
+        "SELECT t.tenant, t.lane"
+        " FROM (SELECT tenant, lane FROM fairlane_tenants WHERE tenant IN (?)) known"
+        " INNER LOOP JOIN fairlane_tenants t WITH (UPDLOCK, ROWLOCK, FORCESEEK)"
+        " ON t.tenant = known.tenant AND t.lane = known.lane"
+        " ORDER BY t.tenant, t.lane"
+    )
 
     def __init__(self, pool: SqlServerPool, *, owns_pool: bool, clock: Clock | None = None) -> None:
         super().__init__(clock)
@@ -287,6 +310,11 @@ class SqlServerStore(SqlStore):
             )
 
     @override
+    async def _lock_schedules_of(self, session: Session, tenant: str) -> None:
+        # An update waits for each row it looks at, so two of these would wait for each other.
+        await self._lock(session, "schedules", tenant)
+
+    @override
     async def _keep_first_key(self, session: Session, *values: object) -> bool:
         # The lock makes a concurrent submission of the same key wait here, and no other one.
         # Nothing fails, because an error would end a caller's transaction when XACT_ABORT is on.
@@ -388,25 +416,31 @@ class _QueueSession(_PooledSession):
 
 
 class _CallerSession:
-    """A caller's connection, used on the caller's thread."""
+    """A caller's connection, used from another thread while the caller waits.
+
+    On the caller's own thread a wait for a lock would stop the event loop, and with it a
+    transaction of the same process that holds the lock.
+    """
 
     def __init__(self, connection: Any) -> None:
         self._connection = connection
 
     async def run(self, sql: str, *values: object) -> int:
-        with _store_errors():
-            return _run(self._connection, sql, values)
+        return await self._call(lambda: _run(self._connection, sql, values))
 
     async def rows(self, sql: str, *values: object) -> list[Row]:
         # The caller's isolation could keep every row that is read locked until the commit.
         if " WITH (" not in sql:
             sql = _TABLE.sub(r"\g<0> WITH (READCOMMITTED)", sql)
-        with _store_errors():
-            return _rows(self._connection, sql, values)
+        return await self._call(lambda: _rows(self._connection, sql, values))
 
     async def run_each(self, sql: str, rows: Sequence[Sequence[object]]) -> None:
-        with _store_errors():
-            _run_each(self._connection, sql, rows)
+        await self._call(lambda: _run_each(self._connection, sql, rows))
+
+    async def _call[T](self, work: Callable[[], T]) -> T:
+        # A thread of its own: waiting callers could take every thread that the process shares.
+        with _store_errors(), ThreadPoolExecutor(1, thread_name_prefix="fairlane-caller") as thread:
+            return await finish(asyncio.get_running_loop().run_in_executor(thread, work))
 
 
 def _statement(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
@@ -421,20 +455,24 @@ def _statement(sql: str, values: Sequence[object]) -> tuple[str, list[object]]:
     return text.replace("LIMIT ?", "OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY"), flat
 
 
-def _sizes(values: Sequence[object]) -> list[tuple[int, int, int]] | None:
+def _sizes(values: Sequence[object]) -> list[tuple[int, int, int]]:
     """Declare the same types whatever the values are.
 
     The driver would otherwise size each parameter by its value, and SQL Server would plan a
-    statement again for every new length of a name.
+    statement again for every new length of a name. It would also convert plain ASCII text itself,
+    which on macOS ends the process when two threads do it at once.
     """
-    if any(isinstance(value, str) and _units(value) > MOST_UNITS for value in values):
-        return None
     return [
         (mssql_python.SQL_BIGINT, 0, 0)
         if isinstance(value, int)
-        else (mssql_python.SQL_WVARCHAR, MOST_UNITS, 0)
+        else (mssql_python.SQL_WVARCHAR, _length(value), 0)
         for value in values
     ]
+
+
+def _length(value: object) -> int:
+    """Return the length to declare for a text, where 0 stands for NVARCHAR(MAX)."""
+    return 0 if isinstance(value, str) and _units(value) > MOST_UNITS else MOST_UNITS
 
 
 def _units(text: str) -> int:
@@ -497,13 +535,43 @@ def _store_errors() -> Iterator[None]:
         raise _translated(exc) from exc
 
 
+_MEANINGS: Final[dict[object, tuple[type[StoreError], str]]] = {
+    **dict.fromkeys((2601, 2627), (DuplicateRowError, "SQL Server refused a duplicate row.")),
+    **dict.fromkeys(
+        (1205, 3960),
+        (StoreConflictError, "SQL Server undid a transaction that met another one."),
+    ),
+    _LOCK_TIMEOUT: (StoreBusyError, _TOO_LATE),
+    **dict.fromkeys(
+        (229, 230, 262),
+        (StoreError, "SQL Server refused the operation. Its user lacks a right for it."),
+    ),
+    # A login whose database does not exist is refused with the first of them too.
+    **dict.fromkeys(
+        (18456, 4060),
+        (
+            StoreError,
+            "SQL Server refused the login. Check the user, the password and the database in the "
+            "URL.",
+        ),
+    ),
+}
+"""What the errors of the server mean, by their number in the SQL Server error reference."""
+
+
 def _translated(error: Any) -> StoreError:
-    if error.native_error in _DUPLICATE:
-        return DuplicateRowError("SQL Server refused a duplicate row.")
-    if error.native_error in _UNDONE:
-        return StoreConflictError("SQL Server undid a transaction that met another one.")
-    if error.native_error == _LOCK_TIMEOUT or error.sqlstate in _TIMEOUT_STATES:
-        return StoreBusyError("SQL Server could not serve the request in time.")
+    if error.native_error in _NO_SUCH_TABLE_OR_COLUMN:
+        return MissingTablesError()
+    if error.native_error in _MEANINGS:
+        kind, message = _MEANINGS[error.native_error]
+        return kind(message)
+    if error.sqlstate in _TIMEOUT_STATES:
+        return StoreBusyError(_TOO_LATE)
+    if error.sqlstate == _UNREACHABLE:
+        return StoreError(
+            f"SQL Server cannot be reached (error {error.native_error}). Check that it runs, and "
+            "the host, the port and the options in the URL."
+        )
     return StoreError(
         f"SQL Server could not complete the operation (error {error.native_error}, "
         f"state {error.sqlstate})."

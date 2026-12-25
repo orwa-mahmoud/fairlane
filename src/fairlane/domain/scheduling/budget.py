@@ -90,26 +90,41 @@ class ResourceLedger:
         return True
 
     def pause_cpu(self, job_id: str) -> None:
-        """Hand back a job's CPU at a point where it only waits."""
-        reservation = self._reservations[job_id]
-        if reservation.cpu_held:
+        """Hand back a job's CPU at a point where it only waits.
+
+        Like the two below, this changes nothing for a job that has ended. A task that its handler
+        started may still wait then.
+        """
+        reservation = self._reservations.get(job_id)
+        if reservation is not None and reservation.cpu_held:
             self._used[reservation.lane] -= _cpu(reservation)
             reservation.cpu_held = False
 
     def resume_cpu(self, job_id: str) -> bool:
         """Take a paused job's CPU back. Returns False while it has to wait for its turn."""
-        reservation = self._reservations[job_id]
-        if reservation.cpu_held:
+        reservation = self._reservations.get(job_id)
+        if reservation is None or reservation.cpu_held:
             return True
         if job_id not in self._cpu_queue:
             self._cpu_queue.append(job_id)
         unheld = self.capacity.total.cpu_millicores - self.used.cpu_millicores
         if self._cpu_queue[0] != job_id or reservation.cost.cpu_millicores > unheld:
             return False
-        self._cpu_queue.remove(job_id)
-        self._used[reservation.lane] += _cpu(reservation)
-        reservation.cpu_held = True
+        self.retake_cpu(job_id)
         return True
+
+    def retake_cpu(self, job_id: str) -> None:
+        """Count a paused job's CPU again at once, though others may hold it by now.
+
+        A handler goes on without waiting for its turn when a time limit of its own ends the
+        pause. Nothing new starts until the jobs fit the worker again.
+        """
+        if job_id in self._cpu_queue:
+            self._cpu_queue.remove(job_id)
+        reservation = self._reservations.get(job_id)
+        if reservation is not None and not reservation.cpu_held:
+            self._used[reservation.lane] += _cpu(reservation)
+            reservation.cpu_held = True
 
 
 def _held(reservation: _Reservation) -> Resources:

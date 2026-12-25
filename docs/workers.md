@@ -9,6 +9,11 @@ await worker.run()
 
 A worker checks the tables first and stops with an error when they do not match its release.
 
+The command writes warnings and errors to standard error. To see more, or to write them elsewhere, set up
+Python's `logging` in the module that you name, for example with `logging.basicConfig(level=logging.INFO)`.
+In a program of your own, give `logging.config.dictConfig` the entry `"disable_existing_loggers": False`.
+Without it, Python silences the loggers of every package imported before, Fairlane's too.
+
 With only the database set, a worker runs 50 jobs at once, first in, first out. No lane has room of its
 own, no tenant has a limit, and nothing else needs a setting.
 
@@ -354,7 +359,8 @@ Windows has no SIGTERM. Send Ctrl-Break to a worker's process group instead.
 
 ## Settings
 
-Each can be passed to `Settings(...)` or set as a variable. A value in code wins.
+Each can be passed to `Settings(...)` or set as a variable. A value in code wins, and an empty
+variable counts as not set.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -371,7 +377,7 @@ Each can be passed to `Settings(...)` or set as a variable. A value in code wins
 | `FAIRLANE_DATABASE_WAIT_SECONDS` | 10 | How long to wait for a lock or a connection |
 | `FAIRLANE_JOBS_AHEAD` | 0 | How many jobs a worker without a free place [takes ahead](#take-jobs-ahead) |
 | `FAIRLANE_REPORT_SECONDS` | 10 | How often a worker reports its load |
-| `FAIRLANE_MAX_PAYLOAD_BYTES` | 65536 | The largest payload or result |
+| `FAIRLANE_MAX_PAYLOAD_BYTES` | 65536 | The largest payload or result, and about the most that one [operation of a calculation job](jobs.md#cpu-work) takes or returns |
 | `FAIRLANE_KEEP_ERROR_MESSAGES` | false | Whether [the text of every error](jobs.md#retries) is stored |
 
 ## Metrics and events
@@ -386,6 +392,8 @@ text = metrics.prometheus()
 full it is, `fairlane_lane_kept` and `fairlane_lane_most` what each lane gets, and
 `fairlane_compute_most` and `fairlane_compute_reserved` the same for calculation jobs. The label
 `resource` is `tasks` for a worker that counts jobs, or `cpu_millicores` and `memory_mib`.
+`fairlane_waiting_jobs` covers only the jobs next in line that the worker has just looked at. For the
+length of the queue, use `client.counts(tenant=ALL)`.
 
 Serve the text from your own endpoint. Labels are kinds, lanes, outcomes, reasons and workers, never
 tenants or ids. An observer can also be your own function that receives typed events, with the

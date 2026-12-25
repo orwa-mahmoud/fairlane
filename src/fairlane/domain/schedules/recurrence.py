@@ -7,8 +7,8 @@ matches if either does.
 
 When clocks change, a rule with a fixed hour still runs once for each of its times: a time that
 is skipped runs at the moment the clocks jump, and a time that comes twice runs the first time. A
-rule whose hour is ``*`` follows elapsed time instead: skipped times do not run and repeated ones
-run twice.
+rule whose hour is ``*`` or ``*/1`` follows elapsed time instead: skipped times do not run and
+repeated ones run twice.
 """
 
 from calendar import monthrange
@@ -37,8 +37,8 @@ _MONTHS: Final = (
 )
 _WEEKDAYS: Final = ("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT")
 _SUNDAY: Final = 7
-_SEARCH_DAYS: Final = 366 * 9
-"""Long enough to meet 29 February across a century that is not a leap year."""
+_SEARCH_DAYS: Final = 366 * 41
+"""Long enough to meet 29 February on one weekday across a century that is not a leap year."""
 _LARGEST_SHIFT: Final = timedelta(hours=3)
 """More than clocks go back at once, so no repeated time is overlooked."""
 _DAY: Final = timedelta(days=1)
@@ -85,7 +85,7 @@ class Recurrence:
             _months=_MONTH.members(month),
             _weekdays=frozenset(number % _SUNDAY for number in _DAY_OF_WEEK.members(weekday)),
             _either_day=not day.startswith("*") and not weekday.startswith("*"),
-            _every_hour=hour == "*",
+            _every_hour=hour in ("*", "*/1"),
         )
         if not recurrence._can_match():
             raise ConfigurationError(f"{rule!r} names a day that no month has.")
@@ -223,8 +223,9 @@ class _Field:
         if text.upper() in self.names:
             return self.low + self.names.index(text.upper())
         if not _is_number(text) or not self.low <= int(text) <= self.high:
+            named = f" or a name such as {self.names[1]}" if self.names else ""
             raise ConfigurationError(
-                f"The {self.name} {text!r} is not a number from {self.low} to {self.high}."
+                f"The {self.name} {text!r} is not a number from {self.low} to {self.high}{named}."
             )
         return int(text)
 

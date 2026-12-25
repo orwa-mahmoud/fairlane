@@ -34,9 +34,13 @@ class ProgressKeeper:
 
     def report(self, job: Job, progress: Progress) -> None:
         """Remember a job's progress. What a handler reports after its attempt is ignored."""
+        if self.holds(job):
+            self._held[job.id].newest = progress
+
+    def holds(self, job: Job) -> bool:
+        """Whether this attempt still runs. A later one of the same job is another ``Job``."""
         held = self._held.get(job.id)
-        if held is not None and held.job is job:
-            held.newest = progress
+        return held is not None and held.job is job
 
     def newest(self, job_id: str) -> Progress | None:
         held = self._held.get(job_id)

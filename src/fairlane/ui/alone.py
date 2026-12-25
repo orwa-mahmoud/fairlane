@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import Any, Final
+from urllib.parse import urlunsplit
 
 from fairlane.bootstrap.backends import WEB_SERVER
 from fairlane.domain.jobs.entities import All
@@ -32,8 +33,8 @@ class Admin:
     name: str
     password: str = field(repr=False)
     sees_data: bool = True
-    """Whether the server ever sends what jobs were given, what they returned and what their
-    errors said."""
+    """Whether the server ever sends what jobs were given, what they returned and the kept
+    messages of their errors."""
 
     def __post_init__(self) -> None:
         if not self.password:
@@ -91,6 +92,8 @@ def protected_page(
 
 def open_socket(host: str, port: int) -> socket.socket:
     """Take the address before anything starts, so that a wrong one is reported at once."""
+    if not host:  # The system would take it for every address.
+        raise ConfigurationError("The host is empty. Use 0.0.0.0 to listen on every address.")
     try:
         (family, _, _, _, address), *_ = socket.getaddrinfo(
             host, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE
@@ -98,6 +101,13 @@ def open_socket(host: str, port: int) -> socket.socket:
         return socket.create_server(address[:2], family=family)
     except (OSError, OverflowError) as exc:
         raise ConfigurationError(f"{host} port {port} cannot be used: {exc}") from exc
+
+
+def address_of(host: str, listening: socket.socket) -> str:
+    """Return the address to open in a browser. Port 0 let the system choose the port."""
+    port = listening.getsockname()[1]
+    name = f"[{host}]" if ":" in host else host
+    return urlunsplit(("http", f"{name}:{port}", "/", "", ""))
 
 
 def web_server(application: Application) -> Any:

@@ -5,7 +5,9 @@ import sqlite3
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from typing import override
 
+from fairlane.errors import StoreError
 from fairlane.infrastructure.persistence.blocking_pool import BlockingPool, Lent
 
 
@@ -21,11 +23,26 @@ class SqlitePool(BlockingPool[sqlite3.Connection]):
         self.busy_timeout_seconds = busy_timeout_seconds
 
         def connect() -> sqlite3.Connection:
-            connection = sqlite3.connect(path, timeout=busy_timeout_seconds, isolation_level=None)
+            if not path.parent.is_dir():
+                raise StoreError(f"SQLite cannot open {path}, because its folder does not exist.")
+            try:
+                connection = sqlite3.connect(
+                    path, timeout=busy_timeout_seconds, isolation_level=None
+                )
+            except sqlite3.OperationalError as exc:
+                raise StoreError(
+                    f"SQLite cannot open {path}. Check that it is a file, and that this user may "
+                    "read and write it and its folder."
+                ) from exc
             connection.execute("PRAGMA synchronous = FULL")
             return connection
 
         super().__init__(connect, size=size)
+        self._writer = asyncio.Lock()
+
+    @override
+    def renew_locks(self) -> None:
+        super().renew_locks()
         self._writer = asyncio.Lock()
 
     @asynccontextmanager
@@ -44,24 +61,37 @@ class SqlitePool(BlockingPool[sqlite3.Connection]):
             with waiting(connection, wait_seconds):
                 _begin_write(connection)
 
-        async with asyncio.timeout(wait_seconds):
-            await self._writer.acquire()
-        try:
-            async with self.transaction(begin, urgent=urgent) as lent:
-                yield lent
-        finally:
-            self._writer.release()
+        with self.loop.use():
+            async with asyncio.timeout(wait_seconds):
+                await self._writer.acquire()
+            try:
+                async with self.transaction(begin, urgent=urgent) as lent:
+                    yield lent
+            finally:
+                self._writer.release()
 
 
 @contextmanager
 def waiting(connection: sqlite3.Connection, seconds: float) -> Iterator[None]:
     """Change how long a connection waits for other writers, and change it back at the end."""
-    before = connection.execute("PRAGMA busy_timeout").fetchone()[0]
-    connection.execute(f"PRAGMA busy_timeout = {int(seconds * 1000)}")
+    before = busy_timeout(connection)
+    _wait_for(connection, seconds)
     try:
         yield
     finally:
-        connection.execute(f"PRAGMA busy_timeout = {before}")
+        _wait_for(connection, before)
+
+
+def busy_timeout(connection: sqlite3.Connection) -> float:
+    """Return how many seconds a connection waits for other writers."""
+    cursor = connection.cursor()
+    cursor.row_factory = None  # A caller's connection may have its own row type.
+    milliseconds: int = cursor.execute("PRAGMA busy_timeout").fetchone()[0]
+    return milliseconds / 1000
+
+
+def _wait_for(connection: sqlite3.Connection, seconds: float) -> None:
+    connection.execute(f"PRAGMA busy_timeout = {round(seconds * 1000)}")
 
 
 def _begin_write(connection: sqlite3.Connection) -> None:

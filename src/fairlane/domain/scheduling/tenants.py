@@ -44,6 +44,8 @@ class TenantRule:
             raise ConfigurationError(
                 f"{name} of a TenantRule must be a whole number of at least 1, got {value!r}."
             )
+        # A copy, because a worker's report is written from it and takes no other kind of mapping.
+        object.__setattr__(self, "lanes", dict(self.lanes))
 
     @property
     def has_limits(self) -> bool:

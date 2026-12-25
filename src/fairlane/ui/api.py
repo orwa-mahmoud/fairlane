@@ -1,5 +1,6 @@
 """What each address of the API does, through the same client an application uses."""
 
+import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields, replace
@@ -24,6 +25,7 @@ from fairlane.errors import (
     ScheduleConflictError,
     ScheduleNotFoundError,
     StaleJobError,
+    StoreError,
 )
 from fairlane.sdk.audit import audit_logger, whose_work
 from fairlane.sdk.client import Client
@@ -41,6 +43,8 @@ from fairlane.ui.fields import Body, ChosenJob, Query
 from fairlane.ui.live import Live, Stream
 from fairlane.ui.reasons import reasons
 from fairlane.ui.web import RequestError
+
+logger = logging.getLogger("fairlane.ui")
 
 JOB_ACTIONS: Final = (
     Action.VIEW_DATA,
@@ -252,7 +256,11 @@ async def cancel_jobs(call: Call) -> Document:
 async def _each(
     chosen: Sequence[ChosenJob], change: Callable[[ChosenJob], Awaitable[Job]]
 ) -> Document:
-    """Change one job after the other. One that is refused does not keep the others from it."""
+    """Change one job after the other. One that is refused does not keep the others from it.
+
+    When the database fails half way, the answer has the jobs up to there, so that the caller can go
+    on with the next one.
+    """
     ended: list[Document] = []
     for each in chosen:
         state, error = None, None
@@ -262,6 +270,11 @@ async def _each(
             error = str(exc)
         except tuple(REFUSALS) as exc:
             error = next(text for kind, text in REFUSALS.items() if isinstance(exc, kind))
+        except StoreError:
+            if not ended:
+                raise
+            logger.exception("Only %d of %d chosen jobs were changed", len(ended), len(chosen))
+            break
         ended.append({"id": each.id, "state": state, "error": error})
     return {"jobs": ended}
 
@@ -304,7 +317,7 @@ async def resolve_job(call: Call) -> Document:
 async def list_schedules(call: Call) -> Document:
     whose = call.query.whose()
     await call.access.require(Action.VIEW, whose)
-    stored = await call.client.schedules(tenant=whose.tenant, owner=call.query.owner())
+    stored = await _schedules(call, whose, owner=call.query.owner())
     return {"schedules": [schedule_document(schedule) for schedule in stored]}
 
 
@@ -464,10 +477,22 @@ async def _readable_job(call: Call, job_id: str, tenant: str | None) -> Job:
     return job
 
 
+async def _schedules(
+    call: Call, whose: Whose, *, owner: str | None = None
+) -> Sequence[StoredSchedule]:
+    """Read schedules. When this server cannot read one, tell a user who may see all of them."""
+    try:
+        return await call.client.schedules(tenant=whose.tenant, owner=owner)
+    except ConfigurationError as exc:
+        logger.exception("The schedules cannot be read")
+        await call.access.require(Action.VIEW, whose, refusal=NOT_VISIBLE)
+        raise RequestError(HTTPStatus.SERVICE_UNAVAILABLE, str(exc)) from exc
+
+
 async def _visible_schedule(call: Call) -> StoredSchedule:
     """Read a schedule under the same rule as a job."""
     name, tenant = call.query.required("name"), call.query.tenant()
-    listed = await call.client.schedules(tenant=tenant)
+    listed = await _schedules(call, Whose(tenant, ALL))
     stored = next((found for found in listed if found.schedule.name == name), None)
     whose = Whose(tenant, ALL) if stored is None else Whose.stored(stored.schedule.submission)
     await call.access.require(Action.VIEW, whose, refusal=NOT_VISIBLE)

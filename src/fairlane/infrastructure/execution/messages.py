@@ -5,18 +5,25 @@ Each message is measured before it is sent and carries plain data only.
 
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
-from typing import Final, Protocol
+from typing import Any, Final, Protocol
 
 from fairlane.domain.jobs.entities import Progress
 from fairlane.domain.jobs.failures import MAX_MESSAGE_LENGTH, Failure
 from fairlane.domain.jobs.operations import Access
 from fairlane.infrastructure.execution import wire
 
-ENVELOPE_BYTES = 4096 + 12 * MAX_MESSAGE_LENGTH
+ENVELOPE_BYTES: Final = 4096 + 12 * MAX_MESSAGE_LENGTH
 """Room for the fields around a payload of the largest allowed size.
 
 One of them is the message of an error, in which JSON writes a character with up to 12 bytes.
 """
+QUOTING: Final = 2
+"""How much longer a payload, which is JSON already, may become as a text inside a message."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Ready:
+    """Child to worker: the handlers are imported, so jobs can run."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -51,6 +58,10 @@ class Answer:
 
     value: object = None
     failed: bool = False
+    refusal: Mapping[str, Any] | None = None
+    """What a ``JobFailedError`` of the operation said, from which the child makes it again."""
+    uncertain: str | None = None
+    """The text of an ``UncertainOutcomeError`` of the operation."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -64,9 +75,9 @@ class Done:
     """How far the child's peak memory rose above what it needed to start."""
 
 
-type Message = Run | Call | Answer | Done | Progress
+type Message = Ready | Run | Call | Answer | Done | Progress
 
-_KINDS: Final = {kind.__name__: kind for kind in (Run, Call, Answer, Done, Progress)}
+_KINDS: Final = {kind.__name__: kind for kind in (Ready, Run, Call, Answer, Done, Progress)}
 
 
 class Pipe(Protocol):
@@ -75,6 +86,8 @@ class Pipe(Protocol):
     def send_bytes(self, buf: bytes, /) -> None: ...
 
     def recv_bytes(self, maxlength: int | None = None, /) -> bytes: ...
+
+    def fileno(self) -> int: ...
 
     def close(self) -> None: ...
 
@@ -85,15 +98,20 @@ def send(connection: Pipe, message: Message, *, max_bytes: int) -> None:
         content["access"] = message.access.value
     if isinstance(message, Done) and message.failure is not None:
         content["failure"] = asdict(message.failure)
-    data = wire.dumps([type(message).__name__, content], max_bytes=max_bytes + ENVELOPE_BYTES)
+    data = wire.dumps([type(message).__name__, content], max_bytes=_limit(max_bytes))
     connection.send_bytes(data)
 
 
 def receive(connection: Pipe, *, max_bytes: int) -> Message:
-    name, content = wire.loads(connection.recv_bytes(max_bytes + ENVELOPE_BYTES))
+    name, content = wire.loads(connection.recv_bytes(_limit(max_bytes)))
     if name == Done.__name__ and content["failure"] is not None:
         content["failure"] = Failure(**content["failure"])
     if name == Call.__name__:
         content["access"] = Access(content["access"])
     message: Message = _KINDS[name](**content)
     return message
+
+
+def _limit(max_bytes: int) -> int:
+    """The largest message for payloads of ``max_bytes``."""
+    return QUOTING * max_bytes + ENVELOPE_BYTES

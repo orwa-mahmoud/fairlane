@@ -6,7 +6,7 @@ import pytest
 
 from fairlane import Client, JobState, TenantGuard, Worker
 from fairlane.errors import ConfigurationError, SchemaError, StoreError
-from fairlane.infrastructure.persistence import schema, sql_store
+from fairlane.infrastructure.persistence import schema, schema_queries
 from support.databases import Database
 from support.jobs import Message, registry, reply
 from support.workers import finished, own, running
@@ -32,7 +32,7 @@ def add_version(
     newer = max(schema.MIGRATIONS) + 1
     monkeypatch.setitem(schema.MIGRATIONS, newer, statements)
     monkeypatch.setitem(schema.WORKS_WITH, newer, works_with or newer)
-    monkeypatch.setattr(sql_store, "SCHEMA_VERSION", newer)
+    monkeypatch.setattr(schema_queries, "SCHEMA_VERSION", newer)
 
 
 async def test_upgrade_keeps_jobs_and_happens_once_under_contention(
@@ -55,7 +55,7 @@ async def test_jobs_stored_before_owners_existed_still_run_and_replay(
 ) -> None:
     async with Client.connect(database.url) as client:
         with monkeypatch.context() as earlier:
-            earlier.setattr(sql_store, "SCHEMA_VERSION", 1)
+            earlier.setattr(schema_queries, "SCHEMA_VERSION", 1)
             await client.migrate()
         stored = await database.begin()
         for statement in (
@@ -84,7 +84,7 @@ async def test_job_that_failed_before_errors_had_codes_is_still_shown(
 ) -> None:
     async with Client.connect(database.url) as client:
         with monkeypatch.context() as earlier:
-            earlier.setattr(sql_store, "SCHEMA_VERSION", 2)
+            earlier.setattr(schema_queries, "SCHEMA_VERSION", 2)
             await client.migrate()
         stored = await database.begin()
         await stored.run(
@@ -222,3 +222,14 @@ async def test_database_that_cannot_guard_rows_refuses_before_it_changes_anythin
             await client.migrate(guard=TenantGuard(user="app", setting="app.tenant"))
         with pytest.raises(SchemaError, match="schema version 0"):
             await client.check_schema()
+
+
+async def test_work_on_missing_or_old_tables_names_the_command(database: Database) -> None:
+    async with Client.connect(database.url) as client:
+        with pytest.raises(SchemaError, match="fairlane migrate"):
+            await client.enqueue(reply, Message("first"))
+        await client.migrate()
+        await client.enqueue(reply, Message("second"))
+        await database.rows("ALTER TABLE fairlane_jobs DROP COLUMN error_code")
+        with pytest.raises(SchemaError, match="fairlane migrate"):
+            await client.jobs()

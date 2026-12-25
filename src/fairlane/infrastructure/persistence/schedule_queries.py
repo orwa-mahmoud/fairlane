@@ -4,10 +4,10 @@ import logging
 from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import Literal
+from typing import Final, Literal
 
 from fairlane.domain.jobs.entities import All, Job, JobEvent, JobSubmission
-from fairlane.domain.jobs.ports import OperatorAction, Submitted
+from fairlane.domain.jobs.ports import Clock, OperatorAction, Submitted
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
 from fairlane.errors import (
@@ -16,6 +16,7 @@ from fairlane.errors import (
     IdempotencyConflictError,
     ScheduleConflictError,
     ScheduleNotFoundError,
+    StoreBusyError,
     StoreConflictError,
 )
 from fairlane.infrastructure.persistence.schema import from_micros, to_micros
@@ -33,9 +34,17 @@ from fairlane.infrastructure.persistence.sql_base import (
 
 logger = logging.getLogger("fairlane.store")
 
+HELD_UP_PAUSE_SECONDS: Final = 1.0
+"""When to try a schedule again that another transaction held up."""
+
 
 class ScheduleQueries(SqlBase):
     """Stores schedules and submits their jobs."""
+
+    def __init__(self, clock: Clock | None = None) -> None:
+        super().__init__(clock)
+        self._cannot_run: set[tuple[str, str]] = set()
+        """The schedules that failed when they were last due, by tenant and name."""
 
     @abstractmethod
     async def _enqueue(self, session: Session, job: JobSubmission) -> Submitted:
@@ -51,9 +60,16 @@ class ScheduleQueries(SqlBase):
     ) -> None:
         """Add an entry to a job's history."""
 
+    async def _lock_schedules_of(self, session: Session, tenant: str) -> None:
+        """Keep apart the transactions that change a schedule and go through all of a tenant's.
+
+        A database does nothing here when it only waits for the rows that such a one matches.
+        """
+
     async def put_schedule(self, schedule: Schedule) -> StoredSchedule:
         async def work(session: Session) -> StoredSchedule:
             tenant = tenant_value(schedule.submission.tenant)
+            await self._lock_schedules_of(session, tenant)
             now = from_micros(await self._now(session))
             found = await self._lock_schedule(session, schedule.name, tenant)
             stored = StoredSchedule(schedule=schedule, next_run_at=schedule.next_run(now))
@@ -81,6 +97,7 @@ class ScheduleQueries(SqlBase):
     ) -> StoredSchedule:
         async def work(session: Session) -> StoredSchedule:
             stored = tenant_value(tenant)
+            await self._lock_schedules_of(session, stored)
             found = await self._lock_schedule(session, name, stored)
             if found is None:
                 raise ScheduleNotFoundError(name, tenant=tenant)
@@ -115,6 +132,7 @@ class ScheduleQueries(SqlBase):
     ) -> StoredSchedule:
         async def work(session: Session) -> StoredSchedule:
             stored = tenant_value(tenant)
+            await self._lock_schedules_of(session, stored)
             found = await self._lock_schedule(session, copy_of, stored)
             if found is None:
                 raise ScheduleNotFoundError(copy_of, tenant=tenant)
@@ -212,26 +230,69 @@ class ScheduleQueries(SqlBase):
     async def run_schedules(self, *, limit: int) -> float | None:
         async with self._read() as session:
             now = await self._now(session)
-            due = await session.rows(
-                "SELECT tenant, name FROM fairlane_schedules WHERE paused = 0"
-                " AND next_run_at <= ? ORDER BY next_run_at, tenant, name LIMIT ?",
-                now,
-                limit,
-            )
-        for row in due:
-            try:
-                await self._run_due(row["name"], row["tenant"])
-            except ConfigurationError:
-                # For example a zone that this host has no data for. The others still run.
+        held_up = False
+        last: Row = {"next_run_at": -1, "tenant": "", "name": ""}
+        while limit and (due := await self._due_schedules(now, last, limit)):
+            for row in due:
+                try:
+                    limit -= await self._ran(row)
+                except StoreBusyError:
+                    # For example an open transaction that submitted a job with its ordering key.
+                    held_up = True
+                    logger.warning(
+                        "Schedule %s waits for another transaction to end. Trying again.",
+                        row["name"],
+                        exc_info=True,
+                    )
+            last = due[-1]
+        if not limit:
+            return 0.0  # Others may be due too.
+        waits = [HELD_UP_PAUSE_SECONDS] if held_up else []
+        if (until_next := await self._until_next_run(now)) is not None:
+            waits.append(until_next)
+        return min(waits, default=None)
+
+    async def _ran(self, row: Row) -> bool:
+        """Run a schedule that is due, unless this host cannot. The others still run then."""
+        schedule = row["tenant"], row["name"]
+        try:
+            await self._run_due(row["name"], row["tenant"])
+        except ConfigurationError:  # For example a zone that this host has no data for.
+            if schedule not in self._cannot_run:
                 logger.exception("Schedule %s cannot run on this host.", row["name"])
+            self._cannot_run.add(schedule)
+            return False
+        self._cannot_run.discard(schedule)
+        return True
+
+    async def _until_next_run(self, now: int) -> float | None:
+        """Return the seconds to the first run after ``now``, or None when nothing is planned."""
         async with self._read() as session:
             upcoming = await session.rows(
                 "SELECT MIN(next_run_at) AS next_run_at FROM fairlane_schedules"
                 " WHERE paused = 0 AND next_run_at > ?",
                 now,
             )
+            now = await self._now(session)  # One of them may have waited for a transaction.
         next_run_at = upcoming[0]["next_run_at"]
-        return None if next_run_at is None else (next_run_at - now) / 1_000_000
+        return None if next_run_at is None else max(0.0, (next_run_at - now) / 1_000_000)
+
+    async def _due_schedules(self, now: int, last: Row, limit: int) -> Sequence[Row]:
+        """Return the next schedules that are due, behind the last one that was looked at."""
+        async with self._read() as session:
+            return await session.rows(
+                "SELECT tenant, name, next_run_at FROM fairlane_schedules WHERE paused = 0"
+                " AND next_run_at <= ? AND (next_run_at > ?"
+                " OR next_run_at = ? AND (tenant > ? OR tenant = ? AND name > ?))"
+                " ORDER BY next_run_at, tenant, name LIMIT ?",
+                now,
+                last["next_run_at"],
+                last["next_run_at"],
+                last["tenant"],
+                last["tenant"],
+                last["name"],
+                limit,
+            )
 
     async def _run_due(self, name: str, tenant: str) -> None:
         async def work(session: Session) -> None:
@@ -367,6 +428,14 @@ def _put_over(found: StoredSchedule, wanted: StoredSchedule) -> StoredSchedule:
 
 
 def _schedule(row: Row) -> StoredSchedule:
+    app_rule = row["app_rule"]
+    try:
+        recurrence = Recurrence.parse(row["cron_rule"], row["zone"])
+        app = None if app_rule is None else Recurrence.parse(app_rule, row["app_zone"])
+    except ConfigurationError as exc:  # Such as a zone that this host has no data for.
+        raise ConfigurationError(
+            f"The schedule {row['name']!r} cannot be read on this host. {exc}"
+        ) from exc
     submission = JobSubmission(
         tenant=tenant_name(row["tenant"]),
         owner=row["owner"],
@@ -381,15 +450,14 @@ def _schedule(row: Row) -> StoredSchedule:
     )
     schedule = Schedule(
         name=row["name"],
-        recurrence=Recurrence.parse(row["cron_rule"], row["zone"]),
+        recurrence=recurrence,
         submission=submission,
         missed=Missed(row["missed"]),
         paused=bool(row["paused"]),
     )
-    app_rule = row["app_rule"]
     return StoredSchedule(
         schedule=schedule,
         next_run_at=from_micros(row["next_run_at"]),
-        app_recurrence=None if app_rule is None else Recurrence.parse(app_rule, row["app_zone"]),
+        app_recurrence=app,
         copy_of=row["copy_of"],
     )

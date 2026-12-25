@@ -52,6 +52,15 @@ for (const block of document.querySelectorAll<HTMLPreElement>("pre")) {
   });
 }
 
+/** A table that is wider than the page can take the focus, so that the arrow keys scroll it. */
+const widths = new ResizeObserver((tables) => {
+  for (const { target } of tables) {
+    if (target.scrollWidth > target.clientWidth) target.setAttribute("tabindex", "0");
+    else target.removeAttribute("tabindex");
+  }
+});
+for (const table of document.querySelectorAll("table")) widths.observe(table);
+
 for (const link of document.querySelectorAll<HTMLElement>("[data-event]")) {
   link.addEventListener("click", () => report("cta_click", link.dataset["event"] ?? ""));
 }

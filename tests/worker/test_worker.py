@@ -7,7 +7,7 @@ import sqlite3
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Any, cast
 
 import pytest
 import pytest_asyncio
@@ -19,14 +19,16 @@ from fairlane import (
     JobRegistry,
     JobState,
     Progress,
+    RetryPolicy,
     Settings,
     Worker,
 )
 from fairlane.application import progress
-from fairlane.errors import InvalidJobError, StoreBusyError
+from fairlane.domain.workers import WorkerReport
+from fairlane.errors import InvalidJobError, JobFailedError, StoreBusyError
 from fairlane.infrastructure.persistence.sqlite_pool import SqlitePool
 from support.databases import SqliteDatabase
-from support.jobs import Message
+from support.jobs import Message, registry, reply
 from support.workers import DEADLINE_SECONDS, eventually, finished, own, running, until
 
 BLOCKED = 20
@@ -128,8 +130,13 @@ async def test_failed_operation_rolls_back_and_is_named(
     async def write_in_read(context: JobContext, order: Order) -> None:
         await context.read(sneaky)
 
+    @jobs.job("undecorated", Order, max_attempts=1)
+    async def undecorated(context: JobContext, order: Order) -> None:
+        await context.write(cast("Any", lambda connection: None))
+
     async with running(shared, jobs):
         for job, error in (
+            (undecorated, "ConfigurationError"),
             (pay, "OperationError"),
             (leak, "OperationResultError"),
             (write_in_read, "OperationError"),
@@ -263,6 +270,31 @@ async def test_delayed_job_wakes_the_worker_when_due(shared: Client) -> None:
     assert started_at >= due
 
 
+async def test_job_starts_at_once_when_the_one_before_it_is_cancelled(shared: Client) -> None:
+    """Jobs of one ordering key run one after another, and a retry keeps the next one waiting."""
+    jobs = JobRegistry()
+
+    @jobs.job("talk", Order)
+    async def talk(context: JobContext, order: Order) -> None:
+        if order.number == 1:
+            raise JobFailedError("closed until tomorrow", retry_after_seconds=3600)
+
+    async with running(shared, jobs):
+        first, second = [
+            await shared.enqueue(talk, Order(number), tenant="acme", ordering_key="chat")
+            for number in (1, 2)
+        ]
+
+        async def retrying() -> bool:
+            job = await shared.get(first.job_id, tenant="acme")
+            return job is not None and job.state is JobState.RETRYING
+
+        await until(retrying)
+        await asyncio.sleep(0.2)  # The worker has seen that nothing more may start.
+        await shared.cancel(first.job_id, tenant="acme", actor="orla")
+        assert (await finished(shared, second.job_id)).state is JobState.SUCCEEDED
+
+
 async def test_waiting_block_lends_its_cpu_and_takes_it_back(shared: Client) -> None:
     jobs = JobRegistry()
     order: list[str] = []
@@ -288,6 +320,108 @@ async def test_waiting_block_lends_its_cpu_and_takes_it_back(shared: Client) -> 
     assert order == ["second done", "first resumed"]
 
 
+async def test_task_that_outlives_its_job_may_still_wait(shared: Client) -> None:
+    jobs = JobRegistry()
+    ended = asyncio.Event()
+    left: list[asyncio.Task[str]] = []
+
+    @jobs.job("start", Order, cpu_millicores=100, memory_mib=10)
+    async def start(context: JobContext, order: Order) -> None:
+        within = asyncio.Event()
+
+        async def during() -> str:
+            async with context.waiting():
+                within.set()
+                await ended.wait()
+            return "during"
+
+        async def after() -> str:
+            await ended.wait()
+            async with context.waiting():
+                return "after"
+
+        left.extend([asyncio.create_task(during()), asyncio.create_task(after())])
+        await within.wait()
+
+    async with running(shared, jobs, jobs_at_once=None, cpu_millicores=100, memory_mib=10):
+        submitted = await shared.enqueue(start, Order(1))
+        await shared.wait(submitted.job_id, timeout_seconds=DEADLINE_SECONDS)
+        ended.set()
+        assert await asyncio.gather(*left) == ["during", "after"]
+
+
+async def test_task_left_by_an_attempt_does_not_lend_out_the_cpu_of_the_next(
+    shared: Client,
+) -> None:
+    jobs = JobRegistry()
+    order: list[str] = []
+    next_attempt, left_waits = asyncio.Event(), asyncio.Event()
+    left: list[asyncio.Task[None]] = []
+
+    at_once = RetryPolicy(first_delay_seconds=0)
+
+    @jobs.job("again", Order, cpu_millicores=100, memory_mib=10, retry=at_once)
+    async def again(context: JobContext, payload: Order) -> None:
+        async def wait_late() -> None:
+            await next_attempt.wait()
+            async with context.waiting():
+                left_waits.set()
+                await asyncio.sleep(0.2)
+
+        if context.attempt == 1:
+            left.append(asyncio.create_task(wait_late()))
+            raise ConnectionError
+        next_attempt.set()
+        await left_waits.wait()
+        await asyncio.sleep(0.3)  # Computes, while the other job looks for CPU.
+        order.append("again ended")
+
+    @jobs.job("other", Order, cpu_millicores=100, memory_mib=10)
+    async def other(context: JobContext, payload: Order) -> None:
+        order.append("other started")
+
+    async with running(shared, jobs, jobs_at_once=None, cpu_millicores=100, memory_mib=20):
+        await shared.enqueue(again, Order(1))
+        await next_attempt.wait()
+        submitted = await shared.enqueue(other, Order(2))
+        await shared.wait(submitted.job_id, timeout_seconds=DEADLINE_SECONDS)
+        await asyncio.gather(*left)
+    assert order == ["again ended", "other started"]
+
+
+async def test_time_limit_around_a_waiting_block_does_not_give_its_cpu_away(
+    shared: Client,
+) -> None:
+    jobs = JobRegistry()
+    order: list[str] = []
+    paused, computing = asyncio.Event(), asyncio.Event()
+
+    @jobs.job("first", Message, cpu_millicores=1000, memory_mib=10)
+    async def first(context: JobContext, payload: Message) -> None:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.02), context.waiting():
+                await asyncio.Event().wait()
+        paused.set()
+        await computing.wait()
+        order.append("first done")
+
+    @jobs.job("second", Message, cpu_millicores=1000, memory_mib=10)
+    async def second(context: JobContext, payload: Message) -> None:
+        order.append("second started")
+
+    async with running(shared, jobs, jobs_at_once=None, cpu_millicores=1000, memory_mib=100):
+        one = await shared.enqueue(first, Message("a"), tenant="acme")
+        await paused.wait()
+        two = await shared.enqueue(second, Message("b"), tenant="acme")
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.2):
+                await shared.wait(two.job_id, tenant="acme")
+        computing.set()
+        await finished(shared, one.job_id)
+        await finished(shared, two.job_id)
+    assert order == ["first done", "second started"]
+
+
 async def test_cancelled_worker_returns_jobs_and_connections(
     shared: Client, pool: SqlitePool
 ) -> None:
@@ -308,6 +442,147 @@ async def test_cancelled_worker_returns_jobs_and_connections(
     assert job is not None
     assert (job.state, job.lease) == (JobState.WAITING, None)
     assert pool.in_use == 0
+
+
+async def test_job_can_be_cancelled_while_its_worker_waits_for_it_to_end(shared: Client) -> None:
+    """Workers with long jobs are given a long time to stop in."""
+    jobs = JobRegistry()
+    started = asyncio.Event()
+
+    @jobs.job("hang", Message)
+    async def hang(context: JobContext, payload: Message) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    submitted = await shared.enqueue(hang, Message("a"), tenant="acme")
+    async with running(shared, jobs, poll_seconds=0.05, drain_seconds=60) as worker:
+        await started.wait()
+        worker.stop()
+        await shared.cancel(submitted.job_id, tenant="acme", actor="orla")
+        job = await finished(shared, submitted.job_id)
+    assert job.state is JobState.CANCELLED
+
+
+async def test_worker_cancelled_during_a_claim_returns_the_job_uncounted(
+    shared: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = JobRegistry()
+
+    @jobs.job("task", Message, max_attempts=1)
+    async def task(context: JobContext, payload: Message) -> None: ...
+
+    submitted = await shared.enqueue(task, Message("a"), tenant="acme")
+    claim = shared.store.claim
+    claimed = asyncio.Event()
+
+    async def claim_with_a_late_answer(*args: Any, **options: Any) -> Any:
+        answer = await claim(*args, **options)
+        claimed.set()
+        await asyncio.sleep(0.05)
+        return answer
+
+    monkeypatch.setattr(shared.store, "claim", claim_with_a_late_answer)
+    run = asyncio.create_task(Worker(shared, jobs, settings=own(shared)).run())
+    await claimed.wait()
+    run.cancel()
+    await asyncio.gather(run, return_exceptions=True)
+    job = await shared.get(submitted.job_id, tenant="acme")
+    assert job is not None
+    assert (job.state, job.attempts) == (JobState.WAITING, 0)
+
+
+@pytest.mark.parametrize("broken", ["renew", "report_worker"])
+async def test_worker_ends_with_an_error_in_what_it_does_beside_its_jobs(
+    client: Client, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    """Going on without renewals would run every long job again and again."""
+    jobs, began = JobRegistry(), asyncio.Event()
+
+    @jobs.job("long", Message)
+    async def long(context: JobContext, payload: Message) -> None:
+        began.set()
+        await asyncio.Event().wait()
+
+    async def fail(*_: Any, **__: Any) -> None:
+        raise RuntimeError("a mistake in the driver")
+
+    job = await client.enqueue(long, Message("a"))
+    settings = own(client, lease_seconds=0.6, report_seconds=0.2)
+    task = asyncio.create_task(Worker(client, jobs, settings=settings).run())
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        await began.wait()
+        monkeypatch.setattr(client.store, broken, fail)
+        with pytest.raises(RuntimeError, match="mistake"):
+            await task
+    given_back = await client.get(job.job_id)
+    assert given_back is not None
+    assert given_back.state is JobState.WAITING
+
+
+async def test_error_in_looking_for_cancellations_ends_a_drain(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs, began, asked = JobRegistry(), asyncio.Event(), asyncio.Event()
+
+    @jobs.job("long", Message)
+    async def long(context: JobContext, payload: Message) -> None:
+        began.set()
+        await asked.wait()
+
+    async def fail(_: str) -> None:
+        asked.set()
+        raise RuntimeError("a mistake in the driver")
+
+    await client.enqueue(long, Message("a"))
+    worker = Worker(client, jobs, settings=own(client, poll_seconds=60))
+    task = asyncio.create_task(worker.run())
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        await began.wait()
+        monkeypatch.setattr(client.store, "cancel_requests", fail)
+        worker.stop()
+        with pytest.raises(RuntimeError, match="mistake"):
+            await task
+
+
+async def test_worker_that_cannot_listen_goes_on(
+    client: Client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    jobs = JobRegistry()
+
+    @jobs.job("short", Message)
+    async def short(context: JobContext, payload: Message) -> None: ...
+
+    async def fail(_: object) -> None:
+        raise RuntimeError("a mistake in the driver")
+
+    monkeypatch.setattr(client.store, "listen", fail)
+    async with running(client, jobs, poll_seconds=0.05):
+        job = await client.enqueue(short, Message("a"), tenant="acme")
+        assert (await finished(client, job.job_id)).state is JobState.SUCCEEDED
+    (record,) = [each for each in caplog.records if each.exc_info]
+    assert "cannot listen for new work" in record.getMessage()
+
+
+async def test_worker_cancelled_while_it_starts_is_not_listed(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An application may stop before its worker has read the queue for the first time."""
+    report, listed = client.store.report_worker, asyncio.Event()
+
+    async def slowly(said: WorkerReport, *, next_in_seconds: float) -> None:
+        await report(said, next_in_seconds=next_in_seconds)
+        listed.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(client.store, "report_worker", slowly)
+    task = asyncio.create_task(Worker(client, JobRegistry()).run())
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        await listed.wait()
+    assert len(await client.workers()) == 1
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await client.workers() == []
 
 
 async def test_payload_stays_out_of_failure_logs(
@@ -369,3 +644,27 @@ async def test_sustained_load_does_not_hold_up_cancellation_and_schedules(
             waiting = await client.jobs(tenant="flood", states=[JobState.WAITING], limit=1)
             assert job.state is JobState.CANCELLED
             assert waiting, "The load ended before the worker was tested."
+
+
+async def test_worker_cancelled_while_it_runs_schedules_can_run_again(
+    shared: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looking = asyncio.Event()
+
+    async def look_for_ever(*, limit: int) -> float | None:
+        looking.set()
+        await asyncio.Event().wait()
+        return None
+
+    worker = Worker(shared, registry)
+    with monkeypatch.context() as patched:
+        patched.setattr(shared.store, "run_schedules", look_for_ever)
+        first = asyncio.create_task(worker.run())
+        await looking.wait()
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+    submitted = await shared.enqueue(reply, Message("a"), tenant="acme")
+    second = asyncio.create_task(worker.run())
+    assert (await finished(shared, submitted.job_id)).state is JobState.SUCCEEDED
+    worker.stop()
+    await second

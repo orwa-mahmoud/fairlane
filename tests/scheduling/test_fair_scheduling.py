@@ -352,9 +352,10 @@ def test_held_large_job_does_not_starve_small_jobs_of_waiting_tenants() -> None:
     assert worker.run_until_started(small, lambda: None, limit=60) <= 5 + 3 + 3
 
 
-def test_job_that_waits_for_its_lane_keeps_no_room_from_other_lanes() -> None:
+@pytest.mark.parametrize("other", [LaneRoom(), LaneRoom(most=units(5))])
+def test_job_that_waits_for_its_lane_keeps_no_room_from_other_lanes(other: LaneRoom) -> None:
     """Only a report that ends can let the next one start, so a free core would stay idle."""
-    lanes: dict[str, LaneRoom] = {Lane.STANDARD: LaneRoom(), Lane.HEAVY: LaneRoom(most=units(5))}
+    lanes: dict[str, LaneRoom] = {Lane.STANDARD: other, Lane.HEAVY: LaneRoom(most=units(5))}
     capacity = Capacity(mode=Mode.WEIGHTED, total=units(10), lanes=lanes)
     worker = Simulation(capacity, SchedulingPolicy(hold_after_seconds=5))
     for _ in range(2):
@@ -395,6 +396,40 @@ def test_small_jobs_cannot_keep_a_large_one_of_their_lane_below_its_limit_foreve
         worker.tick()
     export = worker.add(Lane.HEAVY, tenant="large", demand=EXPORT)
     assert worker.run_until_started(export, flood, limit=60) <= 10 + 3
+
+
+def test_small_jobs_cannot_keep_a_large_one_of_their_tenant_below_its_limit_forever() -> None:
+    limit = TenantRule(cpu_millicores=600, memory_mib=600)
+    policy = SchedulingPolicy(hold_after_seconds=10, tenant_rule=limit)
+    worker = Simulation(only(Lane.STANDARD, size=20), policy)
+    flood = repeat(3, lambda: worker.add(Lane.STANDARD))
+    for _ in range(3):
+        flood()
+        worker.fill(seconds=3)
+        worker.tick()
+    export = worker.add(Lane.STANDARD, demand=EXPORT)
+    others: list[Candidate] = []
+
+    def arrive() -> None:
+        flood()
+        others.append(worker.add(Lane.STANDARD, tenant="globex"))
+
+    assert worker.run_until_started(export, arrive, limit=60) <= 10 + 3
+    assert set(others) <= set(worker.started)
+
+
+def test_small_calculations_cannot_keep_a_large_one_below_their_limit_forever() -> None:
+    lanes: dict[str, LaneRoom] = {Lane.STANDARD: LaneRoom()}
+    capacity = Capacity(mode=Mode.WEIGHTED, total=units(20), lanes=lanes, compute_most=units(6))
+    worker = Simulation(capacity, SchedulingPolicy(hold_after_seconds=10))
+    small, large = replace(TINY, processes=1), replace(EXPORT, processes=1)
+    flood = repeat(3, lambda: worker.add(Lane.STANDARD, tenant="small", demand=small))
+    for _ in range(3):
+        flood()
+        worker.fill(seconds=3)
+        worker.tick()
+    calculation = worker.add(Lane.STANDARD, tenant="large", demand=large)
+    assert worker.run_until_started(calculation, flood, limit=60) <= 10 + 3
 
 
 def test_tenant_limit_counts_running_jobs_and_frees_the_lane_for_others() -> None:

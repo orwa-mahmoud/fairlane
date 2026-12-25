@@ -3,19 +3,23 @@
 import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import asyncmy
 import pytest
 import pytest_asyncio
+from asyncmy.cursors import DictCursor
 
 from fairlane import Client, JobContext, JobRegistry, JobState, Settings
 from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.ports import JobStore
-from fairlane.errors import ConfigurationError, StoreConflictError
-from fairlane.infrastructure.persistence.mysql import connection_options
+from fairlane.errors import ConfigurationError, StoreBusyError, StoreConflictError, StoreError
+from fairlane.infrastructure.persistence.mysql import MysqlPool, connection_options
+from fairlane.infrastructure.persistence.silent_server import SILENT_SECONDS
 from support.claims import claim_one
 from support.jobs import Message, reply
 from support.mysql import MysqlDatabase
+from support.sockets import longest_silence
 from support.workers import eventually, finished, running
 
 BLOCKED = 20
@@ -126,6 +130,50 @@ async def test_connection_without_a_transaction_is_refused(
     await connection.ensure_closed()
 
 
+async def test_connections_that_return_dictionaries_are_shared(database: MysqlDatabase) -> None:
+    """Applications often ask the driver for them, on a pool and on single connections."""
+    options = connection_options(database.url) | {"cursor_cls": DictCursor}
+    pool = await asyncmy.create_pool(minsize=0, maxsize=2, **options)
+    async with Client.connect(database.url, pool=pool) as client:
+        await client.migrate()
+        async with pool.acquire() as connection:
+            await connection.begin()
+            first, again = [
+                await client.enqueue(
+                    reply,
+                    Message("a"),
+                    tenant="acme",
+                    idempotency_key="k",
+                    connection=connection,
+                )
+                for _ in range(2)
+            ]
+            await connection.commit()
+        stored = await client.get(first.job_id, tenant="acme")
+    pool.close()
+    await pool.wait_closed()
+    assert (again.job_id, again.replayed) == (first.job_id, True)
+    assert stored is not None
+    assert stored.submission.tenant == "acme"
+
+
+async def test_server_that_takes_a_backslash_as_it_is_is_supported(
+    database: MysqlDatabase,
+) -> None:
+    mode = "SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')"
+    options = connection_options(database.url) | {"init_command": mode}
+    pool = await asyncmy.create_pool(minsize=0, maxsize=2, **options)
+    async with Client.connect(database.url, pool=pool) as client:
+        await client.migrate()
+        await client.migrate()  # The second time it has to find the tables.
+        submitted = await client.enqueue(reply, Message("it's a \\ here"), tenant="acme")
+        stored = await client.get(submitted.job_id, tenant="acme")
+    pool.close()
+    await pool.wait_closed()
+    assert stored is not None
+    assert reply.payloads.decode(stored.submission.payload) == Message("it's a \\ here")
+
+
 async def test_blocked_handlers_hold_no_connection(database: MysqlDatabase, pool: Any) -> None:
     jobs = JobRegistry()
     arrived = 0
@@ -169,3 +217,74 @@ async def test_conflict_inside_a_callers_transaction_is_not_retried(
     await transaction.rollback()
     await transaction.close()
     assert attempts == 1
+
+
+async def test_connection_to_a_server_that_vanished_ends_soon(database: MysqlDatabase) -> None:
+    """In a failover the former server closes nothing, and a worker would wait for it."""
+    pool = MysqlPool(database.url, size=2, wait_seconds=5)
+    async with pool.lend() as connection:
+        assert longest_silence(connection) == SILENT_SECONDS
+    await pool.close()
+
+
+async def test_client_leaves_a_server_that_takes_no_writes(
+    client: Client, database: MysqlDatabase
+) -> None:
+    """After a failover, connections to the former server stay open and refuse every write."""
+    async with Client.connect(database.url, settings=Settings(pool_size=2)) as app:
+        await app.enqueue(reply, Message("a"), tenant="acme")
+        server = await database.begin()
+        await server.run(
+            "CREATE TABLE former SELECT id FROM information_schema.processlist"
+            " WHERE db = DATABASE()"
+        )
+        await server.run(
+            "CREATE TRIGGER refuse BEFORE INSERT ON fairlane_jobs FOR EACH ROW"
+            " IF CONNECTION_ID() IN (SELECT id FROM former) THEN"
+            " SIGNAL SQLSTATE 'HY000' SET MYSQL_ERRNO = 1290; END IF"
+        )
+        await server.close()
+        with pytest.raises(StoreError, match="takes no writes"):
+            await app.enqueue(reply, Message("b"), tenant="acme")
+        await app.enqueue(reply, Message("c"), tenant="acme")
+
+
+@pytest.mark.parametrize("wrong", ["password", "database"])
+async def test_refused_connection_says_what_to_check_in_the_url(
+    database: MysqlDatabase, wrong: str
+) -> None:
+    parts = urlsplit(database.url)
+    host = parts.netloc.rpartition("@")[2]
+    changed = {
+        "password": parts._replace(netloc=f"nobody:wrong@{host}"),
+        "database": parts._replace(path="/fairlane_no_such_database"),
+    }
+    async with Client.connect(urlunsplit(changed[wrong])) as client:
+        with pytest.raises(StoreError, match=wrong):
+            await client.check_schema()
+
+
+@pytest.mark.parametrize("code", [1040, 1203, 1226])
+async def test_server_without_a_free_connection_is_busy(
+    client: Client, database: MysqlDatabase, code: int
+) -> None:
+    """An application that tries again when the database is busy does so here too."""
+    await _refuse_jobs(database, code)
+    with pytest.raises(StoreBusyError):
+        await client.enqueue(reply, Message("a"), tenant="acme")
+
+
+async def test_user_without_a_right_is_told_so(client: Client, database: MysqlDatabase) -> None:
+    await _refuse_jobs(database, 1142)
+    with pytest.raises(StoreError, match="lacks a right"):
+        await client.enqueue(reply, Message("a"), tenant="acme")
+
+
+async def _refuse_jobs(database: MysqlDatabase, code: int) -> None:
+    """Let the server answer a new job with an error of its own."""
+    server = await database.begin()
+    await server.run(
+        "CREATE TRIGGER refuse BEFORE INSERT ON fairlane_jobs FOR EACH ROW"
+        f" SIGNAL SQLSTATE 'HY000' SET MYSQL_ERRNO = {code}"
+    )
+    await server.close()

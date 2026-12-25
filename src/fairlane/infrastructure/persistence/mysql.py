@@ -17,6 +17,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 import asyncmy
 from asyncmy import errors as mysql_errors
 from asyncmy.connection import Connection
+from asyncmy.cursors import Cursor
 from asyncmy.pool import Pool
 
 from fairlane.domain.jobs.entities import Job
@@ -31,20 +32,35 @@ from fairlane.errors import (
     StoreConflictError,
     StoreError,
 )
-from fairlane.infrastructure.persistence.gate import ConnectionGate
-from fairlane.infrastructure.persistence.schema import TypeNames
-from fairlane.infrastructure.persistence.sql_base import Row, Session, Then, expand
-from fairlane.infrastructure.persistence.sql_store import (
-    SqlStore,
+from fairlane.infrastructure.persistence.gate import CLOSED_POOL, ConnectionGate, OneLoop
+from fairlane.infrastructure.persistence.locking import (
+    FREE_ROWS,
     claimable_jobs,
     due_jobs,
     held_jobs,
     limited_tenants,
+    lost_job,
     waiting_tenants,
+)
+from fairlane.infrastructure.persistence.schema import TypeNames
+from fairlane.infrastructure.persistence.silent_server import end_when_silent
+from fairlane.infrastructure.persistence.sql_base import (
+    MissingTablesError,
+    ReadOnlyServerError,
+    Row,
+    Session,
+    Then,
+    expand,
+)
+from fairlane.infrastructure.persistence.sql_store import (
+    SqlStore,
 )
 from fairlane.infrastructure.persistence.sqlalchemy_connection import SharedDriver
 
 # Server error numbers, from the MySQL error reference.
+DATABASE_REFUSED: Final = 1044
+LOGIN_REFUSED: Final = 1045
+NO_SUCH_DATABASE: Final = 1049
 TABLE_EXISTS: Final = 1050
 DUPLICATE_COLUMN_NAME: Final = 1060
 DUPLICATE_INDEX_NAME: Final = 1061
@@ -52,9 +68,15 @@ DUPLICATE_ROW: Final = 1062
 NO_SUCH_INDEX: Final = 1091
 LOCK_WAIT_TIMEOUT: Final = 1205
 DEADLOCK: Final = 1213
+READ_ONLY: Final = (1290, 1836)
+UNREACHABLE: Final = 2003
+NO_SUCH_TABLE: Final = 1146
+NO_SUCH_COLUMN: Final = 1054
 LOCKED_ROW: Final = 3572
 """A locking read with NOWAIT met a row that another transaction holds."""
 
+RIGHT_MISSING: Final = (1142, 1143, 1227)
+NO_FREE_CONNECTION: Final = (1040, 1203, 1226)
 KEY_RETRIEVAL_REFUSED: Final = 2061
 """Raised by the driver itself, before it sends a password over an open connection."""
 
@@ -90,16 +112,26 @@ class MysqlPool:
         self._pool = pool
         self.gate = ConnectionGate(size if pool is None else pool.maxsize)
         self._opening = asyncio.Lock()
+        self._loop = OneLoop()
 
     @asynccontextmanager
     async def lend(self, *, urgent: bool = False) -> AsyncIterator[Connection]:
         """Lend a connection. The pool discards one that comes back inside a transaction."""
         async with self.gate.enter(urgent=urgent):
             pool = await self._open()
-            async with asyncio.timeout(self.wait_seconds):
-                connection = await pool.acquire()
             try:
+                async with asyncio.timeout(self.wait_seconds):
+                    connection = await pool.acquire()
+            except RuntimeError as exc:
+                raise StoreError(CLOSED_POOL) from exc
+            try:
+                if self._given is None:
+                    # The driver has no public way to its transport, and none to prepare a new one.
+                    end_when_silent(getattr(connection, "_transport", None))
                 yield connection
+            except ReadOnlyServerError:
+                connection.close()
+                raise
             finally:
                 pool.release(connection)
 
@@ -122,10 +154,12 @@ class MysqlPool:
 
     async def close(self) -> None:
         if self._given is None and self._pool is not None:
+            self._loop.check()
             self._pool.close()
             await self._pool.wait_closed()
 
     async def _open(self) -> Pool:
+        self._loop.check()
         async with self._opening:
             if self._pool is None:
                 lock_wait = max(1, int(self.wait_seconds))  # MySQL accepts whole seconds only.
@@ -211,8 +245,17 @@ class MysqlStore(SqlStore):
     given_time = "?"
     claimable_jobs = claimable_jobs(hint=_BY_ID, lock=" FOR UPDATE OF j SKIP LOCKED")
     held_jobs = held_jobs(hint=_BY_ID, lock=" FOR UPDATE")
-    due_jobs = due_jobs(lock=" FOR UPDATE SKIP LOCKED")
-    limited_tenants = limited_tenants(lock=" FOR UPDATE")
+    due_jobs = due_jobs(lock=FREE_ROWS)
+    lost_job = lost_job(hint=_BY_ID, lock=FREE_ROWS)
+    free_tenants = limited_tenants(lock=FREE_ROWS)
+    # Finds the committed rows first. A lock on all rows of a tenant would wait for an application
+    # that has submitted the first job of the tenant in another lane and has not committed yet.
+    limited_tenants = (
+        "SELECT /*+ NO_MERGE(known) */ t.tenant, t.lane"
+        " FROM (SELECT tenant, lane FROM fairlane_tenants WHERE tenant IN (?)) known"
+        " STRAIGHT_JOIN fairlane_tenants t ON t.tenant = known.tenant AND t.lane = known.lane"
+        " ORDER BY t.tenant, t.lane FOR UPDATE OF t"
+    )
     # Otherwise MySQL may read the table by age and pass every finished job that is still kept.
     oldest_job_hint = " FORCE INDEX (fairlane_jobs_oldest)"
     newest_jobs_hint = " FORCE INDEX (fairlane_jobs_newest)"
@@ -373,7 +416,12 @@ class MysqlStore(SqlStore):
 
     @override
     async def _has_schema(self, session: Session) -> bool:
-        return bool(await session.rows("SHOW TABLES LIKE 'fairlane\\_schema'"))
+        return bool(
+            await session.rows(
+                "SELECT 1 AS found FROM information_schema.tables"
+                " WHERE table_schema = DATABASE() AND table_name = 'fairlane_schema'"
+            )
+        )
 
     @override
     def delete_from(self, table: str) -> str:
@@ -457,6 +505,24 @@ _MEANINGS: Final[dict[object, tuple[type[StoreError], str]]] = {
     LOCK_WAIT_TIMEOUT: (StoreBusyError, "A MySQL row stayed locked by another transaction."),
     LOCKED_ROW: (StoreBusyError, "A MySQL row is locked by another transaction."),
     DEADLOCK: (StoreConflictError, "MySQL undid a transaction to end a deadlock."),
+    UNREACHABLE: (
+        StoreError,
+        "MySQL cannot be reached. Check that it runs, and the host and the port in the URL.",
+    ),
+    **dict.fromkeys(
+        NO_FREE_CONNECTION, (StoreBusyError, "MySQL had no connection left for this user.")
+    ),
+    **dict.fromkeys(
+        RIGHT_MISSING, (StoreError, "MySQL refused the operation. Its user lacks a right for it.")
+    ),
+    LOGIN_REFUSED: (
+        StoreError,
+        "MySQL refused the login. Check the user and the password in the URL.",
+    ),
+    **dict.fromkeys(
+        (DATABASE_REFUSED, NO_SUCH_DATABASE),
+        (StoreError, "MySQL has no database with the name in the URL that this user may use."),
+    ),
     KEY_RETRIEVAL_REFUSED: (
         StoreError,
         "MySQL wants an encrypted connection for this login. Add ?encrypt=yes to the URL, or "
@@ -473,15 +539,19 @@ class _Session:
     def connected(self) -> bool:
         return bool(self._connection.connected)
 
+    def _cursor(self) -> Cursor:
+        """Name the kind of cursor, because the application may have given its connections one."""
+        return self._connection.cursor(Cursor)
+
     async def run(self, sql: str, *values: object) -> int:
         with _store_errors():
-            async with self._connection.cursor() as cursor:
+            async with self._cursor() as cursor:
                 await cursor.execute(*_formatted(sql, values))
                 return cast("int", cursor.rowcount)
 
     async def rows(self, sql: str, *values: object) -> list[Row]:
         with _store_errors():
-            async with self._connection.cursor() as cursor:
+            async with self._cursor() as cursor:
                 await cursor.execute(*_formatted(sql, values))
                 names = [column[0] for column in cursor.description]
                 return [dict(zip(names, row, strict=True)) for row in await cursor.fetchall()]
@@ -490,7 +560,7 @@ class _Session:
         if not rows:
             return
         with _store_errors():
-            async with self._connection.cursor() as cursor:
+            async with self._cursor() as cursor:
                 await cursor.executemany(_formatted(sql, rows[0])[0], rows)
 
 
@@ -585,6 +655,10 @@ def _translated(error: Exception) -> StoreError:
             f"signed it, add &{AUTHORITY_FILE}=/path/to/ca.pem to the URL."
         )
     code = error.args[0] if error.args else None
+    if code in READ_ONLY:
+        return ReadOnlyServerError("MySQL")
+    if code in (NO_SUCH_TABLE, NO_SUCH_COLUMN):
+        return MissingTablesError()
     if code in _MEANINGS:
         kind, message = _MEANINGS[code]
         return kind(message)

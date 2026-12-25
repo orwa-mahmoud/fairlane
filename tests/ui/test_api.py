@@ -5,6 +5,7 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from typing import Any
 from urllib.parse import urlencode
 
@@ -16,6 +17,7 @@ from fairlane.domain.jobs.ports import Settlement
 from fairlane.errors import ConfigurationError, StoreBusyError
 from fairlane.ui import Action, Guard, Request, api, fairlane_ui
 from support.claims import claim_one, settle_one
+from support.databases import Database
 from support.jobs import Message, export, reply
 
 type Whose = str | All | None
@@ -64,10 +66,11 @@ class Browser:
             "query_string": urlencode(query, doseq=True).encode(),
             "headers": [(name.encode(), value.encode()) for name, value in given.items()],
         }
-        content = b"" if body is None else json.dumps(body).encode()
+        if not isinstance(body, bytes):
+            body = b"" if body is None else json.dumps(body).encode()
 
         async def receive() -> dict[str, Any]:
-            return {"type": "http.request", "body": content, "more_body": False}
+            return {"type": "http.request", "body": body, "more_body": False}
 
         async def keep(message: Any) -> None:
             sent.append(message)
@@ -109,11 +112,17 @@ async def failed_job(
 ) -> Job:
     """Store a job whose only attempt failed, or ended in another state."""
     submitted = await client.enqueue(reply, Message(PRIVATE), **submission)
-    job = await claim_one(client.store, submitted.job_id, owner="worker", lease_seconds=60)
+    return await fail(client, submitted.job_id, submission.get("tenant"), state=state)
+
+
+async def fail(
+    client: Client, job_id: str, tenant: str | None, *, state: JobState = JobState.FAILED
+) -> Job:
+    """Let the next attempt of a waiting job fail, or end in another state."""
+    job = await claim_one(client.store, job_id, owner="worker", lease_seconds=60)
     assert job is not None
     await settle_one(client.store, job, Settlement(state=state, error="Broken", message=PRIVATE))
-    tenant = submission.get("tenant")
-    failed = await client.get(submitted.job_id, tenant=tenant)
+    failed = await client.get(job_id, tenant=tenant)
     assert failed is not None
     return failed
 
@@ -152,6 +161,7 @@ async def test_many_jobs_are_retried_together_and_each_one_says_how_it_ended(
     failed = [await failed_job(client, tenant="acme") for _ in range(3)]
     changed = await failed_job(client, tenant="acme")
     await client.retry(changed, actor="ada")
+    await fail(client, changed.id, "acme")
     waiting = await client.enqueue(reply, Message("a"), tenant="acme")
     refused = await failed_job(client, tenant="other")
     chosen = [
@@ -172,6 +182,26 @@ async def test_many_jobs_are_retried_together_and_each_one_says_how_it_ended(
     history = await client.history(failed[2].id, tenant="acme")
     assert (history[-1].actor, history[-1].note) == ("orla", "The mail server is back")
     assert await client.get(refused.id, tenant="other") == refused
+
+
+async def test_an_outage_half_way_through_many_jobs_tells_which_ones_are_done(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failed = [await failed_job(client) for _ in range(3)]
+    chosen = [{"id": job.id, "tenant": None, "generation": job.generation} for job in failed]
+    browser, retry, calls = Browser(client, Rules(everything)), client.store.retry, count(1)
+
+    async def retry_until_the_outage(*args: Any, **named: Any) -> Job:
+        if next(calls) in (2, 3):
+            raise StoreBusyError("The database was away.")
+        return await retry(*args, **named)
+
+    monkeypatch.setattr(client.store, "retry", retry_until_the_outage)
+    first = await browser.post("/api/jobs/retry", {"jobs": chosen})
+    assert [each["id"] for each in first.document["jobs"]] == [failed[0].id]
+    assert (await browser.post("/api/jobs/retry", {"jobs": chosen[1:]})).status == 503
+    last = await browser.post("/api/jobs/retry", {"jobs": chosen[1:]})
+    assert [each["state"] for each in last.document["jobs"]] == ["waiting", "waiting"]
 
 
 async def test_many_jobs_are_cancelled_together(client: Client) -> None:
@@ -226,6 +256,16 @@ async def test_failed_job_is_found_by_exactly_its_error_code(client: Client, pat
     (found,) = (await browser.get(path, tenant="acme", error_code="CARD_EXPIRED")).document["jobs"]
     assert (found["error"], found["error_code"]) == ("JobFailedError: old", "CARD_EXPIRED")
     assert (await browser.get(path, tenant="acme", error_code="CARD")).document["jobs"] == []
+
+
+async def test_whole_list_is_read_in_steps_without_a_gap_or_a_repeated_job(client: Client) -> None:
+    submitted = [(await client.enqueue(reply, Message("a"))).job_id for _ in range(5)]
+    browser = Browser(client, Rules(everything))
+    first = (await browser.get("/api/jobs", limit=2)).document
+    second = (await browser.get("/api/jobs", limit=2, before=first["next_before"])).document
+    last = (await browser.get("/api/jobs", limit=2, before=second["next_before"])).document
+    read = [job["id"] for page in (first, second, last) for job in page["jobs"]]
+    assert (read, last["next_before"]) == (submitted[::-1], None)
 
 
 async def test_rare_job_in_a_long_queue_is_found_step_by_step(
@@ -293,6 +333,9 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
     async def careless(_request: Request, _action: Action, _tenant: Whose, _owner: Whose) -> Any:
         return True
 
+    def plain(_request: Request, _action: Action, _tenant: Whose, _owner: Whose) -> Any:
+        return "ada"
+
     refused = Browser(client, Rules(lambda *_: False))
     named = {"id": job.id, "tenant": "acme"}
     requests: list[tuple[str, str, object, dict[str, Any]]] = [
@@ -308,6 +351,7 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
         ("POST", "/api/schedule/run", None, {"name": "a/b"}),
         ("GET", "/api/schedule/preview", None, {"name": "a/b", **TIMES}),
         ("POST", "/api/clean-up", {"failed_days": 0}, {"all_tenants": "true"}),
+        ("POST", "/api/clean-up/preview", {"failed_days": 0}, {"all_tenants": "true"}),
         ("GET", "/api/jobs", None, {"tenant": "acme"}),
         ("GET", "/api/jobs/page", None, {"tenant": "acme"}),
         ("GET", "/api/counts", None, {"tenant": "acme"}),
@@ -324,6 +368,8 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
             await Browser(client, broken).send(method, path, body, **query)
         with pytest.raises(ConfigurationError, match="guard"):
             await Browser(client, careless).send(method, path, body, **query)
+        with pytest.raises(ConfigurationError, match="async"):
+            await Browser(client, plain).send(method, path, body, **query)
     assert await client.get(job.id, tenant="acme") == job
     (schedule,) = await client.schedules()
     assert not schedule.schedule.paused
@@ -331,7 +377,8 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
     async def read(*_: object, **__: object) -> None:
         raise AssertionError("The database was read before the guard allowed it.")
 
-    for name in ("jobs", "page", "span", "counts", "schedules", "workers", "clean_up", "activity"):
+    reads = ("jobs", "page", "span", "counts", "schedules", "workers", "activity")
+    for name in (*reads, "clean_up", "preview_cleanup"):
         monkeypatch.setattr(client.store, name, read)
     for method, path, body, query in requests[11:]:
         assert (await refused.send(method, path, body, **query)).status == 403
@@ -367,6 +414,25 @@ async def test_message_of_an_error_cannot_be_guessed_through_the_search(client: 
     browser = Browser(client, Rules(lambda action, *_: action is not Action.VIEW_DATA))
     assert len((await browser.get("/api/jobs", error="Broken")).document["jobs"]) == 1
     assert (await browser.get("/api/jobs", error=PRIVATE)).document["jobs"] == []
+
+
+async def test_user_who_may_only_look_repairs_nothing(client: Client) -> None:
+    failed = await failed_job(client)
+    uncertain = await failed_job(client, state=JobState.UNCERTAIN)
+    browser = Browser(client, Rules(lambda action, *_: action is Action.VIEW))
+    chosen = {"jobs": [{"id": failed.id, "tenant": None, "generation": failed.generation}]}
+    many = [await browser.post(f"/api/jobs/{action}", chosen) for action in ("retry", "cancel")]
+    single = [
+        await browser.post("/api/job/retry", {"generation": failed.generation}, id=failed.id),
+        await browser.post(
+            "/api/job/resolve",
+            {"generation": uncertain.generation, "outcome": "succeeded"},
+            id=uncertain.id,
+        ),
+    ]
+    assert [answer.document["jobs"][0]["state"] for answer in many] == [None, None]
+    assert [answer.status for answer in single] == [403, 403]
+    assert [await client.get(job.id) for job in (failed, uncertain)] == [failed, uncertain]
 
 
 async def test_user_who_may_retry_cannot_cancel(client: Client) -> None:
@@ -482,7 +548,7 @@ async def test_guard_of_a_project_without_tenants_and_owners(client: Client) -> 
     ],
 )
 async def test_request_that_another_website_sends_is_refused(
-    client: Client, headers: dict[str, str], accepted: bool
+    client: Client, headers: dict[str, str], accepted: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     submitted = await client.enqueue(reply, Message("a"))
     browser = Browser(client, Rules(everything), origins=("https://app.example.com",))
@@ -491,6 +557,27 @@ async def test_request_that_another_website_sends_is_refused(
     job = await client.get(submitted.job_id)
     assert job is not None
     assert job.state is (JobState.CANCELLED if accepted else JobState.WAITING)
+    # Behind a proxy that changes the Host header, the operator finds both addresses in the log.
+    assert ("jobs.example.com" in caplog.text) is not accepted
+
+
+@pytest.mark.parametrize(
+    "options", [{"origins": ["app.example.com"]}, {"origins": ["https://a.com/"]}, {"live": "yes"}]
+)
+async def test_option_that_would_never_work_is_refused_at_once(
+    client: Client, options: dict[str, Any]
+) -> None:
+    with pytest.raises(ConfigurationError):
+        fairlane_ui(client, guard=Rules(everything), **options)
+
+
+async def test_schedule_that_somebody_deleted_is_not_found(client: Client) -> None:
+    browser = Browser(client, Rules(everything))
+    for answer in (
+        await browser.get("/api/schedule", name="gone"),
+        await browser.post("/api/schedule/pause", name="gone"),
+    ):
+        assert (answer.status, "gone" in answer.document["error"]) == (404, True)
 
 
 async def test_schedule_is_changed_added_and_run_as_the_guard_allows(client: Client) -> None:
@@ -515,6 +602,39 @@ async def test_schedule_is_changed_added_and_run_as_the_guard_allows(client: Cli
         ).status == 400
 
 
+async def test_list_of_schedules_holds_only_those_of_the_named_tenant_and_owner(
+    client: Client,
+) -> None:
+    whose = (("acme", "ada"), ("acme", "bob"), ("globex", "ada"), (None, None))
+    for tenant, owner in whose:
+        name = f"{tenant} {owner}"
+        await client.schedule(
+            reply,
+            Message("a"),
+            name=name,
+            tenant=tenant,
+            owner=owner,
+            rule="0 14 * * *",
+            zone="UTC",
+        )
+
+    def ada_of_acme(_action: Action, tenant: Whose, owner: Whose) -> bool:
+        return (tenant, owner) == ("acme", "ada")
+
+    async def names(guard: Guard, **query: str) -> list[str] | int:
+        answer = await Browser(client, guard).get("/api/schedules", **query)
+        listed = answer.document.get("schedules")
+        return answer.status if listed is None else sorted(each["name"] for each in listed)
+
+    ada, admin = Rules(ada_of_acme), Rules(everything)
+    assert await names(ada, tenant="acme", owner="ada") == ["acme ada"]
+    assert await names(ada, tenant="acme") == 403
+    assert await names(ada, tenant="globex", owner="ada") == 403
+    assert await names(admin, tenant="acme") == ["acme ada", "acme bob"]
+    assert await names(admin, all_tenants="true", owner="ada") == ["acme ada", "globex ada"]
+    assert await names(admin) == ["None None"]
+
+
 async def test_disabled_action_is_refused_and_not_offered(client: Client) -> None:
     await client.schedule(reply, Message("a"), name="files", rule="0 13 * * *", zone="UTC")
     browser = Browser(client, Rules(everything), disabled=("change_schedule", "add_schedule"))
@@ -525,6 +645,37 @@ async def test_disabled_action_is_refused_and_not_offered(client: Client) -> Non
     assert (await browser.post("/api/schedule/restore", name="files")).status == 403
     with pytest.raises(ConfigurationError, match="edit_schedule"):
         fairlane_ui(client, guard=Rules(everything), disabled=["edit_schedule"])
+
+
+async def test_schedule_that_the_server_cannot_read_is_named_to_who_may_see_it(
+    client: Client, database: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    for name in ("daily", "weekly"):
+        await client.schedule(
+            reply, Message("a"), name=name, tenant="acme", rule="0 9 * * *", zone="UTC"
+        )
+    transaction = await database.begin()
+    await transaction.run(
+        "UPDATE fairlane_schedules SET zone = 'Mars/Olympus' WHERE name = 'weekly'"
+    )
+    await transaction.commit()
+    await transaction.close()
+    browser = Browser(client, Rules(everything))
+    for answer in (
+        await browser.get("/api/schedules", tenant="acme"),
+        await browser.get("/api/schedule", tenant="acme", name="daily"),
+    ):
+        assert answer.status == 503
+        assert "'weekly'" in answer.document["error"]
+        assert "Mars/Olympus" in answer.document["error"]
+    assert "Mars/Olympus" in caplog.text
+    stranger = Browser(client, Rules(lambda _action, _tenant, _owner: False))
+    for answer in (
+        await stranger.get("/api/schedules", tenant="acme"),
+        await stranger.get("/api/schedule", tenant="acme", name="daily"),
+    ):
+        assert answer.status == 403
+        assert "weekly" not in answer.document["error"]
 
 
 async def test_schedule_with_a_slash_is_paused_resumed_and_deleted_by_name(
@@ -592,6 +743,28 @@ async def test_wrong_fields_are_named_and_change_nothing(
     assert answer.document["error"]
 
 
+@pytest.mark.parametrize(
+    ("method", "content", "status"),
+    [
+        ("PUT", b"{}", 405),
+        ("POST", b'{"reason": "cut o', 400),
+        ("POST", b"[" * 60_000, 400),
+        ("POST", b'["reason"]', 400),
+        ("POST", b'{"reason": "' + b"a" * 70_000 + b'"}', 413),
+    ],
+)
+async def test_request_that_cannot_be_read_is_refused_and_changes_nothing(
+    client: Client, method: str, content: bytes, status: int
+) -> None:
+    job_id = (await client.enqueue(reply, Message("a"))).job_id
+    browser = Browser(client, Rules(everything))
+    answer = await browser.send(method, "/api/job/cancel", content, id=job_id)
+    assert (answer.status, bool(answer.document["error"])) == (status, True)
+    job = await client.get(job_id)
+    assert job is not None
+    assert job.state is JobState.WAITING
+
+
 async def test_database_that_is_away_is_logged_and_explained(
     client: Client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -604,3 +777,9 @@ async def test_database_that_is_away_is_logged_and_explained(
     assert "10.0.0.7" not in answer.text
     (record,) = caplog.records
     assert record.exc_info
+
+
+async def test_page_says_which_command_makes_the_missing_tables(database: Database) -> None:
+    async with Client.connect(database.url) as client:
+        answer = await Browser(client, Rules(everything)).get("/api/jobs")
+    assert (answer.status, "fairlane migrate" in answer.document["error"]) == (503, True)

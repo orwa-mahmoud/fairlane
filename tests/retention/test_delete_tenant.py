@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from fairlane import Client, JobContext, JobRegistry, TenantDeletion
+from fairlane.application.worker import UPKEEP_PAUSE_SECONDS
 from fairlane.domain.jobs.entities import Job, JobState, JobSubmission
 from fairlane.domain.jobs.ports import JobStore, OperatorAction, Settlement
 from fairlane.domain.schedules.entities import Schedule
@@ -180,8 +181,9 @@ async def test_handler_is_stopped_so_that_its_tenant_can_go(client: Client) -> N
         return not (await client.delete_tenant("acme", actor="orla")).left
 
     await client.enqueue(hang, Message("a"), tenant="acme")
-    async with asyncio.timeout(DEADLINE_SECONDS), running(client, jobs, poll_seconds=0.02):
+    async with asyncio.timeout(DEADLINE_SECONDS), running(client, jobs, poll_seconds=60):
         await began.wait()
+        await asyncio.sleep(4 * UPKEEP_PAUSE_SECONDS)  # The look after the submission is over.
         await until(gone)
     assert await client.preview_tenant_deletion("acme") == TenantDeletion()
 

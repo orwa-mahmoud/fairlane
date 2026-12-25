@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from enum import Enum, auto
+from typing import Any
 
 from fairlane import _jitter
 from fairlane.application.claim import Intake
@@ -42,7 +43,7 @@ from fairlane.domain.scheduling.picker import Picker
 from fairlane.domain.scheduling.ports import SchedulingPolicy
 from fairlane.domain.scheduling.resources import least
 from fairlane.domain.workers import WorkerReport
-from fairlane.errors import StoreError
+from fairlane.errors import ConfigurationError, StoreError
 
 logger = logging.getLogger("fairlane.worker")
 
@@ -50,6 +51,8 @@ logger = logging.getLogger("fairlane.worker")
 OUTAGE_PAUSE_SECONDS = 0.5
 LONGEST_OUTAGE_PAUSE_SECONDS = 5.0
 SCHEDULES_PER_ROUND = 50
+SCHEDULES_HEAD_START_SECONDS = 0.5
+"""How long a look at the queue waits for due schedules, whose jobs it could then start."""
 UPKEEP_PAUSE_SECONDS = 0.05
 """The shortest time between two upkeeps, however often something new is reported."""
 
@@ -76,7 +79,7 @@ class WorkerOptions:
 
 
 class WorkerRunner:
-    """Runs jobs until it is stopped."""
+    """Runs jobs until it is stopped. Each run needs a new one."""
 
     def __init__(
         self,
@@ -109,17 +112,21 @@ class WorkerRunner:
         self._ledger = ResourceLedger(capacity, smallest=least(each.demand for each in runnable))
         self._capacity_freed = asyncio.Event()
         self.stopping = False
+        self._ending = False
+        """Whether the run is over, also when it was cancelled."""
         self._upkeep_at = 0.0
         self._last_upkeep = 0.0
         self._failed_rounds = 0
+        self._scheduling: asyncio.Task[float | None] | None = None
+        """Submits due schedules, for longer than one round when one of them has to wait."""
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._stop_reasons: dict[str, StopReason] = {}
         self._ended: set[str] = set()
         """Ids of the jobs whose outcome is being stored, which nothing may stop any more."""
         self._leaving: dict[str, Job] = {}
         """Jobs whose work has ended and whose outcome is being stored. Their places are free."""
-        self._finished: dict[str, Settlement] = {}
-        """How the running handlers that ended their jobs themselves did so."""
+        self._finished: set[str] = set()
+        """Ids of the running jobs that their handlers have ended themselves, as succeeded."""
         self._leases = LeaseKeeper(
             store, lease_seconds=options.lease_seconds, on_lost=self._abandon
         )
@@ -158,25 +165,40 @@ class WorkerRunner:
         self._signal.wake()
 
     async def run(self) -> None:
-        """Work until stopped, then drain. Nothing is touched when the schema does not fit."""
+        """Work until stopped, then drain. Nothing is touched when the schema does not fit.
+
+        An error that nobody expected, also one in the background, ends the worker and is raised.
+        """
         await self._store.check_schema()
         self._events.start()
-        await self._report()
-        background = [
-            asyncio.create_task(self._keep_reporting()),
-            asyncio.create_task(self._leases.run()),
-            asyncio.create_task(self._progress.run()),
-            asyncio.create_task(self._store.listen(self._signal.wake)),
-        ]
-        if self._transport is not None:
-            background.append(asyncio.create_task(self._transport.listen(self._signal.wake)))
+        background: list[asyncio.Task[Any]] = []
         try:
+            await self._report()
+            needed = [
+                asyncio.create_task(self._keep_reporting()),
+                asyncio.create_task(self._leases.run()),
+                asyncio.create_task(self._progress.run()),
+            ]
+            for task in needed:
+                task.add_done_callback(lambda _: self._signal.wake())
+            background += needed
+            background.append(asyncio.create_task(self._hear(self._store.listen)))
+            if self._transport is not None:
+                background.append(asyncio.create_task(self._hear(self._transport.listen)))
             while not self.stopping:
                 await self._signal.wait(await self._round())
+                _raise_failure(needed)
             await self._drain()
+            _raise_failure(needed)
         finally:
-            for task in (*self._tasks.values(), *background):
-                task.cancel()
+            self._ending = True  # A job that ends now lets no other start.
+            if self._scheduling is not None:
+                background.append(self._scheduling)
+            for job_id in self._tasks.keys() - self._leaving.keys():
+                self._stop_reasons.setdefault(job_id, StopReason.SHUTDOWN)
+                _cancel(self._tasks[job_id])
+            for task in background:
+                _cancel(task)
             await asyncio.gather(*self._tasks.values(), *background, return_exceptions=True)
             await self._give_back_ahead()
             await self._outcomes.close()
@@ -185,6 +207,15 @@ class WorkerRunner:
             await self._sign_off()
             await self._events.close()
 
+    async def _hear(self, listen: Callable[[Callable[[], None]], Awaitable[None]]) -> None:
+        """Listen for new work. A worker finds it without that too, only later."""
+        try:
+            await listen(self._signal.wake)
+        except Exception:
+            logger.exception(
+                "Worker %s cannot listen for new work any more. Polling goes on.", self.name
+            )
+
     async def _keep_reporting(self) -> None:
         while True:
             await asyncio.sleep(self._options.report_seconds)
@@ -192,7 +223,15 @@ class WorkerRunner:
 
     async def _report(self) -> None:
         """Tell operators how this worker is doing. A failed report never stops work."""
-        report = WorkerReport(
+        report = self._own_report()
+        self._sample(report)
+        try:
+            await self._store.report_worker(report, next_in_seconds=self._options.report_seconds)
+        except StoreError:
+            logger.warning("Worker %s could not report its state.", self.name, exc_info=True)
+
+    def _own_report(self) -> WorkerReport:
+        return WorkerReport(
             name=self.name,
             running=len(self._tasks),
             stopping=self.stopping,
@@ -204,6 +243,9 @@ class WorkerRunner:
             demands=self._demands,
             memory=None if self._memory is None else self._memory.look(),
         )
+
+    def _sample(self, report: WorkerReport) -> None:
+        """Tell observers the same, and which jobs the last look passed over."""
         self._events.emit(
             WorkerSampled(
                 worker=self.name,
@@ -218,12 +260,10 @@ class WorkerRunner:
                 events_dropped=self._events.dropped,
             )
         )
-        try:
-            await self._store.report_worker(report, next_in_seconds=self._options.report_seconds)
-        except StoreError:
-            logger.warning("Worker %s could not report its state.", self.name, exc_info=True)
 
     async def _sign_off(self) -> None:
+        self._intake.forget_waits()
+        self._sample(self._own_report())
         try:
             await self._store.remove_worker(self.name)
         except StoreError:
@@ -277,13 +317,37 @@ class WorkerRunner:
         self._last_upkeep = time.monotonic()
         await self._store.reclaim(limit=RECLAIMED_PER_ROUND, report=self._report_lost)
         if self._tasks or self._intake.ahead:
-            for job_id in await self._store.cancel_requests(self.name):
-                if job := self._intake.drop_ahead(job_id):
-                    await self._end_unstarted([job], JobState.CANCELLED)
-                self._stop_job(job_id, StopReason.CANCELLED)
-        run_in = await self._store.run_schedules(limit=SCHEDULES_PER_ROUND)
-        pause = self._options.poll_seconds * _jitter.between(0.8, 1.2)
+            await self._stop_cancelled()
+        run_in = await self._run_schedules()
+        pause = self._poll_pause()
         self._upkeep_at = time.monotonic() + (pause if run_in is None else min(pause, run_in))
+
+    async def _stop_cancelled(self) -> None:
+        for job_id in await self._store.cancel_requests(self.name):
+            if job := self._intake.drop_ahead(job_id):
+                await self._end_unstarted([job], JobState.CANCELLED)
+            self._stop_job(job_id, StopReason.CANCELLED)
+
+    def _poll_pause(self) -> float:
+        return self._options.poll_seconds * _jitter.between(0.8, 1.2)
+
+    async def _run_schedules(self) -> float | None:
+        """Submit the jobs of due schedules and return the seconds until the next one is due.
+
+        A schedule may have to wait for a transaction of the application. This then goes on in the
+        background, so that other jobs start in the meantime, and returns None.
+        """
+        if self._scheduling is None:
+            self._scheduling = asyncio.create_task(
+                self._store.run_schedules(limit=SCHEDULES_PER_ROUND), name="fairlane-schedules"
+            )
+            await asyncio.wait([self._scheduling], timeout=SCHEDULES_HEAD_START_SECONDS)
+            if not self._scheduling.done():
+                self._scheduling.add_done_callback(lambda _: self._signal.wake())
+        if not self._scheduling.done():
+            return None
+        ended, self._scheduling = self._scheduling, None
+        return ended.result()
 
     def _report_lost(self, job: Job, state: JobState) -> None:
         """Tell of a job that will not run again because the worker that ran it is gone."""
@@ -319,22 +383,29 @@ class WorkerRunner:
         context = JobContext(job, self)
         started = time.monotonic()
         outcome = JobEvent.LEASE_LOST
+        settlement: Settlement | None = None
         try:
             definition = self._registry.resolve(submission.kind, submission.payload_version)
             executor = self._executors[definition.options.profile]
             settlement = await run_attempt(
-                executor, job, definition, context, keep_message=self._options.keep_error_messages
+                executor,
+                job,
+                definition,
+                context,
+                is_stopped=lambda: job.id in self._stop_reasons,
+                keep_message=self._options.keep_error_messages,
             )
             self._make_room(job)
-            if stored := await self._settle(job, settlement):
-                outcome = EVENT_OF_STATE[stored.state]
+            if state := await self._settle(job, settlement):
+                outcome = EVENT_OF_STATE[state]
         except asyncio.CancelledError:
             reason = self._stop_reasons.get(job.id, StopReason.SHUTDOWN)
             self._make_room(job)
             if reason is not StopReason.LEASE_LOST:
-                settlement = _settlement_when_stopped(reason, context)
-                if stored := await self._settle(job, settlement):
-                    outcome = EVENT_OF_STATE[stored.state]
+                # Work that had ended is not repeated because its outcome is still being stored.
+                settlement = settlement or _settlement_when_stopped(reason, context)
+                if state := await self._settle(job, settlement):
+                    outcome = EVENT_OF_STATE[state]
             raise
         finally:
             self._stop_reasons.pop(job.id, None)
@@ -359,7 +430,7 @@ class WorkerRunner:
         self._announce_capacity()
 
     def _start_ahead(self) -> None:
-        if not self.stopping:
+        if not (self.stopping or self._ending):
             for job, kept_seconds in self._intake.start_ahead():
                 self._begin(job, kept_seconds=kept_seconds)
 
@@ -381,23 +452,24 @@ class WorkerRunner:
             for job in jobs:
                 self._leases.drop(job.id)
 
-    async def _settle(self, job: Job, settlement: Settlement) -> Settlement | None:
-        """Store an outcome and return it, or None when the job was lost before that worked."""
-        if finished := self._finished.pop(job.id, None):
+    async def _settle(self, job: Job, settlement: Settlement) -> JobState | None:
+        """Store an outcome and return the job's state, or None when the job was lost before."""
+        if job.id in self._finished:
+            self._finished.remove(job.id)
             if settlement.state is not JobState.SUCCEEDED:
                 logger.warning("Job %s stays succeeded: its handler had finished it.", job.id)
-            return finished
+            return JobState.SUCCEEDED
         settlement = replace(settlement, progress=self._progress.newest(job.id))
         try:
-            stored = await self._write_outcome(job, settlement)
+            state = await self._write_outcome(job, settlement)
         except StoreError:
             logger.exception("The outcome of job %s could not be recorded.", job.id)
             return None
-        if stored is None:
+        if state is None:
             logger.warning("Job %s changed hands before its outcome was recorded.", job.id)
-        return stored
+        return state
 
-    async def _write_outcome(self, job: Job, settlement: Settlement) -> Settlement | None:
+    async def _write_outcome(self, job: Job, settlement: Settlement) -> JobState | None:
         """Write an outcome with others, and alone when that failed because of one of them."""
         try:
             return await self._outcomes.write(job, settlement)
@@ -405,9 +477,8 @@ class WorkerRunner:
             if self._leases.seconds_left(job.id) <= 0:
                 raise
         alone = [(job, settlement)]
-        return (
-            settlement if await self._while_leased(job, lambda: self._store.settle(alone)) else None
-        )
+        stored = await self._while_leased(job, lambda: self._store.settle(alone))
+        return stored.get(job.id)
 
     async def _while_leased[T](self, job: Job, write: Callable[[], Awaitable[T]]) -> T:
         """Repeat a write through a short outage for as long as this worker owns the job.
@@ -423,12 +494,12 @@ class WorkerRunner:
                     raise
             await asyncio.sleep(min(self._options.poll_seconds, OUTAGE_PAUSE_SECONDS))
 
-    def _stop_job(self, job_id: str, reason: "StopReason") -> bool:
+    def _stop_job(self, job_id: str, reason: StopReason) -> bool:
         """Stop a running handler. Once it has ended, the database decides what its outcome is."""
         if job_id not in self._tasks or job_id in self._stop_reasons or job_id in self._ended:
             return False
         self._stop_reasons[job_id] = reason
-        self._tasks[job_id].cancel()
+        _cancel(self._tasks[job_id])
         return True
 
     def _abandon(self, job_id: str) -> None:
@@ -438,8 +509,27 @@ class WorkerRunner:
 
     async def _drain(self) -> None:
         await self._give_back_ahead()
-        if self._tasks:
+        if not self._tasks:
+            return
+        cancelling = asyncio.create_task(self._keep_stopping_cancelled())
+        try:
             await asyncio.wait(self._tasks.values(), timeout=self._options.drain_seconds)
+            _raise_failure([cancelling])
+        finally:
+            cancelling.cancel()
+            await asyncio.gather(cancelling, return_exceptions=True)
+
+    async def _keep_stopping_cancelled(self) -> None:
+        while True:
+            try:
+                await self._stop_cancelled()
+            except StoreError:
+                logger.warning(
+                    "Worker %s cannot read which jobs were cancelled. Trying again.",
+                    self.name,
+                    exc_info=True,
+                )
+            await asyncio.sleep(self._poll_pause())
 
     # What handlers may ask for, through their context.
 
@@ -458,6 +548,10 @@ class WorkerRunner:
         arguments: Sequence[object],
         keywords: Mapping[str, object],
     ) -> ResultT:
+        if job.id in self._finished:
+            raise ConfigurationError(
+                f"Job {job.id} has ended with an earlier finish. A handler can call it once."
+            )
         definition = self._registry.resolve(job.submission.kind, job.submission.payload_version)
         progress = self._progress.newest(job.id)
 
@@ -474,9 +568,11 @@ class WorkerRunner:
             )
         except BaseException:
             self._ended.discard(job.id)
+            if self._leases.seconds_left(job.id) <= 0:
+                self._abandon(job.id)  # The end of the lease stopped nothing during the write.
             raise
         self._leases.drop(job.id)
-        self._finished[job.id] = Settlement(state=JobState.SUCCEEDED, progress=progress)
+        self._finished.add(job.id)
         return result
 
     async def step(self, job: Job, name: str) -> Step | None:
@@ -496,21 +592,31 @@ class WorkerRunner:
         self._progress.report(job, progress)
 
     @asynccontextmanager
-    async def without_cpu(self, job_id: str) -> AsyncIterator[None]:
-        self._ledger.pause_cpu(job_id)
-        self._announce_capacity()
+    async def without_cpu(self, job: Job) -> AsyncIterator[None]:
+        if self._progress.holds(job):
+            self._ledger.pause_cpu(job.id)
+            self._announce_capacity()
         try:
             yield
         except asyncio.CancelledError:
-            raise  # The job is ending, so it needs no CPU back.
-        except BaseException:
-            await self._regain_cpu(job_id)
+            self._retake_cpu(job)
             raise
-        await self._regain_cpu(job_id)
+        except BaseException:
+            await self._regain_cpu(job)
+            raise
+        await self._regain_cpu(job)
 
-    async def _regain_cpu(self, job_id: str) -> None:
-        while not self._ledger.resume_cpu(job_id):
-            await self._capacity_freed.wait()
+    async def _regain_cpu(self, job: Job) -> None:
+        try:
+            while self._progress.holds(job) and not self._ledger.resume_cpu(job.id):
+                await self._capacity_freed.wait()
+        except asyncio.CancelledError:
+            self._retake_cpu(job)
+            raise
+
+    def _retake_cpu(self, job: Job) -> None:
+        if self._progress.holds(job):  # A task left by an attempt changes nothing for the next.
+            self._ledger.retake_cpu(job.id)
 
     def _announce_capacity(self) -> None:
         self._capacity_freed.set()  # Wakes those who wait now. The next ones wait for a new event.
@@ -539,6 +645,18 @@ def _settlement_when_stopped(reason: StopReason, context: JobContext) -> Settlem
     if reason is StopReason.CANCELLED:
         return Settlement(state=JobState.CANCELLED)
     return Settlement(state=JobState.WAITING)
+
+
+def _raise_failure(endless: Sequence[asyncio.Task[None]]) -> None:
+    """Raise the error that ended a task which only an error can end."""
+    for task in endless:
+        if task.done():
+            task.result()
+
+
+def _cancel(task: asyncio.Task[Any]) -> None:
+    """Cancel a task once it has taken its first step. Before that it could not clean up."""
+    asyncio.get_running_loop().call_soon(task.cancel)
 
 
 def _reference(job: Job) -> JobReference:

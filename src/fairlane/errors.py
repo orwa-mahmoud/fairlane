@@ -18,7 +18,11 @@ class UnknownBackendError(ConfigurationError):
     """The selected backend name is not one Fairlane supports."""
 
     def __init__(self, name: str, supported: tuple[str, ...]) -> None:
-        super().__init__(f"Unknown backend {name!r}. Choose one of: {', '.join(supported)}.")
+        text = f"Unknown backend {name!r}. Choose one of: {', '.join(supported)}."
+        _, plus, driver = name.partition("+")
+        if driver:
+            text += f" Write the URL without {plus}{driver}, because Fairlane chooses the driver."
+        super().__init__(text)
         self.name = name
         self.supported = supported
 
@@ -133,11 +137,16 @@ class OperationError(FairlaneError):
 
 
 class OperationResultError(FairlaneError):
-    """A database operation returned something tied to its connection."""
+    """A database operation returned something tied to its connection.
 
-    def __init__(self, name: str, type_name: str) -> None:
+    In a compute job it also says that an operation took or returned a value that cannot pass
+    between two processes.
+    """
+
+    def __init__(self, name: str, type_name: str, *, explanation: str | None = None) -> None:
         super().__init__(
-            f"Database operation {name!r} returned a {type_name}. Return plain values, "
+            explanation
+            or f"Database operation {name!r} returned a {type_name}. Return plain values, "
             "dataclasses, lists, tuples, sets or dictionaries, because the connection is gone "
             "once the operation ends."
         )
@@ -153,6 +162,11 @@ class JobFailedError(FairlaneError):
     ``CARD_EXPIRED``, by which such jobs can be found. Without it the code is the name of the
     error's class.
     """
+
+    # A class of the application may leave out the call of this one's __init__.
+    code: str | None = None
+    retry: bool = True
+    retry_after_seconds: float | None = None
 
     def __init__(
         self,

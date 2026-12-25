@@ -10,6 +10,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
+from functools import partial
 from inspect import isawaitable
 from typing import Any, Final, cast, override
 
@@ -31,12 +32,24 @@ from fairlane.errors import (
     StoreError,
 )
 from fairlane.infrastructure.persistence.candidate_queries import passed_over
-from fairlane.infrastructure.persistence.gate import ConnectionGate
+from fairlane.infrastructure.persistence.claim_queries import STARTED, TENANTS_PER_ROUND
+from fairlane.infrastructure.persistence.gate import CLOSED_POOL, ConnectionGate, OneLoop
+from fairlane.infrastructure.persistence.locking import (
+    FREE_ROWS,
+    claimable_jobs,
+    due_jobs,
+    held_jobs,
+    limited_tenants,
+    lost_job,
+)
 from fairlane.infrastructure.persistence.postgres_guard import keep_guards, settings_to_name
 from fairlane.infrastructure.persistence.schema import TypeNames
+from fairlane.infrastructure.persistence.silent_server import end_when_silent
 from fairlane.infrastructure.persistence.sql_base import (
     KEY_WAIT_SECONDS,
     UNSAID,
+    MissingTablesError,
+    ReadOnlyServerError,
     Row,
     Session,
     Then,
@@ -44,24 +57,26 @@ from fairlane.infrastructure.persistence.sql_base import (
     acting_tenant,
     expand,
     micros,
+    padded,
     tenant_value,
 )
 from fairlane.infrastructure.persistence.sql_store import (
     HISTORY,
-    STARTED,
-    TENANTS_PER_ROUND,
     SqlStore,
     as_text,
-    claimable_jobs,
-    due_jobs,
-    fence,
-    group,
-    held_jobs,
-    limited_tenants,
 )
 from fairlane.infrastructure.persistence.sqlalchemy_connection import SharedDriver
+from fairlane.infrastructure.persistence.stored_jobs import fence
 
 type Connection = asyncpg.Connection[Any] | PoolConnectionProxy[Any]
+
+_FAILURES: Final = (
+    OSError,
+    asyncpg.PostgresError,
+    asyncpg.InterfaceError,
+    asyncpg.InternalClientError,  # For a moment, a connection that the server ended raises this.
+)
+"""What the driver raises when an operation or its connection fails."""
 
 logger = logging.getLogger("fairlane.worker")
 
@@ -161,6 +176,7 @@ class PostgresPool:
         self._pool = pool
         self.gate = ConnectionGate(size if pool is None else pool.get_max_size())
         self._opening = asyncio.Lock()
+        self._loop = OneLoop()
         self._changed: set[int] = set()
         """Server processes whose session an application's own code has used."""
 
@@ -173,10 +189,15 @@ class PostgresPool:
             async with pool.acquire(timeout=self._wait_seconds) as connection:
                 if to_application:
                     self._changed.add(connection.get_server_pid())
-                yield connection
+                try:
+                    yield connection
+                except ReadOnlyServerError:
+                    await pool.expire_connections()
+                    raise
 
     async def close(self) -> None:
         if self._given is None and self._pool is not None:
+            self._loop.check()
             await self._pool.close()
 
     async def connect(self, on_end: Callable[[], None]) -> "asyncpg.Connection[Any]":
@@ -186,6 +207,7 @@ class PostgresPool:
         return connection
 
     async def _open(self) -> "asyncpg.Pool[Any]":
+        self._loop.check()
         async with self._opening:
             if self._pool is None:
                 self._pool = await asyncpg.create_pool(
@@ -194,8 +216,11 @@ class PostgresPool:
                     max_size=self.gate.size,
                     timeout=self._wait_seconds,
                     server_settings={"lock_timeout": f"{int(self._wait_seconds * 1000)}ms"},
+                    init=_limit_silence,
                     reset=self._reset,
                 )
+        if self._pool.is_closing():
+            raise StoreError(CLOSED_POOL)
         return self._pool
 
     async def _reset(self, connection: "asyncpg.Connection[Any]") -> None:
@@ -227,7 +252,9 @@ class PostgresStore(SqlStore):
     clock = "(EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::BIGINT"
     claimable_jobs = claimable_jobs(state="j.state || ''", lock=" FOR UPDATE OF j SKIP LOCKED")
     held_jobs = held_jobs(lock=" FOR UPDATE")
-    due_jobs = due_jobs(lock=" FOR UPDATE SKIP LOCKED")
+    due_jobs = due_jobs(lock=FREE_ROWS)
+    lost_job = lost_job(lock=FREE_ROWS)
+    free_tenants = limited_tenants(lock=FREE_ROWS)
     limited_tenants = limited_tenants(lock=" FOR UPDATE")
     # Adding zero keeps PostgreSQL from walking the whole table in order of its primary key, which
     # it prefers when it expects to meet a matching row soon.
@@ -298,7 +325,7 @@ class PostgresStore(SqlStore):
                     await _until_ended(connection, ended)
                 finally:
                     connection.terminate()
-            except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError):
+            except _FAILURES:
                 logger.warning("Lost the notification connection. Polling goes on.", exc_info=True)
             failures += 1
             longest = min(LONGEST_RECONNECT_SECONDS, 2.0 ** min(failures, 10))
@@ -410,17 +437,6 @@ class PostgresStore(SqlStore):
         self._to_name = None
 
     @override
-    async def _delete_job(self, session: Session, delete: str, *values: object) -> int:
-        """Do it in one statement, in which the row rule of the steps still finds their job."""
-        statement = (
-            "WITH gone AS (",
-            delete,
-            " RETURNING x.id), steps AS (DELETE FROM fairlane_steps"
-            " WHERE job_id IN (SELECT id FROM gone)) SELECT id FROM gone",
-        )
-        return len(await session.rows("".join(statement), *values))
-
-    @override
     async def _has_schema(self, session: Session) -> bool:
         rows = await session.rows("SELECT to_regclass('fairlane_schema') IS NOT NULL AS found")
         return bool(rows[0]["found"])
@@ -500,7 +516,7 @@ class PostgresStore(SqlStore):
         time, value = self._time()
         chosen = self.claimable_jobs.format(time="(SELECT now FROM clock)")
         statement = _CLAIM.format(time=time, chosen=chosen)
-        return await session.rows(statement, *value, group(job_ids), owner, micros(lease_seconds))
+        return await session.rows(statement, *value, padded(job_ids), owner, micros(lease_seconds))
 
     @override
     async def _mark_started(
@@ -508,7 +524,7 @@ class PostgresStore(SqlStore):
     ) -> None:
         if not chosen:
             return
-        ids = group([row["id"] for row in chosen])
+        ids = padded([row["id"] for row in chosen])
         now = chosen[0]["now"]
         await session.rows(_START_LOCKED, now, ids, owner, micros(lease_seconds))
 
@@ -596,6 +612,11 @@ def _placeholders(sql: str) -> str:
     return first + "".join(f"${n}{part}" for n, part in enumerate(rest, start=1))
 
 
+async def _limit_silence(connection: "asyncpg.Connection[Any]") -> None:
+    # The driver has no public way to its transport.
+    end_when_silent(getattr(connection, "_transport", None))
+
+
 async def _until_ended(connection: "asyncpg.Connection[Any]", ended: asyncio.Event) -> None:
     """Wait until the connection ends, asking it now and then whether it still answers."""
     while not ended.is_set():
@@ -606,26 +627,74 @@ async def _until_ended(connection: "asyncpg.Connection[Any]", ended: asyncio.Eve
             await connection.execute("SELECT 1", timeout=LISTENER_CHECK_SECONDS)
 
 
+_MEANINGS: Final[tuple[tuple[tuple[type[Exception], ...], Callable[[], StoreError]], ...]] = (
+    (
+        (asyncpg.UniqueViolationError,),
+        partial(DuplicateRowError, "PostgreSQL refused a duplicate row."),
+    ),
+    (
+        (asyncpg.DeadlockDetectedError, asyncpg.SerializationError),
+        partial(StoreConflictError, "PostgreSQL undid a transaction that met another one."),
+    ),
+    # The tables gained a column. The driver has forgotten its statements, so a repeat works.
+    (
+        (asyncpg.InvalidCachedStatementError,),
+        partial(StoreConflictError, "PostgreSQL undid a transaction as the tables changed."),
+    ),
+    (
+        (asyncpg.LockNotAvailableError, asyncpg.TooManyConnectionsError),
+        partial(StoreBusyError, "PostgreSQL could not serve the request in time."),
+    ),
+    (
+        (asyncpg.CannotConnectNowError,),
+        partial(StoreBusyError, "PostgreSQL is starting or stopping. Try again in a moment."),
+    ),
+    (
+        (TimeoutError,),
+        partial(StoreBusyError, "No PostgreSQL connection was free or answered in time."),
+    ),
+    ((asyncpg.UndefinedTableError, asyncpg.UndefinedColumnError), MissingTablesError),
+    ((asyncpg.ReadOnlySQLTransactionError,), partial(ReadOnlyServerError, "PostgreSQL")),
+    (
+        (asyncpg.InvalidAuthorizationSpecificationError,),
+        partial(
+            StoreError,
+            "PostgreSQL refused the login. Check the user and the password in the URL, and that "
+            "the server lets this user in from this host.",
+        ),
+    ),
+    (
+        (asyncpg.InvalidCatalogNameError,),
+        partial(StoreError, "PostgreSQL has no database with the name in the URL."),
+    ),
+    (
+        (asyncpg.InsufficientPrivilegeError,),
+        partial(
+            StoreError,
+            "PostgreSQL refused the operation. Its user lacks a right for it, or is guarded and "
+            "the transaction does not name the tenant of this work.",
+        ),
+    ),
+)
+"""What an error of the driver means. The first that fits counts."""
+
+
 @contextmanager
 def _store_errors() -> Iterator[None]:
     try:
         yield
-    except asyncpg.UniqueViolationError as exc:
-        raise DuplicateRowError("PostgreSQL refused a duplicate row.") from exc
-    except (asyncpg.DeadlockDetectedError, asyncpg.SerializationError) as exc:
-        raise StoreConflictError("PostgreSQL undid a transaction that met another one.") from exc
-    except asyncpg.InvalidCachedStatementError as exc:
-        # The tables gained a column. The driver has forgotten its statements, so a repeat works.
-        raise StoreConflictError("PostgreSQL undid a transaction as the tables changed.") from exc
-    except (asyncpg.LockNotAvailableError, asyncpg.TooManyConnectionsError) as exc:
-        raise StoreBusyError("PostgreSQL could not serve the request in time.") from exc
-    except TimeoutError as exc:
-        raise StoreBusyError("No PostgreSQL connection was free or answered in time.") from exc
-    except asyncpg.InsufficientPrivilegeError as exc:
-        raise StoreError(
-            "PostgreSQL refused the operation. Its user lacks a right for it, or is guarded and "
-            "the transaction does not name the tenant of this work."
-        ) from exc
-    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
-        name = type(exc).__name__
-        raise StoreError(f"PostgreSQL could not complete the operation: {name}.") from exc
+    except _FAILURES as exc:
+        raise _translated(exc) from exc
+
+
+def _translated(error: Exception) -> StoreError:
+    for kinds, meaning in _MEANINGS:
+        if isinstance(error, kinds):
+            return meaning()
+    name = type(error).__name__
+    if isinstance(error, OSError):
+        return StoreError(
+            f"PostgreSQL cannot be reached: {name}. Check that it runs, and the host and the port "
+            "in the URL."
+        )
+    return StoreError(f"PostgreSQL could not complete the operation: {name}.")

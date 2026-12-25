@@ -12,7 +12,7 @@ from fairlane import Client, JobContext, JobRegistry, Resources, Worker
 from fairlane.errors import ConfigurationError, InvalidTransitionError
 from support import compute_jobs
 from support.jobs import Message
-from support.workers import eventually, finished, own, running
+from support.workers import eventually, finished, own, running, until
 
 
 class Hall:
@@ -174,6 +174,20 @@ async def test_worker_that_could_not_place_a_job_does_not_start(
         Worker(client, jobs, settings=settings)
 
 
+async def test_name_of_a_worker_that_a_database_cannot_hold_is_refused(client: Client) -> None:
+    worker = Worker(client, JobRegistry(), name="w" * 200)
+    working = asyncio.create_task(worker.run())
+
+    async def is_listed() -> bool:
+        return bool(await client.workers())
+
+    await until(is_listed)
+    worker.stop()
+    await working
+    with pytest.raises(ConfigurationError, match="201 characters"):
+        Worker(client, JobRegistry(), name="w" * 201)
+
+
 @pytest.mark.parametrize(("most", "told"), [(None, True), (2, False)])
 async def test_worker_says_once_how_many_processes_it_may_start(
     client: Client, caplog: pytest.LogCaptureFixture, most: int | None, told: bool
@@ -184,3 +198,11 @@ async def test_worker_says_once_how_many_processes_it_may_start(
     lines = [line for line in caplog.messages if "FAIRLANE_COMPUTE_MAX" in line]
     assert len(lines) == told
     assert all("60 processes" in line for line in lines)
+
+
+async def test_worker_without_any_handler_says_so(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with running(client, JobRegistry()) as worker:
+        await eventually(lambda: bool(caplog.records))
+    assert [worker.name in record.getMessage() for record in caplog.records] == [True]

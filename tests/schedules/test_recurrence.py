@@ -45,6 +45,14 @@ def test_leap_day_is_found_across_a_century_without_one() -> None:
     assert run == datetime(2104, 2, 29, tzinfo=UTC)
 
 
+def test_leap_day_on_one_weekday_is_found_forty_years_later() -> None:
+    """Without a next run, the schedule could not be stored."""
+    sundays = Recurrence.parse("0 0 29 2 */7", "UTC")
+    last, following = datetime(2088, 2, 29, tzinfo=UTC), datetime(2128, 2, 29, tzinfo=UTC)
+    assert next(sundays.after(last)) == following
+    assert list(islice(sundays.before(following), 2)) == [following, last]
+
+
 @pytest.fixture
 def no_time_zone_data(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for name in [name for name in sys.modules if name.partition(".")[0] == "tzdata"]:
@@ -73,9 +81,13 @@ def test_fixed_time_that_comes_twice_runs_once() -> None:
     assert runs("30 1 * * *", "2026-10-24T12:00", 2) == ["10-25 01:30+0100", "10-26 01:30+0000"]
 
 
-def test_hourly_rule_follows_elapsed_time() -> None:
-    assert runs("30 * * * *", "2026-03-29T00:00", 2) == ["03-29 00:30+0000", "03-29 02:30+0100"]
-    assert runs("30 * * * *", "2026-10-25T00:45", 3) == [
+@pytest.mark.parametrize("every_hour", ["*", "*/1"])
+def test_hourly_rule_follows_elapsed_time(every_hour: str) -> None:
+    assert runs(f"30 {every_hour} * * *", "2026-03-29T00:00", 2) == [
+        "03-29 00:30+0000",
+        "03-29 02:30+0100",
+    ]
+    assert runs(f"30 {every_hour} * * *", "2026-10-25T00:45", 3) == [
         "10-25 01:30+0100",
         "10-25 01:30+0000",
         "10-25 02:30+0000",

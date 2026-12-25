@@ -15,6 +15,7 @@ from typing import ClassVar, Final, override
 from fairlane.domain.jobs.entities import MAX_PRIORITY, JobState
 from fairlane.domain.jobs.ports import LARGEST_GROUP, WorkFilter
 from fairlane.domain.scheduling.ports import Candidate
+from fairlane.domain.scheduling.tenants import Scope
 from fairlane.infrastructure.persistence.schema import from_micros
 from fairlane.infrastructure.persistence.sql_base import (
     Row,
@@ -30,10 +31,12 @@ JOBS_PER_TENANT: Final = 8
 well."""
 LATER_PAGE: Final = 64
 """The fewest waiting jobs read at once when the first few were held up by their keys."""
-MOST_KEYS: Final = 1000
-"""Ordering keys left out of later pages. A tenant with more has had enough candidates."""
+MOST_KEYS: Final = 100
+"""Ordering keys that later pages leave out by name. With more, the database compares each job."""
 MAX_PARAMETERS: Final = 2000
 """Values bound per statement. SQL Server accepts 2,100."""
+MAX_PARTS: Final = 500
+"""SELECTs combined into one statement. SQLite accepts no more."""
 
 _COLUMNS: Final = (
     "SELECT * FROM (SELECT j.id, j.sequence, j.tenant, j.kind, j.payload_version, j.lane,"
@@ -45,6 +48,13 @@ _IN_LANE: Final = " WHERE j.state = 'waiting' AND j.lane = ?"
 _OF_TENANT: Final = " AND j.tenant = ?"
 _WITHOUT_TENANTS: Final = " AND j.tenant NOT IN (?)"
 _WITHOUT_KEYS: Final = " AND (j.ordering_key IS NULL OR j.tenant <> ? OR j.ordering_key NOT IN (?))"
+_FIRST_OF_FREE_KEY: Final = (
+    " AND (j.ordering_key IS NULL OR j.active_key IS NOT NULL OR NOT EXISTS"
+    " (SELECT 1 FROM fairlane_jobs h WHERE h.tenant = j.tenant AND h.active_key = j.ordering_key)"
+    " AND NOT EXISTS (SELECT 1 FROM fairlane_jobs e WHERE e.tenant = j.tenant"
+    " AND e.ordering_key = j.ordering_key AND e.state = 'waiting' AND e.sequence < j.sequence))"
+)
+"""The condition for a job that its key lets start, whichever keys were looked up."""
 _MOST_URGENT: Final = " ORDER BY j.priority DESC, j.sequence LIMIT ?) bounded"
 _OLDEST: Final = " ORDER BY j.sequence LIMIT ?) bounded"
 _FIRST: Final = (
@@ -88,6 +98,8 @@ class _Search:
     passed_over: tuple[str, ...] = ()
     """Tenants whose jobs are left out when those of all tenants are looked for."""
     finished: bool = False
+    cut: bool = False
+    """Whether more jobs may be waiting than were read."""
 
     @property
     def scope(self) -> _Part:
@@ -145,11 +157,10 @@ class _Search:
     def page(self) -> int:
         return max(LATER_PAGE, self.wanted) if self.keys else self.wanted
 
-    @property
-    def many_keys(self) -> bool:
-        return sum(map(len, self.keys.values())) >= MOST_KEYS
-
     def _without_keys(self) -> _Part:
+        """The condition for a job that the keys looked up so far do not hold back."""
+        if sum(map(len, self.keys.values())) >= MOST_KEYS:
+            return _FIRST_OF_FREE_KEY, ()
         text = _WITHOUT_KEYS * len(self.keys)
         pairs = ((tenant, tuple(sorted(keys))) for tenant, keys in self.keys.items())
         return text, tuple(value for pair in pairs for value in pair)
@@ -159,6 +170,7 @@ class _Search:
 class _OfTenant(_Search):
     """The most urgent jobs of one tenant, for tenants that take turns."""
 
+    tenant: str
     asked: int = 0
 
     @override
@@ -174,8 +186,9 @@ class _OfTenant(_Search):
 
     @override
     def turn(self, rows: Sequence[Row]) -> None:
-        enough = len(self.found) >= self.wanted or self.many_keys
-        self.finished = enough or len(self.mine(rows)) < self.asked
+        # The oldest job is on the first page twice when it is urgent too.
+        self.cut = len({row["sequence"] for row in self.mine(rows)}) >= self.asked
+        self.finished = not self.cut or len(self.found) >= self.wanted
 
     @override
     def candidates(self) -> list[Row]:
@@ -195,8 +208,6 @@ class _FirstIn(_Search):
     highest: int = MAX_PRIORITY
     """Every job with a higher priority than this has been considered."""
     asked: int = 0
-    cut: bool = False
-    """Whether more jobs may be waiting than were read."""
 
     @override
     def pages(self, hint: str) -> list[_Part]:
@@ -209,13 +220,13 @@ class _FirstIn(_Search):
     @override
     def turn(self, rows: Sequence[Row]) -> None:
         page = self.mine(rows)
-        self.cut = len(page) >= self.asked
-        if not self.cut or self.many_keys:
+        if len(page) < self.asked:
             self.finished = True
             return
         last = min(page, key=lambda row: row["priority"])
         self.highest = last["priority"]
         if Counter(row["priority"] for row in self.found.values())[self.highest] >= self.wanted:
+            self.cut = True
             self.finished = self.highest <= last["lowest"]
             self.highest -= 1
 
@@ -237,12 +248,10 @@ class CandidateQueries(SqlBase):
 
     async def _candidates(
         self, session: Session, work: WorkFilter, tenants: Sequence[Row], room: int
-    ) -> list[Candidate]:
-        """Find the most urgent jobs of each tenant."""
-        if not tenants:
-            return []
+    ) -> tuple[list[Candidate], frozenset[Scope]]:
+        """Find the most urgent jobs of each tenant, and tell which of them have no more."""
         # Together the tenants fill the room. If some have too few jobs, the next round goes on.
-        wanted = max(JOBS_PER_TENANT, ceil(min(room, LARGEST_GROUP) / len(tenants)))
+        wanted = max(JOBS_PER_TENANT, ceil(min(room, LARGEST_GROUP) / max(1, len(tenants))))
         parts = [
             (row, tuple(kinds))
             for row in tenants
@@ -250,19 +259,21 @@ class CandidateQueries(SqlBase):
         ]
         # Most tenants share their kinds, so each condition is built once.
         handled = {kinds: self._handled(kinds) for kinds in {kinds for _, kinds in parts}}
-        return await self._find(
-            session,
-            [
-                _OfTenant(
-                    lane=row["lane"],
-                    tenant=row["tenant"],
-                    kinds=kinds,
-                    handled=handled[kinds],
-                    wanted=wanted,
-                )
-                for row, kinds in parts
-            ],
-        )
+        searches = [
+            _OfTenant(
+                lane=row["lane"],
+                tenant=row["tenant"],
+                kinds=kinds,
+                handled=handled[kinds],
+                wanted=wanted,
+            )
+            for row, kinds in parts
+        ]
+        candidates = await self._find(session, searches)
+        more = {(search.tenant, search.lane) for search in searches if search.cut}
+        looked_at = {(row["tenant"], row["lane"]) for row in tenants}
+        read_out = frozenset((tenant_name(tenant), lane) for tenant, lane in looked_at - more)
+        return candidates, read_out
 
     async def _first_in(
         self, session: Session, work: WorkFilter, room: int
@@ -356,7 +367,7 @@ def passed_over(work: WorkFilter, lane: str) -> tuple[str, ...]:
 
 
 async def _combined(session: Session, parts: Sequence[_Part]) -> list[Row]:
-    """Run several SELECTs in as few statements as the number of values allows."""
+    """Run several SELECTs in as few statements as the limits of the databases allow."""
     rows: list[Row] = []
     for batch in _batches(parts):
         sql = " UNION ALL ".join(part for part, _ in batch)
@@ -369,7 +380,7 @@ def _batches(parts: Sequence[_Part]) -> Iterator[list[_Part]]:
     bound = 0
     for part in parts:
         size = sum(len(value) if isinstance(value, tuple) else 1 for value in part[1])
-        if batch and bound + size > MAX_PARAMETERS:
+        if batch and (bound + size > MAX_PARAMETERS or len(batch) == MAX_PARTS):
             yield batch
             batch, bound = [], 0
         batch.append(part)

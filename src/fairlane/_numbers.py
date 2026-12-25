@@ -1,6 +1,10 @@
 """Checks for numbers that come from settings."""
 
 import math
+from typing import Final
+
+LARGEST_NUMBER: Final = 2**63 - 1
+"""The largest whole number that every database can compare with."""
 
 
 def is_positive(value: float) -> bool:

@@ -9,9 +9,11 @@ from fairlane.domain.jobs.entities import Job, JobState, validate_name
 from fairlane.domain.jobs.ports import OperatorAction
 from fairlane.domain.jobs.retention import TenantDeletion
 from fairlane.errors import InvalidTransitionError, JobNotFoundError
+from fairlane.infrastructure.persistence.retention_queries import (
+    ROWS_PER_TRANSACTION,
+    delete_with_steps,
+)
 from fairlane.infrastructure.persistence.sql_base import Row, Session, SqlBase, for_tenant
-
-ROWS_PER_TRANSACTION: Final = 200
 
 _NOT_RUNNING: Final = (
     JobState.SCHEDULED,
@@ -119,17 +121,7 @@ class TenantQueries(SqlBase):
             locked = await session.rows(self.held_jobs, job_ids)
             # A worker may have started one since it was found. Only a running job has an owner.
             chosen = tuple(row["id"] for row in locked if row["lease_owner"] is None)
-            if not chosen:
-                return 0, 0
-            with_steps = await session.rows(
-                "SELECT DISTINCT job_id FROM fairlane_steps WHERE job_id IN (?)", chosen
-            )
-            steps = 0
-            for row in with_steps:
-                steps += await session.run(
-                    "DELETE FROM fairlane_steps WHERE job_id = ?", row["job_id"]
-                )
-            return await session.run("DELETE FROM fairlane_jobs WHERE id IN (?)", chosen), steps
+            return await delete_with_steps(session, chosen)
 
         return await self._transact(work)
 

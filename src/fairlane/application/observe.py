@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from inspect import iscoroutinefunction
+from inspect import isawaitable, iscoroutinefunction
 
 from fairlane.domain.events import Observer, WorkerEvent
 
@@ -20,8 +20,7 @@ class _Outlet:
     def __init__(self, observer: Observer) -> None:
         self._observer = observer
         self._events: asyncio.Queue[WorkerEvent] = asyncio.Queue(QUEUE_LENGTH)
-        # A plain function may block, so it never runs on the event loop.
-        self._thread = None if _is_async(observer) else ThreadPoolExecutor(1, "fairlane-observer")
+        self._thread: ThreadPoolExecutor | None = None
         self._failing = False
         self.dropped = 0
 
@@ -34,6 +33,9 @@ class _Outlet:
             self.dropped += 1
 
     async def run(self) -> None:
+        if not _is_async(self._observer):
+            # A plain function may block, so it never runs on the event loop.
+            self._thread = ThreadPoolExecutor(1, "fairlane-observer")
         while True:
             event = await self._events.get()
             try:
@@ -59,10 +61,11 @@ class _Outlet:
     async def _deliver(self, event: WorkerEvent) -> None:
         if self._thread is None:
             result = self._observer(event)
-            if result is not None:
-                await result
-            return
-        await asyncio.get_running_loop().run_in_executor(self._thread, self._observer, event)
+        else:
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(self._thread, self._observer, event)
+        if isawaitable(result):  # A plain function may return one too.
+            await result
 
 
 class EventStream:
