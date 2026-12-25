@@ -4,6 +4,7 @@ import asyncio
 import itertools
 import logging
 import os
+import threading
 from contextlib import aclosing
 from datetime import date
 from typing import Any
@@ -18,9 +19,11 @@ from fairlane import (
     JobState,
     Settings,
     TenantRule,
+    Worker,
     WorkerHealth,
 )
 from fairlane.application.worker import UPKEEP_PAUSE_SECONDS
+from fairlane.domain.events import AttemptEnded, WorkerEvent
 from fairlane.domain.jobs.changes import JobChange
 from fairlane.domain.jobs.ports import JobStore, Settlement
 from fairlane.domain.scheduling.resources import Resources
@@ -30,7 +33,7 @@ from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import Database
 from support.jobs import Message, registry, reply
-from support.workers import DEADLINE_SECONDS, running, until
+from support.workers import DEADLINE_SECONDS, eventually, finished, running, until
 
 
 async def test_silent_worker_is_reported_as_lost_and_later_forgotten(
@@ -269,3 +272,43 @@ def test_client_serves_one_event_loop_after_another(database: Database) -> None:
         asyncio.run(submit_together())
     assert len(asyncio.run(client.jobs(tenant="acme"))) == 10
     asyncio.run(client.close())
+
+
+async def _run_one_job(client: Client, worker: Worker) -> str:
+    """Open the client, run the worker for one job, and close the client."""
+    async with client:
+        await client.migrate()
+        run = asyncio.create_task(worker.run())
+        submitted = await client.enqueue(reply, Message("a"), tenant="acme")
+        assert (await finished(client, submitted.job_id)).state is JobState.SUCCEEDED
+        run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+    return submitted.job_id
+
+
+def test_observers_hear_of_a_worker_that_runs_again_in_another_event_loop(
+    database: Database,
+) -> None:
+    client = Client.connect(database.url)
+    ended: list[str] = []
+
+    def observe(event: WorkerEvent) -> None:
+        if isinstance(event, AttemptEnded):
+            ended.append(event.job.job_id)
+
+    worker = Worker(client, registry, observers=[observe])
+    assert [asyncio.run(_run_one_job(client, worker)) for _ in range(2)] == ended
+
+
+async def test_worker_leaves_no_connection_open_when_its_client_was_opened_again(
+    database: Database,
+) -> None:
+    client = Client.connect(database.url)
+    worker = Worker(client, registry)
+    for _ in range(2):
+        await _run_one_job(client, worker)
+
+    def all_closed() -> bool:
+        return not any(each.name.startswith("fairlane-database") for each in threading.enumerate())
+
+    await eventually(all_closed)
