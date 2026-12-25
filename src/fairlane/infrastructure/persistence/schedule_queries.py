@@ -234,16 +234,8 @@ class ScheduleQueries(SqlBase):
         last: Row = {"next_run_at": -1, "tenant": "", "name": ""}
         while limit and (due := await self._due_schedules(now, last, limit)):
             for row in due:
-                schedule = row["tenant"], row["name"]
                 try:
-                    await self._run_due(row["name"], row["tenant"])
-                    limit -= 1
-                    self._cannot_run.discard(schedule)
-                except ConfigurationError:
-                    # For example a zone that this host has no data for. The others still run.
-                    if schedule not in self._cannot_run:
-                        logger.exception("Schedule %s cannot run on this host.", row["name"])
-                    self._cannot_run.add(schedule)
+                    limit -= await self._ran(row)
                 except StoreBusyError:
                     # For example an open transaction that submitted a job with its ordering key.
                     held_up = True
@@ -259,6 +251,19 @@ class ScheduleQueries(SqlBase):
         if (until_next := await self._until_next_run(now)) is not None:
             waits.append(until_next)
         return min(waits, default=None)
+
+    async def _ran(self, row: Row) -> bool:
+        """Run a schedule that is due, unless this host cannot. The others still run then."""
+        schedule = row["tenant"], row["name"]
+        try:
+            await self._run_due(row["name"], row["tenant"])
+        except ConfigurationError:  # For example a zone that this host has no data for.
+            if schedule not in self._cannot_run:
+                logger.exception("Schedule %s cannot run on this host.", row["name"])
+            self._cannot_run.add(schedule)
+            return False
+        self._cannot_run.discard(schedule)
+        return True
 
     async def _until_next_run(self, now: int) -> float | None:
         """Return the seconds to the first run after ``now``, or None when nothing is planned."""

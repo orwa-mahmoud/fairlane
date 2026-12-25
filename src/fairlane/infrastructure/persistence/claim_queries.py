@@ -188,6 +188,7 @@ class ClaimQueries(CandidateQueries):
         sizes: Mapping[str, Resources] | None = None,
         ended: Collection[str] = (),
     ) -> Mapping[str, Job]:
+        sizes = sizes or {}
         only_free = monotonic() < self._only_free_until
         step_by_step = bool(rules or sizes or only_free)
 
@@ -197,14 +198,14 @@ class ClaimQueries(CandidateQueries):
                 return _started(rows, owner, lease_seconds)
             found = await self._waiting_jobs(session, job_ids)
             by_id = {row["id"]: row for row in found}
-            chosen = [_sized(by_id[job_id], sizes or {}) for job_id in job_ids if job_id in by_id]
+            chosen = [_sized(by_id[job_id], sizes) for job_id in job_ids if job_id in by_id]
             if only_free:
                 chosen = await self._of_free_tenants(session, chosen)
             if rules:
                 over = _Over(owner, tuple(ended))
                 chosen = await self._within_limits(session, chosen, rules, over)
             await self._mark_started(session, chosen, owner, lease_seconds)
-            await _keep_sizes(session, [row for row in chosen if row["id"] in (sizes or {})])
+            await _keep_sizes(session, [row for row in chosen if row["id"] in sizes])
             return _started(chosen, owner, lease_seconds)
 
         if not job_ids:
