@@ -79,7 +79,7 @@ class WorkerOptions:
 
 
 class WorkerRunner:
-    """Runs jobs until it is stopped."""
+    """Runs jobs until it is stopped. Each run needs a new one."""
 
     def __init__(
         self,
@@ -113,7 +113,7 @@ class WorkerRunner:
         self._capacity_freed = asyncio.Event()
         self.stopping = False
         self._ending = False
-        """Whether this run is over, also when it was cancelled and the worker may run again."""
+        """Whether the run is over, also when it was cancelled."""
         self._upkeep_at = 0.0
         self._last_upkeep = 0.0
         self._failed_rounds = 0
@@ -170,7 +170,6 @@ class WorkerRunner:
         An error that nobody expected, also one in the background, ends the worker and is raised.
         """
         await self._store.check_schema()
-        self._ending = False
         self._events.start()
         background: list[asyncio.Task[Any]] = []
         try:
@@ -194,7 +193,6 @@ class WorkerRunner:
             self._ending = True  # A job that ends now lets no other start.
             if self._scheduling is not None:
                 background.append(self._scheduling)
-                self._scheduling = None
             for job_id in self._tasks.keys() - self._leaving.keys():
                 self._stop_reasons.setdefault(job_id, StopReason.SHUTDOWN)
                 _cancel(self._tasks[job_id])
@@ -593,26 +591,31 @@ class WorkerRunner:
         self._progress.report(job, progress)
 
     @asynccontextmanager
-    async def without_cpu(self, job_id: str) -> AsyncIterator[None]:
-        self._ledger.pause_cpu(job_id)
-        self._announce_capacity()
+    async def without_cpu(self, job: Job) -> AsyncIterator[None]:
+        if self._progress.holds(job):
+            self._ledger.pause_cpu(job.id)
+            self._announce_capacity()
         try:
             yield
         except asyncio.CancelledError:
-            self._ledger.retake_cpu(job_id)
+            self._retake_cpu(job)
             raise
         except BaseException:
-            await self._regain_cpu(job_id)
+            await self._regain_cpu(job)
             raise
-        await self._regain_cpu(job_id)
+        await self._regain_cpu(job)
 
-    async def _regain_cpu(self, job_id: str) -> None:
+    async def _regain_cpu(self, job: Job) -> None:
         try:
-            while not self._ledger.resume_cpu(job_id):
+            while self._progress.holds(job) and not self._ledger.resume_cpu(job.id):
                 await self._capacity_freed.wait()
         except asyncio.CancelledError:
-            self._ledger.retake_cpu(job_id)
+            self._retake_cpu(job)
             raise
+
+    def _retake_cpu(self, job: Job) -> None:
+        if self._progress.holds(job):  # A task left by an attempt changes nothing for the next.
+            self._ledger.retake_cpu(job.id)
 
     def _announce_capacity(self) -> None:
         self._capacity_freed.set()  # Wakes those who wait now. The next ones wait for a new event.

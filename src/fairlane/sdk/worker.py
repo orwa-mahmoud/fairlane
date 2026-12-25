@@ -77,7 +77,6 @@ class Worker:
         self._capacity = chosen.capacity
         _require_known(registry, self._capacity)
         self._client = client
-        self._signal = WakeSignal()
         self.name = name or f"{socket.gethostname()}-{os.getpid()}-{uuid4().hex[:8]}"
         if len(self.name) > MAX_KEY_LENGTH:
             raise ConfigurationError(
@@ -93,28 +92,35 @@ class Worker:
             executors[Profile.COMPUTE] = ProcessExecutor(
                 registry, slots=self._processes, max_message_bytes=chosen.max_payload_bytes
             )
-        self._runner = WorkerRunner(
-            store=client.store,
-            registry=registry,
-            capacity=self._capacity,
-            policy=policy or SchedulingPolicy(),
-            pick=pick,
-            options=WorkerOptions(
-                lease_seconds=chosen.lease_seconds,
-                poll_seconds=chosen.poll_seconds,
-                drain_seconds=chosen.drain_seconds,
-                report_seconds=chosen.report_seconds,
-                max_result_bytes=chosen.max_payload_bytes,
-                keep_error_messages=chosen.keep_error_messages,
-                jobs_ahead=chosen.jobs_ahead,
-            ),
-            signal=self._signal,
-            transport=client.transport,
-            observers=observers,
-            name=self.name,
-            memory=watch_memory(chosen, worker=self.name),
-            executors=executors,
+        options = WorkerOptions(
+            lease_seconds=chosen.lease_seconds,
+            poll_seconds=chosen.poll_seconds,
+            drain_seconds=chosen.drain_seconds,
+            report_seconds=chosen.report_seconds,
+            max_result_bytes=chosen.max_payload_bytes,
+            keep_error_messages=chosen.keep_error_messages,
+            jobs_ahead=chosen.jobs_ahead,
         )
+        memory = watch_memory(chosen, worker=self.name)
+
+        def new_runner(signal: WakeSignal) -> WorkerRunner:
+            return WorkerRunner(
+                store=client.store,
+                registry=registry,
+                capacity=self._capacity,
+                policy=policy or SchedulingPolicy(),
+                pick=pick,
+                options=options,
+                signal=signal,
+                transport=client.transport,
+                observers=observers,
+                name=self.name,
+                memory=memory,
+                executors=executors,
+            )
+
+        self._new_runner = new_runner
+        self._runner = new_runner(WakeSignal())  # Refuses settings that do not fit.
         self._warn_of_jobs_too_large(registry)
         self._has_handlers = bool(registry.options)
         self._running = False
@@ -192,11 +198,23 @@ class Worker:
                 "Set FAIRLANE_COMPUTE_MAX to limit them.",
                 self._processes,
             )
-        self._client.signals.add(self._signal)
+        signal = WakeSignal()
+        self._renew_runner(signal)
+        self._client.signals.add(signal)
         try:
             await self._runner.run()
         finally:
-            self._client.signals.discard(self._signal)
+            self._client.signals.discard(signal)
+
+    def _renew_runner(self, signal: WakeSignal) -> None:
+        """Begin each run with nothing left from the one before.
+
+        Since then the client may have been closed and opened again, also in another event loop.
+        """
+        stopping = self.stopping
+        self._runner = self._new_runner(signal)
+        if stopping:
+            self._runner.stop()
 
     def stop(self) -> None:
         """Take on no new jobs. ``run`` returns once running jobs end or the drain time is up."""

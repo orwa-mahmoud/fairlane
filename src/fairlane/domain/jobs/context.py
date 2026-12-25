@@ -37,7 +37,7 @@ class WorkerServices(Protocol):
         keywords: Mapping[str, object],
     ) -> ResultT: ...
 
-    def without_cpu(self, job_id: str) -> AbstractAsyncContextManager[None]: ...
+    def without_cpu(self, job: Job) -> AbstractAsyncContextManager[None]: ...
 
     async def step(self, job: Job, name: str) -> Step | None: ...
 
@@ -113,7 +113,7 @@ class JobContext:
 
         Memory stays reserved. Leaving the block waits until the CPU is available again.
         """
-        return self._services.without_cpu(self.job_id)
+        return self._services.without_cpu(self._job)
 
     def operation_key(self, name: str) -> str:
         """Return a key that stays the same in every attempt of this job.
