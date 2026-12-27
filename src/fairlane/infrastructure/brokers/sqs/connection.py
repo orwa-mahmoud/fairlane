@@ -3,10 +3,12 @@
 from collections.abc import Iterator
 from contextlib import AbstractAsyncContextManager, contextmanager
 from typing import Any, Final
+from urllib.parse import urlsplit
 
 from aiobotocore.config import AioConfig
 from aiobotocore.session import get_session
 from botocore.exceptions import (
+    BotoCoreError,
     ClientError,
     ConnectTimeoutError,
     EndpointConnectionError,
@@ -45,9 +47,15 @@ def connect(service: Sqs) -> AbstractAsyncContextManager[Any]:
     return client
 
 
+def queue_name(url: str) -> str:
+    """Return the name at the end of a queue URL."""
+    return urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
+
+
 @contextmanager
-def aws_errors() -> Iterator[None]:
+def aws_errors(*, queue: str | None = None) -> Iterator[None]:
     """Turn what the AWS client raises into errors of Fairlane."""
+    refused = f"queue {queue!r}" if queue else "the queue"
     try:
         yield
     except ValueError as exc:
@@ -57,10 +65,11 @@ def aws_errors() -> Iterator[None]:
     except ClientError as exc:
         code = exc.response["Error"]["Code"]
         raise BrokerError(
-            f"Amazon SQS refused the request ({code}). Check the region, the endpoint, the "
-            "queue and the rights to use it."
+            f"Amazon SQS refused the request ({code}) for {refused}. Check the region, the "
+            "endpoint, the queue and the rights to use it."
         ) from exc
     except (
+        BotoCoreError,
         EndpointConnectionError,
         ConnectTimeoutError,
         HTTPClientError,

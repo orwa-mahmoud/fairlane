@@ -11,7 +11,7 @@ from botocore.exceptions import ClientError
 
 from fairlane.domain.bridges.brokers import OutgoingEvent, SendReport
 from fairlane.errors import BrokerError
-from fairlane.infrastructure.brokers.sqs.connection import aws_errors, connect
+from fairlane.infrastructure.brokers.sqs.connection import aws_errors, connect, queue_name
 from fairlane.infrastructure.brokers.sqs.settings import SqsQueue
 
 BATCH_ENTRIES: Final = 10
@@ -66,6 +66,7 @@ class SqsPublisher:
 
     def __init__(self, queue: SqsQueue) -> None:
         self._queue = queue
+        self._name = queue_name(queue.url)
         self._opened: Any = None
         self._client: Any = None
 
@@ -94,7 +95,7 @@ class SqsPublisher:
         """Leave SQS. A later publish opens a client again."""
         opened, self._opened, self._client = self._opened, None, None
         if opened is not None:
-            with aws_errors():
+            with aws_errors(queue=self._name):
                 await opened.__aexit__(None, None, None)
 
     async def _send(self, ready: Sequence[_Ready]) -> _Answers:
@@ -120,7 +121,7 @@ class SqsPublisher:
     async def _client_now(self) -> Any:
         if self._client is None:
             opened = connect(self._queue.service)
-            with aws_errors():
+            with aws_errors(queue=self._name):
                 self._client = await opened.__aenter__()
             self._opened = opened
         return self._client
@@ -169,7 +170,7 @@ def _batches(ready: Sequence[_Ready]) -> list[list[_Ready]]:
 
 
 async def _send_batch(client: Any, queue_url: str, batch: Sequence[_Ready]) -> SendReport:
-    with aws_errors():
+    with aws_errors(queue=queue_name(queue_url)):
         try:
             answer = await client.send_message_batch(
                 QueueUrl=queue_url, Entries=[item.entry for item in batch]

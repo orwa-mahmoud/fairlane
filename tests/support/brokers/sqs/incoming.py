@@ -1,6 +1,5 @@
 """A queue of its own on the SQS simulator."""
 
-import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, override
@@ -10,14 +9,8 @@ from uuid import uuid4
 from fairlane.brokers import Sqs, SqsQueue
 from fairlane.infrastructure.brokers.sqs.connection import connect
 from support.brokers import QueueUnderTest
+from support.brokers.sqs.server import REGION, create_queue, credentials, delete_queue
 from support.proxy import Proxy, proxy_to
-
-REGION = "us-east-1"
-CREDENTIALS = {
-    "AWS_ACCESS_KEY_ID": "testing",
-    "AWS_SECRET_ACCESS_KEY": "testing",
-    "AWS_DEFAULT_REGION": REGION,
-}
 
 
 class _Queue(QueueUnderTest):
@@ -72,33 +65,23 @@ class _Queue(QueueUnderTest):
 @asynccontextmanager
 async def opened(url: str, *, fifo: bool = True) -> AsyncIterator[QueueUnderTest]:
     """Create a queue, point the bridge at a proxy, and remove the queue afterwards."""
-    previous = {name: os.environ.get(name) for name in CREDENTIALS}
-    os.environ.update(CREDENTIALS)
     parts = urlsplit(url)
     host = parts.hostname or "127.0.0.1"
     port = parts.port or 80
-    name = f"fairlane-{uuid4().hex}"
-    if fifo:
-        name += ".fifo"
-    try:
-        async with connect(Sqs(region=REGION, endpoint=url)) as client:
-            attributes = {"FifoQueue": "true"} if fifo else {}
-            created = await client.create_queue(QueueName=name, Attributes=attributes)
-            real = SqsQueue(service=Sqs(region=REGION, endpoint=url), url=created["QueueUrl"])
-            try:
-                async with proxy_to(host, port) as proxy:
-                    proxied = _through(url, proxy.port)
-                    queue_url = _through(real.url, proxy.port)
-                    service = Sqs(region=REGION, endpoint=proxied)
-                    yield _Queue(service, queue_url, real, client, proxy)
-            finally:
-                await client.delete_queue(QueueUrl=real.url)
-    finally:
-        for key, value in previous.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+    with credentials():
+        queue_url = await create_queue(url, fifo=fifo)
+        real = SqsQueue(service=Sqs(region=REGION, endpoint=url), url=queue_url)
+        try:
+            async with (
+                connect(Sqs(region=REGION, endpoint=url)) as client,
+                proxy_to(host, port) as proxy,
+            ):
+                proxied = _through(url, proxy.port)
+                seen = _through(real.url, proxy.port)
+                service = Sqs(region=REGION, endpoint=proxied)
+                yield _Queue(service, seen, real, client, proxy)
+        finally:
+            await delete_queue(url, real.url)
 
 
 def _through(url: str, port: int) -> str:

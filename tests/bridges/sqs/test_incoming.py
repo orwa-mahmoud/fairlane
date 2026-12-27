@@ -5,14 +5,16 @@ import os
 
 import pytest
 
-from fairlane import ALL, Bridge, Client
+from fairlane import Bridge, Client, Submitted
 from fairlane.bootstrap import backends
 from fairlane.bootstrap.brokers import open_queue as open_adapter
 from fairlane.brokers import Sqs, SqsQueue
+from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.errors import BrokerError, MissingDriverError
 from fairlane.infrastructure.brokers.sqs import incoming
 from support.bridges import carrying, order, replies, stored
-from support.brokers.sqs.incoming import CREDENTIALS, opened
+from support.brokers.sqs.incoming import opened
+from support.brokers.sqs.server import CREDENTIALS
 from support.workers import DEADLINE_SECONDS, until
 
 
@@ -33,14 +35,16 @@ async def test_wrong_queue_names_what_to_check(
 ) -> None:
     for name, value in CREDENTIALS.items():
         monkeypatch.setenv(name, value)
+    missing = f"missing-{os.urandom(4).hex()}"
     queue = SqsQueue(
         service=Sqs(region="us-east-1", endpoint=sqs_url),
-        url=f"{sqs_url.rstrip('/')}/000000000000/missing-{os.urandom(4).hex()}",
+        url=f"{sqs_url.rstrip('/')}/000000000000/{missing}",
     )
     messages = open_adapter(queue)
     try:
-        with pytest.raises(BrokerError, match="Check the queue URL"):
+        with pytest.raises(BrokerError, match=missing) as raised:
             await messages.receive(1)
+        assert "http" not in str(raised.value)
     finally:
         await messages.close()
 
@@ -109,19 +113,34 @@ async def test_blocked_fifo_group_leaves_the_other_eligible(client: Client, sqs_
 
 
 @pytest.mark.parametrize("fifo", [False, True], ids=["standard", "fifo"])
-async def test_stop_while_polling_deletes_no_uncommitted_receipt(
-    client: Client, sqs_url: str, fifo: bool
+async def test_stop_while_a_message_is_not_stored_leaves_it_on_the_queue(
+    client: Client, sqs_url: str, fifo: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    enqueue = client.store.enqueue
+
+    async def waits(submission: JobSubmission) -> Submitted:
+        started.set()
+        await release.wait()
+        return await enqueue(submission)
+
+    monkeypatch.setattr(client.store, "enqueue", waits)
     async with opened(sqs_url, fifo=fifo) as queue:
-        async with carrying(client, Bridge(intakes=[replies(queue.queue)])):
-            await queue.send(order(1))
-
-            async def first_gone() -> bool:
-                return await queue.unconfirmed() == 0
-
-            await until(first_gone)
-        await queue.send(order(2))
-        assert await queue.unconfirmed() == 1
-        keys = [job.submission.idempotency_key for job in await stored(client)]
-        assert keys == ["shop/order-1"]
-        assert await client.refused_messages(tenant=ALL) == []
+        await queue.send(order(1))
+        bridge = Bridge(intakes=[replies(queue.queue)])
+        task = asyncio.create_task(bridge.run(client))
+        try:
+            async with asyncio.timeout(DEADLINE_SECONDS):
+                await started.wait()
+            bridge.stop()
+            assert await queue.unconfirmed() == 1
+            assert await stored(client) == []
+            release.set()
+            async with asyncio.timeout(DEADLINE_SECONDS):
+                await task
+        finally:
+            release.set()
+            if not task.done():
+                bridge.stop()
+                await task
