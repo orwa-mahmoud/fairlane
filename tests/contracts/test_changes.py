@@ -78,6 +78,29 @@ async def test_delayed_job_is_found_when_it_starts_to_wait(
     assert await found(finder) == [(job_id, JobState.WAITING)]
 
 
+async def test_every_delayed_job_is_found_when_more_become_due_than_a_look_watches(
+    store: JobStore, other_store: JobStore, clock: ManualClock
+) -> None:
+    due_at = clock.now + timedelta(seconds=5)
+    job_ids = [(await store.enqueue(submission(due_at=due_at))).job_id for _ in range(501)]
+    finder = other_store.change_finder()
+    await finder.find()
+    clock.advance(6)
+    work = WorkFilter(lanes=[Lane.STANDARD], kinds=[[("reply", 1)]])
+    await store.ready(work)
+    await store.ready(work)
+    seen: set[str] = set()
+    for _ in range(5):
+        changes = await finder.find()
+        found_ids = [change.job_id for change in changes]
+        assert len(found_ids) == len(set(found_ids))
+        seen.update(found_ids)
+        if seen >= set(job_ids):
+            break
+    assert seen >= set(job_ids)
+    assert await found(finder) == []
+
+
 async def test_delayed_job_is_found_after_a_long_time_without_a_look(
     store: JobStore, other_store: JobStore, clock: ManualClock
 ) -> None:
