@@ -28,29 +28,21 @@ for a whole list. It needs `fairlane[ui]`.
 - To use your own login and rules, mount the page
   [in your own app](https://fairlane.orwamahmoud.com/features/admin-page-in-your-app/).
 
-A guard of that page can be typed with public names:
+The page asks your guard before each request. It returns the name of the user, or None to refuse. Here
+a login proxy sets `x-user`. Read a header only when the proxy replaces what a visitor sends:
 
 ```python
-from fairlane import ALL, All
+from fairlane import All
 from fairlane.ui import Action, Request
 
 
 async def guard(
-    request: Request,
-    action: Action,
-    tenant: str | All | None,
-    owner: str | All | None,
+    request: Request, action: Action, tenant: str | All | None, owner: str | All | None
 ) -> str | None:
     user = request.header("x-user")
-    if user is None:
-        return None
-    if user == "admin":
+    if user == "admin":  # Sees every tenant, for which the page asks with ALL.
         return user
-    if tenant is ALL or owner is ALL:
-        return None
-    if tenant == "acme" and action is Action.VIEW:
-        return user
-    return None
+    return user if tenant == "acme" and action is Action.VIEW else None
 ```
 
 ## Find out why a job is not running
