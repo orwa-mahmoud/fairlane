@@ -1,10 +1,11 @@
-"""The options every client of a Kafka cluster needs, and the errors both directions share."""
+"""The options every client of a Kafka cluster needs, and the errors they share."""
 
 from ssl import create_default_context
 from typing import Any, Final
 
 from aiokafka.errors import (
-    InvalidTopicError,
+    AuthenticationFailedError,
+    GroupAuthorizationFailedError,
     TopicAuthorizationFailedError,
     UnknownTopicOrPartitionError,
 )
@@ -34,17 +35,16 @@ def client_options(cluster: Kafka) -> dict[str, Any]:
     return options
 
 
-def kafka_error(topic: str, error: BaseException) -> BrokerError:
-    """Return the error both directions raise when Kafka cannot use this topic."""
-    if isinstance(error, TopicAuthorizationFailedError):
-        text = f"Kafka refused access to topic {topic!r}. Check that this user may use that topic."
-    elif isinstance(error, _MISSING):
-        text = f"Kafka has no topic {topic!r}. Create it, or check the name."
+def broker_error(cause: BaseException) -> BrokerError:
+    """Turn an error of aiokafka into a ``BrokerError`` both directions can raise."""
+    if isinstance(cause, AuthenticationFailedError):
+        text = "Kafka refused the sign-in. Check the user, the password and the mechanism."
+    elif isinstance(cause, TopicAuthorizationFailedError | GroupAuthorizationFailedError):
+        text = "This user may not use Kafka. Give it rights on the topics and the group."
+    elif isinstance(cause, UnknownTopicOrPartitionError):
+        text = "A Kafka topic does not exist. Create it, or correct the names."
     else:
-        text = (
-            f"Kafka cannot use topic {topic!r}. "
-            "Check that the cluster runs, its address and how to sign in."
-        )
+        text = "Kafka cannot be reached. Check that it runs and the addresses in servers."
     return BrokerError(text)
 
 

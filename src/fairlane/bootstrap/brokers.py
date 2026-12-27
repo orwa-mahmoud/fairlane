@@ -1,6 +1,6 @@
 """Opens the adapter that belongs to a broker's settings."""
 
-from fairlane.bootstrap.backends import KAFKA_DRIVER, NATS_DRIVER, RABBITMQ_DRIVER, SQS_DRIVER
+from fairlane.bootstrap.backends import KAFKA_DRIVER
 from fairlane.domain.bridges.brokers import (
     Destination,
     EventPublisher,
@@ -22,8 +22,6 @@ def open_queue(queue: Queue) -> IncomingMessages:
 
             return MemoryMessages(queue)
         case KafkaSubscription():
-            from fairlane.bootstrap.backends import KAFKA_DRIVER
-
             KAFKA_DRIVER.load()
             from fairlane.infrastructure.brokers.kafka.incoming import KafkaMessages
 

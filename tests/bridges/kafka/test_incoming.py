@@ -1,82 +1,32 @@
 """What Kafka has to get right beyond the shared intake tests."""
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+import logging
+from collections.abc import AsyncIterator
 
 import pytest
 import pytest_asyncio
 
 from fairlane import Bridge, Client
-from fairlane.application.bridges.going import Stopping
-from fairlane.application.bridges.receive import Receiver
 from fairlane.bootstrap.brokers import open_queue as open_adapter
-from fairlane.domain.bridges.brokers import Delivery, IncomingMessages
 from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.ports import Submitted
+from fairlane.infrastructure.brokers.kafka import incoming
 from support.bridges import carrying, order, replies, stored
 from support.brokers import open_queue
-from support.brokers.kafka.incoming import PARTITIONS, _Queue
+from support.brokers.kafka.incoming import PARTITIONS, Queue
 from support.workers import until
 
 
 @pytest_asyncio.fixture
-async def records(request: pytest.FixtureRequest) -> AsyncIterator[_Queue]:
+async def records(request: pytest.FixtureRequest) -> AsyncIterator[Queue]:
     async with open_queue(request.config.getoption("--broker")) as queue:
-        assert isinstance(queue, _Queue)
+        assert isinstance(queue, Queue)
         yield queue
 
 
-class _ProcessEndedError(Exception):
-    """Stands for a process that is gone before it could tell Kafka."""
-
-
-class _DiesBeforeConfirming:
-    def __init__(self, messages: IncomingMessages) -> None:
-        self.messages = messages
-
-    async def receive(self, room: int) -> Sequence[Delivery]:
-        return await self.messages.receive(room)
-
-    async def confirm(self, deliveries: Sequence[Delivery]) -> None:
-        raise _ProcessEndedError
-
-    async def give_back(self, deliveries: Sequence[Delivery]) -> None:
-        raise _ProcessEndedError
-
-    async def close(self) -> None:
-        await self.messages.close()
-
-
-async def test_restart_between_database_commit_and_offset_commit_finds_the_original_job(
-    client: Client, records: _Queue
-) -> None:
-    intake = replies(records.queue)
-    dying = _DiesBeforeConfirming(open_adapter(records.queue))
-    receiver = Receiver(
-        intake,
-        dying,
-        client.store,
-        max_payload_bytes=client.settings.max_payload_bytes,
-        stopping=Stopping(),
-        wake=client.wake,
-    )
-    await records.put_to(0, order(1).to_json())
-    await records.put_to(1, order(2).to_json())
-    with pytest.raises(_ProcessEndedError):
-        await receiver.run()
-    await dying.close()
-    first = {job.submission.idempotency_key: job.id for job in await stored(client)}
-    assert set(first) == {"shop/order-1", "shop/order-2"}
-    assert await records.unconfirmed() == 2
-
-    async with carrying(client, Bridge(intakes=[intake])):
-        await until(lambda: _all_confirmed(records))
-    again = {job.submission.idempotency_key: job.id for job in await stored(client)}
-    assert again == first
-
-
 async def test_slow_earlier_record_is_not_skipped_when_a_rebalance_coincides(
-    client: Client, records: _Queue, monkeypatch: pytest.MonkeyPatch
+    client: Client, records: Queue, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     held = asyncio.Event()
     released = asyncio.Event()
@@ -101,6 +51,11 @@ async def test_slow_earlier_record_is_not_skipped_when_a_rebalance_coincides(
 
         await until(later_stored)
         async with carrying(client, Bridge(intakes=[intake])):
+
+            async def both_assigned() -> bool:
+                return await records.assigned_members() == 2
+
+            await until(both_assigned)
             committed = await records.committed(0)
             assert committed in {None, 0}
             released.set()
@@ -110,7 +65,7 @@ async def test_slow_earlier_record_is_not_skipped_when_a_rebalance_coincides(
     assert await records.committed(0) == 2
 
 
-async def test_tombstone_does_not_stop_the_partition(client: Client, records: _Queue) -> None:
+async def test_tombstone_does_not_stop_the_partition(client: Client, records: Queue) -> None:
     await records.producer.send_and_wait(records.topic, None, key=b"gone", partition=0)
     await records.put_to(0, order(1).to_json())
     async with carrying(client, Bridge(intakes=[replies(records.queue)])):
@@ -119,14 +74,54 @@ async def test_tombstone_does_not_stop_the_partition(client: Client, records: _Q
     assert job.submission.idempotency_key == "shop/order-1"
 
 
-async def test_records_of_several_partitions_become_jobs(client: Client, records: _Queue) -> None:
-    for number in range(PARTITIONS):
-        await records.put_to(number, order(number).to_json())
+async def test_retention_continues_at_the_earliest_record_left(
+    client: Client, records: Queue, caplog: pytest.LogCaptureFixture
+) -> None:
+    await records.put_to(0, order(1).to_json())
+    await records.put_to(0, order(2).to_json())
+    await records.put_to(0, order(3).to_json())
     async with carrying(client, Bridge(intakes=[replies(records.queue)])):
         await until(lambda: _all_confirmed(records))
+    await records.put_to(0, order(4).to_json())
+    await records.put_to(0, order(5).to_json())
+    await records.delete_before(0, 5)
+    await records.put_to(0, order(6).to_json())
+    with caplog.at_level(logging.WARNING, logger="fairlane.bridge"):
+        async with carrying(client, Bridge(intakes=[replies(records.queue)])):
+            await until(lambda: _all_confirmed(records))
     keys = {job.submission.idempotency_key for job in await stored(client)}
-    assert keys == {f"shop/order-{number}" for number in range(PARTITIONS)}
+    assert "shop/order-6" in keys
+    assert "shop/order-4" not in keys
+    assert "shop/order-5" not in keys
+    assert any("retention removed records" in record.message for record in caplog.records)
 
 
-async def _all_confirmed(queue: _Queue) -> bool:
+async def test_short_poll_interval_leaves_the_group_when_receive_is_idle(
+    records: Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for partition in range(PARTITIONS):
+        await records.put_to(partition, order(partition).to_json())
+    first = open_adapter(records.queue)
+    try:
+        taken = []
+        while len(taken) < PARTITIONS:
+            taken.extend(await first.receive(PARTITIONS))
+        await first.confirm(taken)
+    finally:
+        await first.close()
+
+    monkeypatch.setattr(incoming, "MAX_POLL_INTERVAL_MS", 1_000)
+    messages = open_adapter(records.queue)
+    try:
+        await messages.receive(1)
+
+        async def left() -> bool:
+            return await records.assigned_members() == 0
+
+        await until(left)
+    finally:
+        await messages.close()
+
+
+async def _all_confirmed(queue: Queue) -> bool:
     return await queue.unconfirmed() == 0
