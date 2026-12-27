@@ -233,7 +233,8 @@ class WorkerRunner:
     async def _round(self) -> float:
         """Look at the queue once and return how long to wait before looking again.
 
-        Reclaim, cancellations and due schedules run first. Ready jobs start after that.
+        Lost jobs, cancellations and due schedules come first when it is time for them. Then ready
+        jobs start.
         """
         try:
             overdue = time.monotonic() >= self._upkeep_at
