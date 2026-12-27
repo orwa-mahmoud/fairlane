@@ -27,6 +27,15 @@ New:
 - `FAIRLANE_REDIS_NAMESPACE` sets the Redis namespace for the command line.
 - The type `All` is public, for the guard of an admin page.
 
+Fixed:
+
+- `client.changes()` reports every delayed job that starts to wait, also when more than 500 are due at
+  once.
+- The clean-up of the admin page has a field for every age, with the defaults of the command line.
+- A lost worker leaves the list a day later, also when no new worker starts.
+- MySQL 8.4 may refuse an unknown user with an error of its own. Fairlane then says to check the login.
+- A retry wait below zero is not used. The retry policy decides, as for any other wait that is no time.
+
 ## 0.2.2 (2026-12-25)
 
 On SQLite and SQL Server, a client that closes leaves no connection open: neither one that is still at

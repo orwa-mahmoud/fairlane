@@ -3535,6 +3535,13 @@
    ],
    "methods": [
     {
+     "name": "name",
+     "text": [
+      "The name at the end of the URL."
+     ],
+     "type": "str"
+    },
+    {
      "name": "is_fifo",
      "text": [
       "Tell whether the queue keeps an order."
@@ -3943,7 +3950,7 @@
   {
    "name": "TimeSeen",
    "text": [
-    "A time that was observed. ``typical`` is None when too few attempts were seen."
+    "A time that was observed. ``typical`` is None when the middle value is not known."
    ],
    "fields": [
     {
@@ -3969,7 +3976,7 @@
     {
      "name": "typical",
      "type": "float | None",
-     "text": "The middle one of all times in seconds, or None when fewer than 20 attempts were seen."
+     "text": "The middle one of all times in seconds, or None when that middle value was not kept."
     }
    ],
    "methods": []
