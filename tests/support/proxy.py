@@ -24,7 +24,7 @@ class Proxy:
         self._reachable = True
 
     def hold(self) -> None:
-        """Keep what the server says, so a test can drop the path before the client hears it."""
+        """Drop what the server says, so a test can drop the path before the client hears it."""
         self._holding = True
 
     async def accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

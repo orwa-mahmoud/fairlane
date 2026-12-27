@@ -92,7 +92,7 @@ def environment(work: Path, name: str, python: str, requirement: str) -> Path:
     """Create a fresh environment with one installed requirement and return its interpreter."""
     folder = work / name
     run("uv", "venv", "--python", python, str(folder), folder=work)
-    interpreter = folder / "bin" / "python"
+    interpreter = folder / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     run("uv", "pip", "install", "--python", str(interpreter), requirement, folder=work)
     run("uv", "pip", "check", "--python", str(interpreter), folder=work)
     return interpreter
