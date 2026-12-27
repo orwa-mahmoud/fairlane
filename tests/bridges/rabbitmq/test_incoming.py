@@ -95,6 +95,19 @@ async def test_message_given_back_many_times_stays_in_the_queue(orders: Queue) -
     assert await orders.unconfirmed() == 0
 
 
+async def test_message_without_an_id_is_the_same_when_it_comes_again(orders: Queue) -> None:
+    url = os.environ["FAIRLANE_TEST_RABBITMQ_URL"]
+    await _publish(url, orders.name, b"broken", message_id=_NoId())
+    messages = open_queue(orders.queue)
+    try:
+        first = await _one(messages)
+        await messages.give_back([first])
+        again = await _one(messages)
+    finally:
+        await messages.close()
+    assert (again.position, again.body) == (first.position, first.body)
+
+
 async def test_cancelling_receive_loses_no_message(orders: Queue) -> None:
     messages = open_queue(orders.queue)
     waiting = asyncio.create_task(messages.receive(1))
@@ -196,14 +209,20 @@ async def _declare(url: str, name: str) -> None:
         await connection.close()
 
 
-async def _publish(url: str, name: str, body: bytes) -> None:
+class _NoId(str):
+    """An empty id that aio-pika sends as it is. Otherwise it makes one up."""
+
+    def __bool__(self) -> bool:
+        return True
+
+
+async def _publish(url: str, name: str, body: bytes, *, message_id: str = "order") -> None:
+    message = Message(body, delivery_mode=DeliveryMode.PERSISTENT)
+    message.message_id = message_id
     connection = await aio_pika.connect(url)
     try:
         channel = await connection.channel()
-        await channel.default_exchange.publish(
-            Message(body, delivery_mode=DeliveryMode.PERSISTENT, message_id=str(uuid4())),
-            routing_key=name,
-        )
+        await channel.default_exchange.publish(message, routing_key=name)
     finally:
         await connection.close()
 

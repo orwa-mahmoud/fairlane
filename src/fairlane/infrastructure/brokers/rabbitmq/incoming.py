@@ -143,10 +143,10 @@ async def _first(
 
 
 def _delivery(queue: str, message: AbstractIncomingMessage) -> Delivery:
-    identity = message.message_id or str(message.delivery_tag)
     return Delivery(
         body=message.body,
-        position=f"{queue}/{identity}",
+        # The delivery tag is another one each time the message comes, so it names nothing.
+        position=f"{queue}/{message.message_id}" if message.message_id else queue,
         headers=_headers(message.headers),
         order=queue,
     )
