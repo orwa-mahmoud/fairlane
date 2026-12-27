@@ -16,6 +16,8 @@ from support.proxy import Proxy, proxy_to
 
 
 class Destination(DestinationUnderTest):
+    destination: RabbitExchange
+
     def __init__(
         self,
         destination: RabbitExchange,
@@ -66,8 +68,8 @@ class Destination(DestinationUnderTest):
 
     async def queued(self) -> int:
         found = await self._channel.declare_queue(self.destination.name, passive=True)
-        result = found.declaration_result
-        return 0 if result is None or result.message_count is None else result.message_count
+        count = found.declaration_result.message_count
+        return 0 if count is None else count
 
 
 def _through(url: str, port: int) -> str:
