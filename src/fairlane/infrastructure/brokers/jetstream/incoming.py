@@ -6,7 +6,7 @@ from contextlib import suppress
 from typing import TYPE_CHECKING, Final
 
 from nats.aio.msg import Msg
-from nats.errors import Error
+from nats.errors import ConnectionClosedError, Error
 from nats.js import api
 from nats.js.client import JetStreamContext
 from nats.js.errors import APIError, FetchDisconnectedError, NotFoundError
@@ -23,8 +23,8 @@ FETCH_SECONDS: Final = 1.0
 """How long ``receive`` waits for a message before it returns nothing."""
 ACK_WAIT_SECONDS: Final = 30.0
 """How long the server waits for an acknowledgement. The JetStream default."""
-ACK_SECONDS: Final = 5.0
-"""How long ``ack_sync`` waits for the server to confirm that it has the acknowledgement."""
+ANSWER_SECONDS: Final = 5.0
+"""How long the server may take to confirm that a message is acknowledged or given back."""
 MAX_ACK_PENDING: Final = 200
 """Two bridges of 100 messages. The server default is 1,000."""
 MAX_DELIVER: Final = -1
@@ -68,10 +68,10 @@ class JetStreamMessages:
         return deliveries
 
     async def confirm(self, deliveries: Sequence[Delivery]) -> None:
-        await self._answer(deliveries, ack=True)
+        await self._answer(deliveries, Msg.Ack.Ack)
 
     async def give_back(self, deliveries: Sequence[Delivery]) -> None:
-        await self._answer(deliveries, ack=False)
+        await self._answer(deliveries, Msg.Ack.Nak)
 
     async def close(self) -> None:
         held = list(self._held.values())
@@ -180,23 +180,28 @@ class JetStreamMessages:
             order=message.subject,
         )
 
-    async def _answer(self, deliveries: Sequence[Delivery], *, ack: bool) -> None:
+    async def _answer(self, deliveries: Sequence[Delivery], answer: bytes) -> None:
         messages = self._release(deliveries)
         if not messages:
             return
         try:
-            if ack:
-                await asyncio.gather(
-                    *(message.ack_sync(timeout=ACK_SECONDS) for message in messages)
-                )
-            else:
-                await asyncio.gather(*(message.nak() for message in messages))
+            await asyncio.gather(*(self._tell(message, answer) for message in messages))
         except APIError as exc:
             await self._drop()
             raise _answered(exc) from exc
         except _FAILURES as exc:
             await self._drop()
             raise BrokerError(AWAY) from exc
+
+    async def _tell(self, message: Msg, answer: bytes) -> None:
+        """Answer a message and wait until the server has acted on it.
+
+        Without the wait, the next fetch may overtake messages that were given back, and bring
+        later ones of the same order first.
+        """
+        if self._client is None:
+            raise ConnectionClosedError
+        await self._client.request(message.reply, answer, timeout=ANSWER_SECONDS)
 
     def _release(self, deliveries: Sequence[Delivery]) -> list[Msg]:
         messages = [self._held.pop(delivery) for delivery in deliveries if delivery in self._held]

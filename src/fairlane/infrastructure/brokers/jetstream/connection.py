@@ -3,7 +3,6 @@
 from os import fspath
 from typing import Final
 
-import nats
 from nats.aio.client import Client
 from nats.errors import Error
 
@@ -21,9 +20,10 @@ async def connect(server: Nats) -> Client:
         """Keep why each server failed. The client itself only says that none is left."""
         causes.append(cause)
 
+    client = Client()
     credentials = None if server.credentials is None else fspath(server.credentials)
     try:
-        return await nats.connect(
+        await client.connect(
             servers=list(server.servers),
             name="fairlane",
             user=server.user,
@@ -45,3 +45,8 @@ async def connect(server: Nats) -> Client:
         raise BrokerError(
             "NATS cannot be reached. Check that it runs, its address and how to sign in."
         ) from (causes[-1] if causes else exc)
+    finally:
+        # The client does not close what it had opened when it fails or is cancelled.
+        if not client.is_connected:
+            await client.close()
+    return client
