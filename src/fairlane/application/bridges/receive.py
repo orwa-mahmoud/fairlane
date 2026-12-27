@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
-from fairlane.application.bridges.going import Stopping, Trouble
+from fairlane.application.bridges.stopping import Stopping, Trouble
 from fairlane.domain.bridges.brokers import Delivery, IncomingMessages
 from fairlane.domain.bridges.refusals import MessageRefusedError, RefusalReason
 from fairlane.domain.bridges.routes import Intake
@@ -113,7 +113,9 @@ class Receiver:
         stored = _Stored()
         in_order: dict[object, list[Delivery]] = defaultdict(list)
         for delivery in arrived:
-            in_order[delivery if delivery.order is None else delivery.order].append(delivery)
+            # Messages with no order may be stored side by side. The others keep their order.
+            key = delivery if delivery.order is None else delivery.order
+            in_order[key].append(delivery)
         async with asyncio.TaskGroup() as group:
             for deliveries in in_order.values():
                 group.create_task(self._store_in_order(deliveries, stored))

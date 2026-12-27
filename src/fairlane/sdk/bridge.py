@@ -7,9 +7,9 @@ from contextlib import asynccontextmanager
 from typing import Final
 
 from fairlane._starting import end_starting_child
-from fairlane.application.bridges.going import Stopping
 from fairlane.application.bridges.receive import Receiver
 from fairlane.application.bridges.send import Sender
+from fairlane.application.bridges.stopping import Stopping
 from fairlane.bootstrap.brokers import open_destination, open_queue
 from fairlane.domain.bridges.brokers import Destination, EventPublisher, IncomingMessages
 from fairlane.domain.bridges.envelope import validate_source

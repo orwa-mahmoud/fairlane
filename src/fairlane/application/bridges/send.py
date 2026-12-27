@@ -5,7 +5,7 @@ import logging
 from typing import Final
 
 from fairlane._jitter import between
-from fairlane.application.bridges.going import Stopping, Trouble
+from fairlane.application.bridges.stopping import Stopping, Trouble
 from fairlane.domain.bridges.brokers import EventPublisher, SendReport
 from fairlane.domain.bridges.events import ClaimedEvents, EventStore
 from fairlane.domain.jobs.policies import RetryPolicy

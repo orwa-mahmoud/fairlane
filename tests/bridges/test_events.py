@@ -16,8 +16,8 @@ from fairlane import (
     Retention,
     StoredEvent,
 )
-from fairlane.application.bridges.going import Stopping
 from fairlane.application.bridges.send import MOST_TRIES, Sender
+from fairlane.application.bridges.stopping import Stopping
 from fairlane.domain.bridges.brokers import OutgoingEvent, SendReport
 from fairlane.domain.jobs.entities import Job, JobSubmission
 from fairlane.domain.jobs.ports import JobStore, OperatorAction, Settlement, WorkFilter

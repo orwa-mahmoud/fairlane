@@ -8,8 +8,8 @@ import pytest_asyncio
 
 from fairlane import ALL, Bridge, Client, Intake, JobState, RefusalReason
 from fairlane.application.bridges import receive as receiving
-from fairlane.application.bridges.going import Stopping
 from fairlane.application.bridges.receive import Receiver
+from fairlane.application.bridges.stopping import Stopping
 from fairlane.bootstrap.brokers import open_queue as open_adapter
 from fairlane.domain.bridges.brokers import Delivery, IncomingMessages
 from fairlane.domain.jobs.entities import JobSubmission

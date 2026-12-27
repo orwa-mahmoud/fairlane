@@ -105,7 +105,8 @@ class ChangeWatch:
             try:
                 changes = await finder.find()
             except Exception:
-                if self._watching or not failures:  # One record per outage, not one per look.
+                began = failures == 0 or self._watching
+                if began:  # One record per outage, not one per look.
                     logger.exception("Changes cannot be read. Trying again.")
                     failures = 0
                 self._watching = False
