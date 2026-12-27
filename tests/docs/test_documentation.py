@@ -139,6 +139,12 @@ def test_example_shows_what_it_promises(example: str, expected: list[str], tmp_p
         assert text in output
 
 
+def test_first_bridge_works_as_written(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(code_block("docs/brokers.md", "python", "asyncio.run"))
+    printed = run(sys.executable, "app.py", folder=tmp_path).splitlines()
+    assert printed == ["Invoice for order 4711 of acme", "['invoice.succeeded']"]
+
+
 def test_settings_table_matches_the_settings() -> None:
     rows = re.findall(
         r"\| `FAIRLANE_(\w+)` \| ([^|]+) \|",
