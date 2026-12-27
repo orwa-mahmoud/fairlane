@@ -280,9 +280,9 @@ async def test_a_limit_stays_the_reason_while_the_worker_looks_at_the_queue(
         looking["workers"] += 1
         await asyncio.Event().wait()
 
-    async def report_worker(said: WorkerReport, **options: Any) -> None:
+    async def report_worker(said: WorkerReport, **_: Any) -> None:
         both_look = looking["workers"] == 2
-        await report(said, **options)
+        await report(said, next_in_seconds=60)  # Counts until the question below is answered.
         if both_look:
             reported.add(said.name)
 

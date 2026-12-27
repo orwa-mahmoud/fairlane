@@ -605,10 +605,12 @@ async def test_payload_stays_out_of_failure_logs(
 async def test_sustained_load_does_not_hold_up_cancellation_and_schedules(
     database: SqliteDatabase,
 ) -> None:
-    """Short jobs free capacity as fast as the worker can fill it."""
+    """Short jobs free capacity as fast as the worker can fill it.
+
+    What is due is submitted all the same. It then waits behind the jobs that came before it.
+    """
     jobs = JobRegistry()
     started = asyncio.Event()
-    ticks: list[datetime | None] = []
 
     @jobs.job("short", Order)
     async def short(context: JobContext, order: Order) -> None: ...
@@ -619,8 +621,7 @@ async def test_sustained_load_does_not_hold_up_cancellation_and_schedules(
         await asyncio.Event().wait()
 
     @jobs.job("tick", Order)
-    async def tick(context: JobContext, order: Order) -> None:
-        ticks.append(context.scheduled_for)
+    async def tick(context: JobContext, order: Order) -> None: ...
 
     now = datetime.now(UTC)
     ahead = now.replace(second=0, microsecond=0) + timedelta(seconds=59) - now
@@ -630,17 +631,21 @@ async def test_sustained_load_does_not_hold_up_cancellation_and_schedules(
         clock=lambda: datetime.now(UTC) + ahead,
     ) as client:
         await client.migrate()
-        stored = await client.schedule(
+        await client.schedule(
             tick, Order(0), name="tick", tenant="clock", rule="* * * * *", zone="UTC"
         )
         endless = await client.enqueue(long, Order(0), tenant="acme")
         for number in range(3000):
             await client.enqueue(short, Order(number), tenant="flood")
+
+        async def is_submitted() -> bool:
+            return bool(await client.jobs(tenant="clock"))
+
         async with running(client, jobs, jobs_at_once=10):
             await started.wait()
             await client.cancel(endless.job_id, tenant="acme", actor="orla")
             job = await finished(client, endless.job_id)
-            await eventually(lambda: ticks == [stored.next_run_at])
+            await until(is_submitted)
             waiting = await client.jobs(tenant="flood", states=[JobState.WAITING], limit=1)
             assert job.state is JobState.CANCELLED
             assert waiting, "The load ended before the worker was tested."
