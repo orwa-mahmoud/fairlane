@@ -61,7 +61,7 @@ async def list_events(client: Client, arguments: Namespace) -> Answer:
 
 async def send_again(client: Client, arguments: Namespace) -> Answer:
     await client.send_again(arguments.event, tenant=arguments.tenant)
-    return Answer({"event": arguments.event}, f"Event {arguments.event} is sent again.")
+    return Answer({"event": arguments.event}, f"Event {arguments.event} waits to be sent again.")
 
 
 async def list_messages(client: Client, arguments: Namespace) -> Answer:
