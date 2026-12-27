@@ -40,7 +40,7 @@ Imports point inwards:
 | `application`, `infrastructure`, `configuration` | the same and `domain`, never each other |
 | `bootstrap` | all of the above |
 | `sdk` | `bootstrap`, `configuration`, `application`, `domain` |
-| `cli`, `ui` | `sdk`, `bootstrap`, `configuration`, `domain` |
+| `cli`, `ui` | `sdk`, `bootstrap`, `configuration`, `domain`. The command `fairlane ui` starts the page, so `cli` may import `ui` |
 
 - **Domain** owns states, legal transitions, replay identity and scheduling. Keep fairness, priority aging and resource accounting deterministic. Pass time and available capacity explicitly. Keep databases, networks and frameworks out.
 - **Application** runs a use case: it asks the domain and calls ports. It holds no SQL and no rule that belongs to a job.

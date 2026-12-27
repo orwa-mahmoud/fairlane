@@ -143,7 +143,7 @@ export async function allPages(): Promise<Page[]> {
         ...pick(document),
         route: `/docs/${document.id}/`,
         group: "Documentation",
-        sources: [document.file],
+        sources: [document.file, ...(document.program ? [document.program.file] : [])],
       }),
     ),
     EXAMPLES_PAGE,

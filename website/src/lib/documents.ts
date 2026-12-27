@@ -8,6 +8,8 @@ export interface DocumentPage {
   file: string;
   /** Only these second-level sections. All of them when omitted. */
   sections?: string[];
+  /** A complete program that ends the page. */
+  program?: ExampleProgram;
   label: string;
   title: string;
   description: string;
@@ -58,6 +60,7 @@ export const DOCUMENTS: DocumentPage[] = [
   {
     id: "rabbitmq",
     file: "docs/rabbitmq.md",
+    program: { file: "examples/rabbitmq.py", title: "The whole program" },
     label: "RabbitMQ",
     title: "RabbitMQ: queues in, exchange out",
     description:
@@ -66,6 +69,7 @@ export const DOCUMENTS: DocumentPage[] = [
   {
     id: "kafka",
     file: "docs/kafka.md",
+    program: { file: "examples/kafka.py", title: "The whole program" },
     label: "Apache Kafka",
     title: "Apache Kafka: records in, events out",
     description:
@@ -74,6 +78,7 @@ export const DOCUMENTS: DocumentPage[] = [
   {
     id: "sqs",
     file: "docs/sqs.md",
+    program: { file: "examples/sqs.py", title: "The whole program" },
     label: "Amazon SQS",
     title: "Amazon SQS: standard and FIFO queues",
     description:
@@ -82,6 +87,7 @@ export const DOCUMENTS: DocumentPage[] = [
   {
     id: "nats",
     file: "docs/nats.md",
+    program: { file: "examples/jetstream.py", title: "The whole program" },
     label: "NATS JetStream",
     title: "NATS JetStream: streams and consumers",
     description:
@@ -134,14 +140,10 @@ export const EXAMPLES: ExampleProgram[] = [
   { file: "examples/without_tenants.py", title: "Mix jobs of the system with jobs of companies" },
   { file: "examples/reports.py", title: "Keep replies fast while reports run" },
   { file: "examples/recovery.py", title: "Repair failed and uncertain jobs" },
-  { file: "examples/rabbitmq.py", title: "Take orders from RabbitMQ" },
-  { file: "examples/kafka.py", title: "Take orders from Apache Kafka" },
-  { file: "examples/sqs.py", title: "Take orders from Amazon SQS" },
-  { file: "examples/jetstream.py", title: "Take orders from NATS JetStream" },
 ];
 
 export const EXAMPLES_INTRO =
-  "Each program is complete. Install Fairlane, save the file and run it. It uses SQLite, so it needs no server. The four for a message broker need that broker.";
+  "Each program is complete. Install Fairlane, save the file and run it. It uses SQLite, so it needs no server. The guide of each message broker ends with a program for that broker.";
 
 /** An example program, introduced by its own docstring so that the text exists once. */
 export interface Program {
@@ -152,23 +154,23 @@ export interface Program {
   code: string;
 }
 
-export async function examplePrograms(): Promise<Program[]> {
-  return Promise.all(
-    EXAMPLES.map(async ({ file, title }) => {
-      const source = await repositoryText(file);
-      const docstring = /^"""([\s\S]*?)"""\n+/.exec(source);
-      if (!docstring?.[1]) throw new Error(`${file} does not start with a docstring.`);
-      const [about = "", command = ""] = docstring[1].trim().split("\n\n");
-      return {
-        id: file.replace(/^.*\/|\.py$/g, ""),
-        title,
-        about,
-        command: command.replace("examples/", ""),
-        code: source.slice(docstring[0].length).trimEnd(),
-      };
-    }),
-  );
+export async function programOf({ file, title }: ExampleProgram): Promise<Program> {
+  const source = await repositoryText(file);
+  const docstring = /^"""([\s\S]*?)"""\n+/.exec(source);
+  if (!docstring?.[1]) throw new Error(`${file} does not start with a docstring.`);
+  const [about = "", command = ""] = docstring[1].trim().split("\n\n");
+  return {
+    id: programName(file),
+    title,
+    about,
+    command: command.replace("examples/", ""),
+    code: source.slice(docstring[0].length).trimEnd(),
+  };
 }
+
+export const examplePrograms = () => Promise.all(EXAMPLES.map(programOf));
+
+const programName = (file: string) => file.replace(/^.*\/|\.py$/g, "");
 
 const heading = (section: string) => section.toLowerCase().replaceAll(" ", "-");
 
@@ -181,7 +183,8 @@ export function siteAddress(target: string): string | undefined {
   if (name === "README.md") return "/";
   if (name.startsWith("images/")) return `/${name}`;
   if (name === "examples" || name.startsWith("examples/")) {
-    return `/docs/examples/${place(name.split("/")[1]?.replace(".py", ""))}`;
+    const guide = DOCUMENTS.find(({ program }) => program?.file === name);
+    return guide ? `/docs/${guide.id}/#${programName(name)}` : `/docs/examples/${place(programName(name))}`;
   }
   const page = DOCUMENTS.find(
     ({ file, sections }) =>

@@ -1,6 +1,6 @@
 import { getCollection } from "astro:content";
 
-import { examplePrograms, EXAMPLES_INTRO } from "../lib/documents";
+import { DOCUMENTS, examplePrograms, EXAMPLES_INTRO, type Program, programOf } from "../lib/documents";
 import { withOrigin } from "../lib/markdown";
 import {
   allPages,
@@ -25,24 +25,30 @@ const WITHOUT_TEXT = new Set(
 
 const fence = (lang: string, code: string) => `\`\`\`${lang}\n${code}\n\`\`\``;
 
+const asText = ({ title, about, command, code }: Program) => [
+  `## ${title}`,
+  about,
+  fence("sh", command),
+  fence("python", code),
+];
+
 /** The text of every page that has its own, by route. */
 async function texts(): Promise<Map<string, string>> {
+  const guides = await Promise.all(
+    DOCUMENTS.map(async ({ id, program }) => [`/docs/${id}/`, program ? asText(await programOf(program)) : []] as const),
+  );
+  const ending = new Map<string, string[]>(guides);
   const articles = await Promise.all(
     (["docs", "features", "guides", "databases"] as const).map(async (collection) =>
       (await getCollection(collection)).map(({ id, data, body = "" }) => {
         const answer = "answer" in data ? data.answer : "";
         const elsewhere = "elsewhere" in data && data.elsewhere ? inOtherQueues(data.elsewhere) : undefined;
         const closing = elsewhere ? `## ${elsewhere.heading}\n\n${elsewhere.text}` : "";
-        return [`/${collection}/${id}/`, [answer, body.trim(), closing]] as const;
+        return [`/${collection}/${id}/`, [answer, body.trim(), closing, ...(ending.get(`/${collection}/${id}/`) ?? [])]] as const;
       }),
     ),
   );
-  const programs = (await examplePrograms()).flatMap(({ title, about, command, code }) => [
-    `## ${title}`,
-    about,
-    fence("sh", command),
-    fence("python", code),
-  ]);
+  const programs = (await examplePrograms()).flatMap(asText);
   const questions = QUESTIONS.flatMap(({ question, answer }) => [`## ${question}`, answer]);
   const reference = PARTS.map((part) => [referencePage(part).route, [part.lead, asMarkdown(part)]] as const);
   return new Map(

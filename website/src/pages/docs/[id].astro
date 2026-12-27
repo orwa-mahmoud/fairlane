@@ -1,7 +1,9 @@
 ---
+import { Code } from "astro:components";
 import { getCollection, render } from "astro:content";
 
 import Article from "../../layouts/Article.astro";
+import { DOCUMENTS, programOf } from "../../lib/documents";
 import { allPages, DOCS_HUB } from "../../lib/pages";
 
 export async function getStaticPaths() {
@@ -14,6 +16,20 @@ export async function getStaticPaths() {
 
 const { entry, page } = Astro.props;
 const { Content, headings } = await render(entry);
+const example = DOCUMENTS.find(({ id }) => id === entry.id)?.program;
+const program = example && (await programOf(example));
+if (program) headings.push({ depth: 2, slug: program.id, text: program.title });
 ---
 
-<Article page={page} parent={DOCS_HUB} headings={headings}><Content /></Article>
+<Article page={page} parent={DOCS_HUB} headings={headings}>
+  <Content />
+  {
+    program && (
+      <>
+        <h2 id={program.id}>{program.title}</h2>
+        <p>{program.about}</p>
+        <Code code={program.code} lang="python" theme="css-variables" />
+      </>
+    )
+  }
+</Article>
