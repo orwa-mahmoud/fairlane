@@ -216,9 +216,10 @@ pg_dump --format=custom --file=fairlane.dump "$PGDATABASE"
 ```
 
 **MySQL.** Fairlane's tables are InnoDB, so this dump is one consistent snapshot.
+The dump has no database name, so it can be loaded under any name.
 
 ```sh
-mysqldump --single-transaction --databases "$MYSQL_DATABASE" > fairlane.sql
+mysqldump --single-transaction "$MYSQL_DATABASE" > fairlane.sql
 ```
 
 **SQL Server.** The path is on the machine that runs SQL Server.
@@ -230,29 +231,33 @@ BACKUP DATABASE [app] TO DISK = N'/var/opt/mssql/backup/fairlane.bak' WITH INIT;
 ## Restore
 
 1. Stop the workers, and stop anything else that writes jobs.
-2. Restore with the tool of that database, as below.
+2. Restore into an empty database. A restore drops only the tables that are in the backup, so a
+   table that a later release added would stay, the schema version would be the old one, and the
+   next `fairlane migrate` would stop because that table already exists.
 3. Leave the workers stopped. Run `fairlane check`.
 4. [Settle the work that ran after the backup](#after-a-restore).
 5. Start the workers.
 6. [Resolve](#resolve-uncertain-work) every job that is `uncertain`.
 
 **SQLite.** Delete `jobs.db-wal` and `jobs.db-shm` if they are still there, then put the backup in
-place of `jobs.db`.
+place of `jobs.db`. That replaces the whole database.
 
-**PostgreSQL.**
+**PostgreSQL.** Create a new database and restore into it, then point Fairlane at that database.
 
 ```sh
-pg_restore --clean --if-exists --dbname="$PGDATABASE" fairlane.dump
+createdb fairlane_restored
+pg_restore --dbname=fairlane_restored fairlane.dump
 ```
 
-**MySQL.**
+**MySQL.** Create a new database and load the dump, then point Fairlane at that database.
 
 ```sh
-mysql "$MYSQL_DATABASE" < fairlane.sql
+mysql --execute="CREATE DATABASE fairlane_restored"
+mysql fairlane_restored < fairlane.sql
 ```
 
 **SQL Server.** Close every other connection to that database first. It stays offline until the
-restore ends.
+restore ends. `WITH REPLACE` replaces the whole database.
 
 ```sql
 RESTORE DATABASE [app] FROM DISK = N'/var/opt/mssql/backup/fairlane.bak' WITH REPLACE;

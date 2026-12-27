@@ -1,8 +1,12 @@
-"""Upgrade, backup and restore, following the steps in the operations guide."""
+"""Backup and restore, following the steps in the operations guide."""
 
 from pathlib import Path
 
+import pytest
+
 from fairlane import ALL, Client, JobState, Resolution, Settings
+from fairlane.infrastructure.persistence import schema
+from migrations.test_migrations import add_version
 from operations.backups import backup, restore
 from operations.jobs import Letter, jobs, send_once, sent_ids
 from support.databases import Database
@@ -83,22 +87,49 @@ async def test_restore_holds_a_send_that_was_running_at_the_backup(
         assert sent_ids(sent) == [posted.job_id]
 
 
-async def test_upgrade_runs_while_workers_keep_working(database: Database, tmp_path: Path) -> None:
-    sent = str(tmp_path / "sent")
-    _ready(sent)
+async def test_restore_lets_migrate_run_after_a_later_release_added_a_table(
+    database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restore into an empty database removes a table that a later release added."""
+    copy = tmp_path / "queue.backup"
+    known = schema.SCHEMA_VERSION
+    extra = "CREATE TABLE fairlane_extra (n {number} NOT NULL)"
     async with Client.connect(database.url, settings=SETTINGS) as client:
         await client.migrate()
-        async with running(client, jobs):
-            await client.migrate()
-            await client.check_schema()
-            posted = await client.enqueue(send_once, Letter(sent), tenant="acme")
-            done = await finished(client, posted.job_id)
-        assert done.state is JobState.SUCCEEDED
+        backup(database, copy)
+        add_version(monkeypatch, extra)
+        await client.migrate()
+        assert await database.rows("SELECT COUNT(*) FROM fairlane_extra") == [(0,)]
+
+    restore(database, copy)
+
+    assert await database.rows("SELECT MAX(version) FROM fairlane_schema") == [(known,)]
+    assert await database.rows(_later_table(database.url)) == []
+    async with Client.connect(database.url, settings=SETTINGS) as client:
+        await client.migrate()
         await client.check_schema()
+    assert await database.rows("SELECT COUNT(*) FROM fairlane_extra") == [(0,)]
 
 
 def _ready(path: str) -> None:
     Path(path).touch()
+
+
+def _later_table(url: str) -> str:
+    match url.partition(":")[0]:
+        case "sqlite":
+            return "SELECT name FROM sqlite_master WHERE name = 'fairlane_extra'"
+        case "postgres":
+            return (
+                "SELECT tablename FROM pg_tables"
+                " WHERE schemaname = current_schema() AND tablename = 'fairlane_extra'"
+            )
+        case "mysql":
+            return "SHOW TABLES LIKE 'fairlane_extra'"
+        case "sqlserver":
+            return "SELECT name FROM sys.tables WHERE name = 'fairlane_extra'"
+        case other:
+            raise AssertionError(f"No table list is named for {other}.")
 
 
 async def _worker_lost(client: Client, job_id: str) -> bool:
