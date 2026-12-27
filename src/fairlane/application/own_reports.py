@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections.abc import Callable, Mapping, Sized
 
-from fairlane.application.claim import Intake
+from fairlane.application.claim import JobClaimer
 from fairlane.application.memory import MemoryWatch
 from fairlane.application.observe import EventStream
 from fairlane.application.tenants import RuleBook
@@ -31,7 +31,7 @@ class OwnReports:
         events: EventStream,
         ledger: ResourceLedger,
         rules: RuleBook,
-        intake: Intake,
+        claimer: JobClaimer,
         demands: Mapping[tuple[str, int], Resources],
         running: Sized,
         is_stopping: Callable[[], bool],
@@ -46,7 +46,7 @@ class OwnReports:
         self._events = events
         self._ledger = ledger
         self._rules = rules
-        self._intake = intake
+        self._claimer = claimer
         self._demands = demands
         self._running = running
         self._is_stopping = is_stopping
@@ -72,7 +72,7 @@ class OwnReports:
 
     async def sign_off(self) -> None:
         """Report a last time to observers, and leave the list of workers."""
-        self._intake.forget_waits()
+        self._claimer.forget_waits()
         self._tell_observers(self._report())
         try:
             await self._store.remove_worker(self._name)
@@ -131,8 +131,8 @@ class OwnReports:
                 used_by_compute=report.used_by_compute,
                 capacity=report.capacity,
                 pool=self._store.pool_usage(),
-                waiting=self._intake.waiting,
-                oldest_wait_seconds=self._intake.oldest_wait_seconds,
+                waiting=self._claimer.waiting,
+                oldest_wait_seconds=self._claimer.oldest_wait_seconds,
                 wakeups_degraded=self._transport is not None and self._transport.degraded,
                 events_dropped=self._events.dropped,
             )

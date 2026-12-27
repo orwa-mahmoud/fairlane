@@ -11,15 +11,15 @@ from enum import Enum, auto
 from typing import Any
 
 from fairlane import _jitter
-from fairlane.application.claim import Intake
+from fairlane.application.claim import JobClaimer
 from fairlane.application.execute import Executor, run_attempt, unconfirmed
+from fairlane.application.leases import LeaseKeeper
 from fairlane.application.memory import MemoryWatch
 from fairlane.application.observe import EventStream
 from fairlane.application.own_hold import OwnHold
 from fairlane.application.own_order import OwnOrder, Pick
 from fairlane.application.own_reports import OwnReports
 from fairlane.application.progress import ProgressKeeper
-from fairlane.application.recover import RECLAIMED_PER_ROUND, LeaseKeeper
 from fairlane.application.settle import OutcomeWriter
 from fairlane.application.tenants import RuleBook
 from fairlane.application.wakeup import WakeSignal, WakeTransport
@@ -50,6 +50,7 @@ logger = logging.getLogger("fairlane.worker")
 OUTAGE_PAUSE_SECONDS = 0.5
 LONGEST_OUTAGE_PAUSE_SECONDS = 5.0
 SCHEDULES_PER_ROUND = 50
+RECLAIMED_PER_ROUND = 100
 SCHEDULES_HEAD_START_SECONDS = 0.5
 """How long a look at the queue waits for due schedules, whose jobs it could then start."""
 UPKEEP_PAUSE_SECONDS = 0.05
@@ -133,7 +134,7 @@ class WorkerRunner:
         order = order_for(capacity, policy)
         if pick is not None:
             order = OwnOrder(pick, otherwise=order, worker=name)
-        self._intake = Intake(
+        self._claimer = JobClaimer(
             store=store,
             scheduler=Picker(capacity, policy, order=order, hold=OwnHold(policy, worker=name)),
             ledger=self._ledger,
@@ -157,7 +158,7 @@ class WorkerRunner:
             events=self._events,
             ledger=self._ledger,
             rules=self._rules,
-            intake=self._intake,
+            claimer=self._claimer,
             demands={(each.kind, each.version): each.demand for each in registry.options},
             running=self._tasks,
             is_stopping=lambda: self.stopping,
@@ -232,8 +233,7 @@ class WorkerRunner:
     async def _round(self) -> float:
         """Look at the queue once and return how long to wait before looking again.
 
-        New jobs are started first. What else may be new, such as a cancellation, is looked at
-        right after that.
+        Reclaim, cancellations and due schedules run first. Ready jobs start after that.
         """
         try:
             overdue = time.monotonic() >= self._upkeep_at
@@ -243,10 +243,10 @@ class WorkerRunner:
             if news:
                 soon = self._last_upkeep + UPKEEP_PAUSE_SECONDS
                 self._upkeep_at = min(self._upkeep_at, soon)
-            if not (overdue or news or self._ledger.places or self._intake.wanted_ahead):
+            if not (overdue or news or self._ledger.places or self._claimer.wanted_ahead):
                 # Nothing could start. The next job to end asks for as many as fit by then.
                 return self._upkeep_at - time.monotonic()
-            due_in = await self._intake.fill(self._start, self._keep)
+            due_in = await self._claimer.fill(self._start, self._keep)
             self._start_ahead()  # A slot may have become free during the claim.
         except StoreError as exc:
             return self._wait_out_outage(exc)
@@ -276,7 +276,7 @@ class WorkerRunner:
         """
         self._last_upkeep = time.monotonic()
         await self._store.reclaim(limit=RECLAIMED_PER_ROUND, report=self._report_lost)
-        if self._tasks or self._intake.ahead:
+        if self._tasks or self._claimer.ahead:
             await self._stop_cancelled()
         run_in = await self._run_schedules()
         pause = self._poll_pause()
@@ -284,7 +284,7 @@ class WorkerRunner:
 
     async def _stop_cancelled(self) -> None:
         for job_id in await self._store.cancel_requests(self.name):
-            if job := self._intake.drop_ahead(job_id):
+            if job := self._claimer.drop_ahead(job_id):
                 await self._end_unstarted([job], JobState.CANCELLED)
             self._stop_job(job_id, StopReason.CANCELLED)
 
@@ -396,12 +396,12 @@ class WorkerRunner:
 
     def _start_ahead(self) -> None:
         if not (self.stopping or self._ending):
-            for job, kept_seconds in self._intake.start_ahead():
+            for job, kept_seconds in self._claimer.start_ahead():
                 self._begin(job, kept_seconds=kept_seconds)
 
     async def _give_back_ahead(self) -> None:
         """Return the jobs claimed ahead to the queue as if they had not been claimed."""
-        jobs = [self._intake.drop_ahead(job_id) for job_id in tuple(self._intake.ahead)]
+        jobs = [self._claimer.drop_ahead(job_id) for job_id in tuple(self._claimer.ahead)]
         await self._end_unstarted([job for job in jobs if job is not None], JobState.WAITING)
 
     async def _end_unstarted(self, jobs: Sequence[Job], state: JobState) -> None:
@@ -469,7 +469,7 @@ class WorkerRunner:
 
     def _abandon(self, job_id: str) -> None:
         """Stop a job whose lease is gone. Another worker may be running it by now."""
-        if self._intake.drop_ahead(job_id) or self._stop_job(job_id, StopReason.LEASE_LOST):
+        if self._claimer.drop_ahead(job_id) or self._stop_job(job_id, StopReason.LEASE_LOST):
             logger.warning("Worker %s lost the lease of job %s and stops it.", self.name, job_id)
 
     async def _drain(self) -> None:

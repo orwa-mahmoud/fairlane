@@ -37,11 +37,12 @@ MOST_HELD: Final = 500
 """The most tenants that one read passes over."""
 
 
-class Intake:
+class JobClaimer:
     """Matches ready jobs with free capacity.
 
-    The queue is read once per look and the decision is made without a connection. The chosen
-    jobs are claimed together, in a separate short transaction that checks each choice again.
+    The queue is read, and read on while places remain and jobs that cannot start would hide
+    others. The decision is made without a connection. The chosen jobs are claimed together, in
+    a separate short transaction that checks each choice again.
 
     A worker without a free slot may also claim jobs ahead. They are kept here and start without
     another look at the queue.
@@ -132,12 +133,14 @@ class Intake:
     async def fill(
         self, start: Callable[[Job, float], None], keep: Callable[[Job, float], None]
     ) -> float | None:
-        """Read the queue once and start every job that may start.
+        """Read the queue and start every job that may start.
 
         ``start`` receives each job with the monotonic time just before its claim, from which
         its lease is safe to count, and ``keep`` those that were claimed ahead. Returns the
-        seconds until another look is worthwhile: none when jobs were started, because more may
-        be ready, and None when no delayed job waits.
+        seconds until another look is worthwhile: the time until the next delayed job when no
+        place is free; ``0`` when another look could start more; a short pause after another
+        worker took every chosen job; otherwise the time until the next delayed job, or None
+        when none waits.
         """
         # Short jobs end during the look. A worker that just started some may start as many again.
         room = max(self._ledger.places, self._likely_room) + self.wanted_ahead
@@ -235,10 +238,7 @@ class Intake:
         That is None when they fill every place or when nothing else waits that could start.
         ``read_out`` names the tenants and lanes in which no other job is left to find.
         """
-        by_tenant = self._work.by_tenant
-        seen = {(job.tenant, job.lane) for job in found}
-        more = view.cut or (by_tenant and not seen <= set(read_out))
-        if not more or not (self._rules.may_limit or by_tenant):
+        if not self._another_read_may_help(found, view, read_out):
             return None
         running = _in_progress(view.running, self._ended)
         tenants = {scope[0] for scope in running} | self._rules.failing
@@ -254,15 +254,30 @@ class Intake:
             for lane in self._work.lanes
             if any(outlook.has_place(lane, size) for size in self._kinds_by_size)
         ]
-        in_the_way = stuck or read_out  # Tenants in the view that others could take the place of.
-        if outlook.usable >= room or not (in_the_way and lanes):
+        places_left = outlook.usable < room
+        # Tenants in the view that others could take the place of.
+        blocked = bool(stuck or read_out)
+        if not (places_left and blocked and lanes):
             return None
-        limited = [t for t, rule in rules.items() if rule is None or rule.has_limits]
+        # A missing rule is a tenant whose limits could not be read. None of its jobs start.
+        limited = [tenant for tenant, rule in rules.items() if rule is None or rule.has_limits]
         held_back = dict.fromkeys([*stuck, *limited, *(tenant for tenant, _ in read_out)])
         held = self._held(islice(held_back, MOST_HELD), lanes, outlook, read_out)
-        further = replace(self._work, lanes=lanes, held=held)
-        others = view.cut or any(further.kinds_of(*scope) for scope in held)
-        return _Further(further, room - outlook.usable) if others else None
+        work = replace(self._work, lanes=lanes, held=held)
+        others_may_wait = view.cut or any(work.kinds_of(*scope) for scope in held)
+        return _Further(work, room - outlook.usable) if others_may_wait else None
+
+    def _another_read_may_help(
+        self,
+        found: Collection[Candidate],
+        view: ReadyWork,
+        read_out: Collection[Scope],
+    ) -> bool:
+        """Whether jobs that cannot start may be hiding others that could."""
+        seen = {(job.tenant, job.lane) for job in found}
+        by_tenant = self._work.by_tenant
+        more = view.cut or (by_tenant and not seen <= set(read_out))
+        return bool(more and (self._rules.may_limit or by_tenant))
 
     def _held(
         self,

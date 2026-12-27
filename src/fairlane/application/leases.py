@@ -1,4 +1,4 @@
-"""Keeps the leases of running jobs alive and takes back those of vanished workers."""
+"""Keeps the leases of running jobs alive."""
 
 import asyncio
 import logging
@@ -15,7 +15,6 @@ logger = logging.getLogger("fairlane.worker")
 RENEWALS_PER_LEASE = 3
 RETRIES_PER_LEASE = 30
 """How often a lease could be renewed at the pace that follows a renewal that failed."""
-RECLAIMED_PER_ROUND = 100
 
 
 class LeaseKeeper:
