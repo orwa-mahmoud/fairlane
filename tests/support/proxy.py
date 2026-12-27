@@ -1,7 +1,7 @@
 """A TCP relay that a test can cut, so that no shared server has to be restarted."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 
@@ -34,28 +34,22 @@ class Proxy:
         far_reader, far_writer = await asyncio.open_connection(*self._target)
         self._open |= {writer, far_writer}
         await asyncio.gather(
-            _relay(reader, far_writer),
-            self._from_server(far_reader, writer),
+            _relay(reader, far_writer, lambda: True),
+            _relay(far_reader, writer, lambda: not self._holding),
             return_exceptions=True,
         )
         self._open -= {writer, far_writer}
 
-    async def _from_server(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-    ) -> None:
-        try:
-            while data := await reader.read(65536):
-                if self._holding:
-                    continue
-                writer.write(data)
-                await writer.drain()
-        finally:
-            writer.close()
 
-
-async def _relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def _relay(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    may_pass: Callable[[], bool],
+) -> None:
     try:
         while data := await reader.read(65536):
+            if not may_pass():
+                continue
             writer.write(data)
             await writer.drain()
     finally:
