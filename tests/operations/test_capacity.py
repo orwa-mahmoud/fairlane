@@ -132,6 +132,20 @@ async def test_full_workers_are_named_as_the_limit(client: Client, database: Dat
         await task
 
 
+async def test_capacity_record_says_when_the_file_cannot_be_written(
+    client: Client, database: Database, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "demand.json"
+    path.mkdir()
+    code = await asyncio.to_thread(
+        main, ["--database", database.url, "capacity", "--record", str(path)]
+    )
+    err = capsys.readouterr().err
+    assert code == 2
+    assert "Traceback" not in err
+    assert path.name in err
+
+
 async def test_record_and_replay_keep_kinds_and_leave_out_private_data(
     client: Client, database: Database, tmp_path: Path
 ) -> None:

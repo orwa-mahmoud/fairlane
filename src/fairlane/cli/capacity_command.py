@@ -44,7 +44,12 @@ def _asked(arguments: Namespace) -> AskedSize:
 
 
 def _write_record(path: Path, document: object) -> None:
-    path.write_text(json.dumps(document, indent=2), encoding="utf-8")
+    try:
+        path.write_text(json.dumps(document, indent=2), encoding="utf-8")
+    except OSError as exc:
+        raise ConfigurationError(
+            f"Cannot write the capacity record {path.name}. Give a file that can be written."
+        ) from exc
 
 
 def _read_record(path: Path) -> dict[str, object]:
