@@ -407,3 +407,24 @@ Serve the text from your own endpoint. Labels are kinds, lanes, outcomes, reason
 tenants or ids. An observer can also be your own function that receives typed events, with the
 correlation id for traces. Observers run in the background: a slow one loses events, which are
 counted, and never delays a job.
+
+## OpenTelemetry
+
+```python
+from fairlane import OpenTelemetry, Worker
+
+worker = Worker(client, jobs, observers=[OpenTelemetry()])
+```
+
+This needs `fairlane[opentelemetry]`. Set up the tracer, the meter, the exporter, the endpoint and
+the sampling with the OpenTelemetry SDK of your application. Fairlane only uses the API.
+
+Each attempt is one span, from its start to its end. If the `correlation_id` of the job is a W3C
+`traceparent`, the span joins that trace. Any other value is an attribute of the span. A wrong
+value is ignored. The span carries the kind, the lane, the attempt, the outcome and the job id.
+The tenant and the owner stay off unless you pass `include_tenant=True` or `include_owner=True`.
+Payloads, results and error texts are never recorded.
+
+The metrics use the same kinds, lanes and limits as `Metrics`. Their names follow OpenTelemetry,
+for example `fairlane.attempts` and `fairlane.start_delay`. Job ids, tenants and owners never
+become metric attributes.

@@ -189,6 +189,45 @@ and beside the new ones. [Compatibility and releases](releasing.md#tables) says 
 | 6 | `wait`: the time ran out |
 | 130 | Interrupted with Ctrl-C |
 
+## Traces and metrics
+
+`Metrics` prints Prometheus text. The names below are those names. Tenants are never labels, so a
+query looks at a lane, a worker or a reason, not at one tenant.
+
+A lane whose oldest job has waited too long:
+
+```promql
+max by (lane) (fairlane_oldest_wait_seconds) > 60
+```
+
+Jobs that wait because their tenant is already at its limit:
+
+```promql
+sum by (lane) (fairlane_waiting_jobs{reason="tenant_limit"}) > 0
+```
+
+Leases that are lost often:
+
+```promql
+sum by (kind, lane) (rate(fairlane_attempts_total{outcome="lease_lost"}[5m])) > 0
+```
+
+A worker that has stopped reporting:
+
+```promql
+fairlane_worker_info offset 10m unless on (worker) fairlane_worker_info
+```
+
+A full connection pool:
+
+```promql
+fairlane_pool_waiting > 0
+or
+fairlane_pool_in_use >= fairlane_pool_size
+```
+
+`fairlane_events_dropped_total` counts events that a slow observer missed.
+
 ## Troubleshooting
 
 **Redis is unreachable.** Submissions go on and workers poll, so jobs start up to one poll interval

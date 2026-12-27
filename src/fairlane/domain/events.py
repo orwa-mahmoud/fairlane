@@ -2,12 +2,16 @@
 
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from typing import Final
 
 from fairlane.domain.jobs.entities import JobEvent
 from fairlane.domain.jobs.ports import PoolUsage
 from fairlane.domain.scheduling.capacity import Capacity
 from fairlane.domain.scheduling.ports import WaitReason
 from fairlane.domain.scheduling.resources import Resources
+
+EVENT_QUEUE_LENGTH: Final = 1000
+"""The most events one observer may hold. A slower observer loses later events."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

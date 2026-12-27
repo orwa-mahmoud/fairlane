@@ -52,6 +52,7 @@ BACKEND_DRIVERS = {
 }
 REDIS_DRIVER = Driver("Redis wake-ups", "redis", "redis")
 WEB_SERVER = Driver("The admin page on its own", "uvicorn", "ui")
+OPENTELEMETRY_DRIVER = Driver("OpenTelemetry", "opentelemetry", "opentelemetry")
 
 
 def parse_backend(name: str) -> Backend:

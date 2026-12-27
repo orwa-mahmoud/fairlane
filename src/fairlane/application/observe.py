@@ -6,11 +6,11 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from inspect import isawaitable, iscoroutinefunction
 
-from fairlane.domain.events import Observer, WorkerEvent
+from fairlane.domain.events import EVENT_QUEUE_LENGTH, Observer, WorkerEvent
 
 logger = logging.getLogger("fairlane.events")
 
-QUEUE_LENGTH = 1000
+QUEUE_LENGTH = EVENT_QUEUE_LENGTH
 CLOSING_SECONDS = 2.0
 
 

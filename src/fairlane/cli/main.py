@@ -12,7 +12,13 @@ from importlib.metadata import version
 from typing import Final
 
 from fairlane._numbers import LARGEST_NUMBER
-from fairlane.bootstrap.backends import BACKEND_DRIVERS, REDIS_DRIVER, WEB_SERVER, parse_backend
+from fairlane.bootstrap.backends import (
+    BACKEND_DRIVERS,
+    OPENTELEMETRY_DRIVER,
+    REDIS_DRIVER,
+    WEB_SERVER,
+    parse_backend,
+)
 from fairlane.bootstrap.stores import file_of
 from fairlane.bootstrap.wakeups import check_namespace
 from fairlane.cli import commands
@@ -192,7 +198,7 @@ def _doctor(backend: str | None) -> commands.Answer:
         text = f"{driver.feature}: driver {driver.module} is installed"
         return commands.Answer({"backend": backend, "installed": True}, text)
     lines = [f"fairlane {version('fairlane')}", f"python {platform.python_version()}"]
-    drivers = (*BACKEND_DRIVERS.values(), REDIS_DRIVER, WEB_SERVER)
+    drivers = (*BACKEND_DRIVERS.values(), REDIS_DRIVER, WEB_SERVER, OPENTELEMETRY_DRIVER)
     for driver in drivers:
         status = "installed" if driver.installed else f"missing, install fairlane[{driver.extra}]"
         lines.append(f"{driver.feature}: {status}")

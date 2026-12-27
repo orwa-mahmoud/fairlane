@@ -34,6 +34,7 @@ from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.domain.workers import StoredWorker, WorkerHealth
 from fairlane.sdk.client import Client
 from fairlane.sdk.metrics import Metrics
+from fairlane.sdk.opentelemetry import OpenTelemetry
 from fairlane.sdk.worker import Worker
 
 __all__ = [
@@ -60,6 +61,7 @@ __all__ = [
     "Metrics",
     "Missed",
     "Mode",
+    "OpenTelemetry",
     "Profile",
     "Progress",
     "Recurrence",
