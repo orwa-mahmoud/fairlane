@@ -62,5 +62,5 @@ async def until(
             await asyncio.sleep(0.005)
 
 
-async def finished(client: Client, job_id: str, *, tenant: str = "acme") -> Job:
+async def finished(client: Client, job_id: str, *, tenant: str | None = "acme") -> Job:
     return await client.wait(job_id, tenant=tenant, timeout_seconds=DEADLINE_SECONDS)
