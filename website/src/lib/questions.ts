@@ -4,7 +4,7 @@ export const QUESTIONS: { question: string; answer: string }[] = [
   {
     question: "Does Fairlane need Redis or a message broker?",
     answer:
-      "No. Jobs, leases, schedules and history are tables in your database. [Redis can wake idle workers sooner](/docs/databases/#redis), and when it is down, workers go on polling.",
+      "No. Jobs, leases, schedules and history are tables in your database. [Redis can wake idle workers sooner](/docs/databases/#redis), and when it is down, workers go on polling. If other systems already use RabbitMQ, Kafka, Amazon SQS or NATS, [a bridge](/features/message-brokers/) turns their messages into jobs.",
   },
   {
     question: "Which databases and Python versions work?",

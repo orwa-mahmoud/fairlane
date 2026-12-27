@@ -48,6 +48,14 @@ export const DOCUMENTS: DocumentPage[] = [
       "Find out why a job is waiting, retry failed work, resolve uncertain effects, clean up old rows and upgrade, with the fairlane command.",
   },
   {
+    id: "brokers",
+    file: "docs/brokers.md",
+    label: "Message brokers",
+    title: "Message brokers: messages in, events out",
+    description:
+      "Turn messages from RabbitMQ, Kafka, Amazon SQS or NATS into jobs and tell others how jobs ended: routes, repeated and refused messages, events.",
+  },
+  {
     id: "databases",
     file: "docs/databases.md",
     label: "Databases and Redis",

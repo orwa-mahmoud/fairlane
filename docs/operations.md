@@ -78,46 +78,11 @@ The job of a lost worker counts as `running` until another worker takes it over.
 
 ```sh
 fairlane capacity
-fairlane capacity --jobs-at-once 8
-fairlane capacity --cpu-millicores 2000 --memory-mib 4096
-fairlane capacity --record demand.json
-fairlane capacity --replay demand.json
 ```
 
-The command is read-only. It never changes a worker. For each kind of job, at most 100 of them and
-the rest as `other`, and for each lane, it shows the window, how many attempts it saw, running time,
-waiting time and attempts a minute. What was observed stands beside what a job reserves. The two are
-never mixed. Jobs in `retrying` whose time has come wait too, and the report counts them.
-
-A calculation job also shows the CPU time of its child process. The memory shown is the highest that
-child process had needed so far. A child is reused, so a light kind may show the peak of a heavier
-job that ran earlier in the same child. An async job runs on the worker, so the CPU of one such job
-is not measured. The worker process itself is measured.
-
-Each worker shows how full it is, what is left, its peak, its process CPU and memory, and its database
-connections. Then the report names what limits the queue now, and suggests both ways to set up a
-worker: a number of jobs, or CPU and memory. The suggestion is for all workers of the queue together.
-Each kind needs its attempts a second times its average running time. Headroom is given once. The
-result is never smaller than the largest single job. Each assumption is written out. When jobs
-reserved no CPU, the report does not invent a CPU size. When jobs wait, more arrives than the workers
-finish, and the size is the least.
-
-Fewer than 20 attempts of a kind are too little seen: the report gives a range, not a typical time
-and not a single size from those attempts. `--jobs-at-once`, or `--cpu-millicores` with
-`--memory-mib`, asks what that size would do. A size in which a seen job can never fit is refused
-and names the job. The refusal uses what the job reserves. A reused child's memory peak is not
-that. The suggested memory may keep the larger of that peak and the reservation. Asking for the
-other way to set up a worker says that the workers now count a different resource. A role split is
-said only when one lane waited at least one second and at least five times as long as the faster
-lane. The waits compared are the typical waits and the waits of now.
-
-When the newest 10,000 attempts do not fill the hour, the window starts at the oldest attempt that
-was read, and the rates use that shorter window.
-
-`--record` writes the sums: kinds, workers, waiting by kind and lane, and the window. `--replay`
-answers from that file with no database. The file holds no tenant, job id or payload.
-
-In code, `await client.capacity()` returns the same report.
+The command looks at the last hour and tells what each kind of job did, how full the workers are, what
+limits the queue now, and which size would fit. It only reads and changes no worker. In code,
+`await client.capacity()` returns the same.
 
 One queue in the last hour, with a worker that counts jobs:
 
@@ -164,6 +129,41 @@ Jobs are waiting, so more arrives than the workers finish. This size is the leas
 Ask what if: --jobs-at-once N, or --cpu-millicores N --memory-mib N.
 Nothing on any worker is changed.
 ```
+
+### Read the report
+
+- **Kinds.** Times are measured. What a job reserves is what you declared. A kind with fewer than 20
+  attempts gets a range and no typical time.
+- **CPU and memory of a job** are measured for calculation jobs only, which run in a child process. A child
+  runs one job after another, so its highest memory may come from an earlier, larger job.
+- **Suggested size** is for all workers of the queue together. Each kind needs its attempts a second times
+  its average running time. On top, 20% stay free. The size is never smaller than the largest job.
+- **Jobs that wait** mean that more arrives than the workers finish. The size is then the least that is
+  needed.
+- **Role split** appears when one lane waited at least a second and at least five times as long as another.
+
+The report reads at most 10,000 ended attempts. When there were more, it covers less than an hour and says
+from when.
+
+### Try a size
+
+```sh
+fairlane capacity --jobs-at-once 8
+fairlane capacity --cpu-millicores 2000 --memory-mib 4096
+```
+
+The report then shows the workers as if they had that size. A size in which a job could never start is
+refused, with the name of the job.
+
+### Look at it elsewhere
+
+```sh
+fairlane capacity --record demand.json
+fairlane capacity --replay demand.json
+```
+
+The file holds sums for each kind and lane, and no tenant, job id or payload. `--replay` needs no
+database.
 
 The JSON of `--json` carries `limit.reason`, such as `waiting` or `full_jobs`, so a program does not
 read the English sentence.
