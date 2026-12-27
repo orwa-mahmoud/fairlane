@@ -6,18 +6,37 @@ from typing import Final
 
 from aio_pika import DeliveryMode, Message
 from aio_pika.abc import AbstractChannel, AbstractConnection, AbstractExchange
-from aio_pika.exceptions import AMQPError, ChannelNotFoundEntity, ChannelPreconditionFailed
+from aio_pika.exceptions import (
+    ChannelNotFoundEntity,
+    ChannelPreconditionFailed,
+    DeliveryError,
+)
 from aiormq.abc import DeliveredMessage
 from pamqp.commands import Basic
 
 from fairlane.domain.bridges.brokers import OutgoingEvent, SendReport
 from fairlane.errors import BrokerError
-from fairlane.infrastructure.brokers.rabbitmq.connection import connect
+from fairlane.infrastructure.brokers.rabbitmq.connection import (
+    LOST_CONNECTION,
+    connect,
+    lost_connection,
+    unreachable,
+)
 from fairlane.infrastructure.brokers.rabbitmq.settings import RabbitExchange
 
-CONFIRM_SECONDS: Final = 30.0
-"""How long RabbitMQ may take to confirm a batch. A blocked broker sends no error of its own."""
-_FAILURES: Final = (AMQPError, OSError, TimeoutError, asyncio.IncompleteReadError)
+CONFIRM_SECONDS: Final = 20.0
+"""Shorter than the bridge's 30 seconds, so confirmed events can still be stored."""
+CLOSE_SECONDS: Final = 5.0
+"""How long RabbitMQ may take to answer a close. A silent server must not hold the bridge."""
+_CLOSE_ERRORS: Final = (*LOST_CONNECTION, RuntimeError)
+_UNROUTABLE: Final = (
+    "No queue takes this event. Bind a queue to the exchange for its name, "
+    "then send the event again."
+)
+_TOO_LARGE: Final = (
+    "This event is larger than RabbitMQ accepts. Send a smaller body, or raise max_message_size "
+    "on the server."
+)
 
 
 class RabbitPublisher:
@@ -33,20 +52,24 @@ class RabbitPublisher:
         if not events:
             return SendReport()
         try:
-            exchange = await self._ready()
-            return await self._send(exchange, events)
+            return await self._send(await self._ready(), events)
         except asyncio.CancelledError:
             await asyncio.shield(self._drop())
             raise
         except BrokerError:
             await self._drop()
             raise
-        except _FAILURES as exc:
+        except Exception as exc:
             await self._drop()
-            raise _unavailable(exc, self._settings.name) from exc
+            error = _broker_error(exc, self._settings.name)
+            if error is exc:
+                raise
+            raise error from exc
 
     async def close(self) -> None:
-        await self._drop()
+        failed = await self._leave()
+        if failed is not None:
+            raise unreachable() from failed
 
     async def _ready(self) -> AbstractExchange:
         if self._exchange is not None and self._channel is not None and not self._channel.is_closed:
@@ -64,6 +87,9 @@ class RabbitPublisher:
         try:
             async with asyncio.timeout(CONFIRM_SECONDS):
                 answers = await asyncio.gather(*sending, return_exceptions=True)
+                if _too_large(answers):
+                    return await self._send_alone(events, answers)
+                return _settled(events, answers)
         except TimeoutError:
             answers = await _stopped(sending)
             report = _report(events, answers)
@@ -76,21 +102,72 @@ class RabbitPublisher:
         except asyncio.CancelledError:
             await _stopped(sending)
             raise
-        return _settled(events, answers, self._settings.name)
+
+    async def _send_alone(
+        self, events: Sequence[OutgoingEvent], answers: Sequence[object]
+    ) -> SendReport:
+        kept = _report(events, answers)
+        confirmed = list(kept.confirmed)
+        refused = dict(kept.refused)
+        pending = [
+            event
+            for event in events
+            if event.id not in kept.confirmed and event.id not in kept.refused
+        ]
+        await self._drop()
+        if len(events) == 1:
+            refused[events[0].id] = _TOO_LARGE
+            return SendReport(confirmed=confirmed, refused=refused)
+        for event in pending:
+            answer = await self._publish_one(event)
+            if answer is None:
+                break
+            if isinstance(answer, ChannelPreconditionFailed):
+                refused[event.id] = _TOO_LARGE
+                continue
+            if isinstance(answer, DeliveryError):
+                continue
+            one = _settled([event], [answer])
+            confirmed.extend(one.confirmed)
+            refused.update(one.refused)
+        return SendReport(confirmed=confirmed, refused=refused)
+
+    async def _publish_one(self, event: OutgoingEvent) -> object | None:
+        try:
+            return await _publish(await self._ready(), event)
+        except ChannelPreconditionFailed as exc:
+            await self._drop()
+            return exc
+        except DeliveryError as exc:
+            return exc
+        except Exception as exc:
+            if lost_connection(exc):
+                await self._drop()
+                return None
+            raise
 
     async def _drop(self) -> None:
+        await self._leave()
+
+    async def _leave(self) -> BaseException | None:
         connection = self._connection
         self._connection = None
         self._channel = None
         self._exchange = None
-        if connection is not None and not connection.is_closed:
-            await connection.close()
+        if connection is None or connection.is_closed:
+            return None
+        try:
+            async with asyncio.timeout(CLOSE_SECONDS):
+                await connection.close()
+        except _CLOSE_ERRORS as exc:
+            return exc
+        return None
 
 
 async def _exchange(channel: AbstractChannel, settings: RabbitExchange) -> AbstractExchange:
     if settings.create:
         return await channel.declare_exchange(settings.name, "topic", durable=True)
-    return await channel.get_exchange(settings.name, ensure=False)
+    return await channel.get_exchange(settings.name)
 
 
 async def _publish(exchange: AbstractExchange, event: OutgoingEvent) -> object:
@@ -115,18 +192,23 @@ async def _stopped(sending: Sequence[asyncio.Task[object]]) -> list[object]:
     return list(await asyncio.gather(*sending, return_exceptions=True))
 
 
-def _settled(
-    events: Sequence[OutgoingEvent], answers: Sequence[object], exchange: str
-) -> SendReport:
-    missing = next(
-        (answer for answer in answers if isinstance(answer, ChannelNotFoundEntity)), None
-    )
-    if missing is not None:
-        raise _unavailable(missing, exchange)
-    lost = next((answer for answer in answers if isinstance(answer, BaseException)), None)
-    if lost is not None and not any(_answered(answer) for answer in answers):
-        raise _unavailable(lost, exchange) from lost
-    return _report(events, answers)
+def _too_large(answers: Sequence[object]) -> bool:
+    return any(isinstance(answer, ChannelPreconditionFailed) for answer in answers)
+
+
+def _settled(events: Sequence[OutgoingEvent], answers: Sequence[object]) -> SendReport:
+    lost: BaseException | None = None
+    for answer in answers:
+        if _answered(answer) or isinstance(answer, DeliveryError):
+            continue
+        if isinstance(answer, BaseException) and not lost_connection(answer):
+            raise answer
+        if isinstance(answer, BaseException):
+            lost = answer
+    report = _report(events, answers)
+    if lost is not None and not report.confirmed and not report.refused:
+        raise unreachable() from lost
+    return report
 
 
 def _report(events: Sequence[OutgoingEvent], answers: Sequence[object]) -> SendReport:
@@ -136,10 +218,7 @@ def _report(events: Sequence[OutgoingEvent], answers: Sequence[object]) -> SendR
         if isinstance(answer, Basic.Ack):
             confirmed.append(event.id)
         elif isinstance(answer, DeliveredMessage):
-            refused[event.id] = (
-                "No queue takes this event. Bind a queue to the exchange for its name, "
-                "then send the event again."
-            )
+            refused[event.id] = _UNROUTABLE
     return SendReport(confirmed=confirmed, refused=refused)
 
 
@@ -147,7 +226,7 @@ def _answered(answer: object) -> bool:
     return isinstance(answer, (Basic.Ack, DeliveredMessage))
 
 
-def _unavailable(cause: BaseException, exchange: str) -> BrokerError:
+def _broker_error(cause: Exception, exchange: str) -> Exception:
     if isinstance(cause, ChannelNotFoundEntity):
         return BrokerError(
             f"The RabbitMQ exchange {exchange} does not exist. Create it, or set create so "
@@ -158,9 +237,6 @@ def _unavailable(cause: BaseException, exchange: str) -> BrokerError:
             f"The RabbitMQ exchange {exchange} exists with other settings. Use a durable "
             "topic exchange, or give it another name."
         )
-    if isinstance(cause, BrokerError):
-        return cause
-    return BrokerError(
-        "RabbitMQ cannot be reached. Check that it runs, and the host, the user and the "
-        "vhost in the URL."
-    )
+    if lost_connection(cause):
+        return unreachable()
+    return cause

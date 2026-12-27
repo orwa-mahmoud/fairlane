@@ -10,16 +10,22 @@ class Proxy:
         self._target = (host, port)
         self._open: set[asyncio.StreamWriter] = set()
         self._reachable = True
+        self._holding = False
         self.port = 0
 
     def cut(self) -> None:
         """Drop every connection and refuse new ones."""
         self._reachable = False
+        self._holding = False
         for writer in self._open:
             writer.close()
 
     def restore(self) -> None:
         self._reachable = True
+
+    def hold(self) -> None:
+        """Keep what the server says, so a test can drop the path before the client hears it."""
+        self._holding = True
 
     async def accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         if not self._reachable:
@@ -28,9 +34,23 @@ class Proxy:
         far_reader, far_writer = await asyncio.open_connection(*self._target)
         self._open |= {writer, far_writer}
         await asyncio.gather(
-            _relay(reader, far_writer), _relay(far_reader, writer), return_exceptions=True
+            _relay(reader, far_writer),
+            self._from_server(far_reader, writer),
+            return_exceptions=True,
         )
         self._open -= {writer, far_writer}
+
+    async def _from_server(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        try:
+            while data := await reader.read(65536):
+                if self._holding:
+                    continue
+                writer.write(data)
+                await writer.drain()
+        finally:
+            writer.close()
 
 
 async def _relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

@@ -1,6 +1,5 @@
 """The events that RabbitMQ was sent."""
 
-import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import override
@@ -13,63 +12,7 @@ from yarl import URL
 
 from fairlane.brokers import RabbitExchange, RabbitMQ
 from support.brokers import DestinationUnderTest
-
-
-class _Relay:
-    """Sits between the bridge and RabbitMQ so a test can hold confirms or cut the path."""
-
-    def __init__(self, host: str, port: int) -> None:
-        self._target = (host, port)
-        self._open: set[asyncio.StreamWriter] = set()
-        self._reachable = True
-        self._holding = False
-        self._held: list[tuple[asyncio.StreamWriter, bytes]] = []
-        self.port = 0
-
-    def cut(self) -> None:
-        self._reachable = False
-        self._holding = False
-        self._held.clear()
-        for writer in self._open:
-            writer.close()
-
-    def restore(self) -> None:
-        self._reachable = True
-
-    def hold(self) -> None:
-        self._holding = True
-
-    async def accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        if not self._reachable:
-            writer.close()
-            return
-        far_reader, far_writer = await asyncio.open_connection(*self._target)
-        self._open |= {writer, far_writer}
-        await asyncio.gather(
-            self._to_broker(reader, far_writer),
-            self._to_bridge(far_reader, writer),
-            return_exceptions=True,
-        )
-        self._open -= {writer, far_writer}
-
-    async def _to_broker(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        try:
-            while data := await reader.read(65536):
-                writer.write(data)
-                await writer.drain()
-        finally:
-            writer.close()
-
-    async def _to_bridge(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        try:
-            while data := await reader.read(65536):
-                if self._holding:
-                    self._held.append((writer, data))
-                    continue
-                writer.write(data)
-                await writer.drain()
-        finally:
-            writer.close()
+from support.proxy import Proxy, proxy_to
 
 
 class Destination(DestinationUnderTest):
@@ -78,7 +21,7 @@ class Destination(DestinationUnderTest):
         destination: RabbitExchange,
         queue: AbstractQueue,
         channel: AbstractChannel,
-        relay: _Relay,
+        relay: Proxy,
         bodies: list[bytes],
     ) -> None:
         self.destination = destination
@@ -140,28 +83,23 @@ def _broker(url: str) -> tuple[str, int]:
 @asynccontextmanager
 async def opened(url: str) -> AsyncIterator[Destination]:
     host, port = _broker(url)
-    relay = _Relay(host, port)
-    server = await asyncio.start_server(relay.accept, "127.0.0.1", 0)
-    relay.port = server.sockets[0].getsockname()[1]
-    name = f"fairlane-{uuid4()}"
-    connection = await aio_pika.connect(url)
-    channel = await connection.channel()
-    exchange = await channel.declare_exchange(name, aio_pika.ExchangeType.TOPIC, durable=True)
-    queue = await channel.declare_queue(name, durable=True)
-    await queue.bind(exchange, routing_key="#")
-    destination = Destination(
-        RabbitExchange(server=RabbitMQ(url=_through(url, relay.port)), name=name),
-        queue,
-        channel,
-        relay,
-        [],
-    )
-    try:
-        yield destination
-    finally:
-        relay.cut()
-        server.close()
-        await server.wait_closed()
-        await channel.queue_delete(name)
-        await channel.exchange_delete(name)
-        await connection.close()
+    async with proxy_to(host, port) as relay:
+        name = f"fairlane-{uuid4()}"
+        connection = await aio_pika.connect(url)
+        channel = await connection.channel()
+        exchange = await channel.declare_exchange(name, aio_pika.ExchangeType.TOPIC, durable=True)
+        queue = await channel.declare_queue(name, durable=True)
+        await queue.bind(exchange, routing_key="#")
+        destination = Destination(
+            RabbitExchange(server=RabbitMQ(url=_through(url, relay.port)), name=name),
+            queue,
+            channel,
+            relay,
+            [],
+        )
+        try:
+            yield destination
+        finally:
+            await channel.queue_delete(name)
+            await channel.exchange_delete(name)
+            await connection.close()

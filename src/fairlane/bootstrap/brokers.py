@@ -1,6 +1,6 @@
 """Opens the adapter that belongs to a broker's settings."""
 
-from fairlane.bootstrap.backends import NATS_DRIVER, SQS_DRIVER
+from fairlane.bootstrap.backends import RABBITMQ_DRIVER
 from fairlane.domain.bridges.brokers import (
     Destination,
     EventPublisher,
@@ -37,8 +37,6 @@ def open_destination(destination: Destination) -> EventPublisher:
 
             return MemoryPublisher(destination)
         case RabbitExchange():
-            from fairlane.bootstrap.backends import RABBITMQ_DRIVER
-
             RABBITMQ_DRIVER.load()
             from fairlane.infrastructure.brokers.rabbitmq.outgoing import RabbitPublisher
 
