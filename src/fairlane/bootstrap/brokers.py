@@ -1,6 +1,6 @@
 """Opens the adapter that belongs to a broker's settings."""
 
-from fairlane.bootstrap.backends import KAFKA_DRIVER
+from fairlane.bootstrap.backends import KAFKA_DRIVER, NATS_DRIVER, RABBITMQ_DRIVER, SQS_DRIVER
 from fairlane.domain.bridges.brokers import (
     Destination,
     EventPublisher,
@@ -8,6 +8,7 @@ from fairlane.domain.bridges.brokers import (
     Queue,
 )
 from fairlane.errors import ConfigurationError
+from fairlane.infrastructure.brokers.jetstream.settings import JetStreamConsumer, JetStreamSubject
 from fairlane.infrastructure.brokers.kafka.settings import KafkaTopic
 from fairlane.infrastructure.brokers.memory.settings import MemoryQueue, MemoryTopic
 from fairlane.infrastructure.brokers.rabbitmq.settings import RabbitExchange, RabbitQueue
@@ -47,6 +48,21 @@ def open_destination(destination: Destination) -> EventPublisher:
             from fairlane.infrastructure.brokers.kafka.outgoing import KafkaPublisher
 
             return KafkaPublisher(destination)
+        case SqsQueue():
+            SQS_DRIVER.load()
+            from fairlane.infrastructure.brokers.sqs.outgoing import SqsPublisher
+
+            return SqsPublisher(destination)
+        case JetStreamSubject():
+            NATS_DRIVER.load()
+            from fairlane.infrastructure.brokers.jetstream.outgoing import JetStreamPublisher
+
+            return JetStreamPublisher(destination)
+        case RabbitExchange():
+            RABBITMQ_DRIVER.load()
+            from fairlane.infrastructure.brokers.rabbitmq.outgoing import RabbitPublisher
+
+            return RabbitPublisher(destination)
         case _:
             raise _unknown(destination)
 
