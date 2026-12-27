@@ -284,13 +284,14 @@ function note(job) {
     const says = job.error_code && job.error.split(":")[0] !== job.error_code;
     const code = says && html`<code>${job.error_code}</code>`;
     return html`${code}
-      <span class="error">${job.error}</span>`;
+      <span class="error">${job.error}</span>
+      ${job.error_hidden && html`<span class="step">Hidden</span>`}`;
   }
   return html`<code>${job.id.slice(0, 8)}</code>`;
 }
 
-/** @param {{ percent: number | null, text: string | null }} progress */
-export const progress = ({ percent, text }) => html`
+/** @param {{ percent: number | null, text: string | null, text_hidden?: boolean }} progress */
+export const progress = ({ percent, text, text_hidden }) => html`
   <span class="progress">
     ${
       percent !== null &&
@@ -298,6 +299,7 @@ export const progress = ({ percent, text }) => html`
         <span class="percent">${percent}%</span>`
     }
     ${text && html`<span class="step">${text}</span>`}
+    ${text_hidden && html`<span class="step">Hidden</span>`}
   </span>
 `;
 

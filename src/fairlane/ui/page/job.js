@@ -20,6 +20,7 @@ export function jobView({ job, history, explanation, content, actions, now, mess
       )}
       ${job.progress && html`<div class="big-progress ${standing(job)}">${progress(job.progress)}</div>`}
       ${job.error && html`<p class="error ${job.state}">${job.error}</p>`}
+      ${job.error_hidden && html`<p class="error ${job.state}">Hidden</p>`}
       ${explanation && html`<p class="explains">${explanation.summary}</p>`}
       ${buttons(job, actions)} ${course(job)}
       <dl>
@@ -187,6 +188,7 @@ function timeline(history, now) {
               ${at(entry.at, "ago", now)}
             </p>
             ${entry.note && html`<p class="note">${entry.note}</p>`}
+            ${entry.note_hidden && html`<p class="note">Hidden</p>`}
             <p class="by">
               ${entry.actor}${
                 entry.started_at &&

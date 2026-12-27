@@ -23,8 +23,9 @@
  * @property {string} due_at
  * @property {string | null} started_at
  * @property {string | null} finished_at
- * @property {{ percent: number | null, text: string | null } | null} progress
+ * @property {{ percent: number | null, text: string | null, text_hidden?: boolean } | null} progress
  * @property {string | null} error
+ * @property {boolean} [error_hidden] The text of the error is hidden. The type stays in ``error``.
  * @property {string | null} error_code Null for an error from before 0.2.0.
  */
 
@@ -35,6 +36,7 @@
  * @property {number} attempt
  * @property {string} actor
  * @property {string | null} note
+ * @property {boolean} [note_hidden] The text of the error is hidden. The type stays in ``note``.
  * @property {string | null} started_at
  */
 

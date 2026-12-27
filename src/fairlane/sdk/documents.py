@@ -4,9 +4,9 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
-from fairlane.domain.jobs.entities import HistoryEntry, Job
+from fairlane.domain.jobs.entities import HistoryEntry, Job, JobEvent
 from fairlane.domain.schedules.entities import StoredSchedule
 from fairlane.domain.scheduling.capacity import Capacity
 from fairlane.domain.scheduling.explain import Explanation
@@ -15,11 +15,21 @@ from fairlane.domain.workers import StoredWorker
 
 type Document = Mapping[str, Any]
 
+_ENDED_ATTEMPT: Final = frozenset(
+    {JobEvent.RETRYING, JobEvent.FAILED, JobEvent.UNCERTAIN, JobEvent.RELEASED}
+)
+"""History events whose note is the error of the attempt, which a handler may have written."""
 
-def job_document(job: Job) -> Document:
-    """Describe a job. ``data_document`` holds what can be private."""
+
+def job_document(job: Job, *, texts: bool = True) -> Document:
+    """Describe a job. ``data_document`` holds what can be private.
+
+    ``texts`` is false when the reader may see the job and not its data. The percent, the type of
+    the error and its code stay. The text of the progress and of the error is left out, and the
+    document says that they are hidden.
+    """
     submission = job.submission
-    return {
+    document: dict[str, Any] = {
         "id": job.id,
         "sequence": job.sequence,
         "tenant": submission.tenant,
@@ -42,10 +52,34 @@ def job_document(job: Job) -> Document:
         "due_at": _time(job.due_at),
         "started_at": _time(job.started_at),
         "finished_at": _time(job.finished_at),
-        "progress": None if job.progress is None else asdict(job.progress),
-        "error": job.outcome.error,
+        "progress": _progress(job, texts=texts),
+        "error": shown_error(job.outcome.error, texts=texts),
         "error_code": job.outcome.error_code,
     }
+    if not texts and _has_text(job.outcome.error):
+        document["error_hidden"] = True
+    return document
+
+
+def shown_error(error: str | None, *, texts: bool) -> str | None:
+    """Return the error as a reader may see it: the whole text, or only its type."""
+    if error is None or texts or not _has_text(error):
+        return error
+    return error.partition(":")[0]
+
+
+def _progress(job: Job, *, texts: bool) -> dict[str, Any] | None:
+    if job.progress is None:
+        return None
+    document = asdict(job.progress)
+    if texts or not document["text"]:
+        return document
+    return {"percent": document["percent"], "text": None, "text_hidden": True}
+
+
+def _has_text(error: str | None) -> bool:
+    """Whether a stored error holds a message after its type."""
+    return error is not None and bool(error.partition(":")[2])
 
 
 def data_document(job: Job, history: Sequence[HistoryEntry]) -> Document:
@@ -72,17 +106,25 @@ def explanation_document(explanation: Explanation) -> Document:
     }
 
 
-def history_document(entry: HistoryEntry) -> Document:
+def history_document(entry: HistoryEntry, *, texts: bool = True) -> Document:
     """Describe an entry without the message of its error, which ``data_document`` holds."""
-    return {
+    note = entry.note
+    hidden = False
+    if not texts and entry.event in _ENDED_ATTEMPT and _has_text(note):
+        note = shown_error(note, texts=False)
+        hidden = True
+    document: dict[str, Any] = {
         "at": _time(entry.at),
         "event": entry.event.value,
         "attempt": entry.attempt,
         "generation": entry.generation,
         "actor": entry.actor,
-        "note": entry.note,
+        "note": note,
         "started_at": _time(entry.started_at),
     }
+    if hidden:
+        document["note_hidden"] = True
+    return document
 
 
 def schedule_document(stored: StoredSchedule) -> Document:

@@ -18,9 +18,8 @@ class Action(StrEnum):
     VIEW = "view"
     """See jobs with their errors, progress and history, schedules, workers and counts."""
     VIEW_DATA = "view_data"
-    """See what a job was given, what it returned and the kept messages of its errors.
-
-    The text of a ``JobFailedError`` and of the progress is for everybody who may ``view``.
+    """See what a job was given, what it returned, the kept messages of its errors, and the
+    texts a handler wrote in the progress and in a ``JobFailedError``.
     """
     RETRY = "retry"
     """Give a failed job new attempts."""

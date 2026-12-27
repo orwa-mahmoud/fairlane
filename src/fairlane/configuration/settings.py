@@ -114,7 +114,8 @@ class Settings:
 
     It may hold private data, so it is shown like payloads and results: with ``--content``, and on
     the admin page to those who may ``view_data``. Without it only the type of an error is stored,
-    and the text of the errors that are meant for operators, such as ``JobFailedError``.
+    and the text of the errors that are meant for operators, such as ``JobFailedError``. Those
+    texts are hidden on the admin page together with the other data of a job.
     """
 
     def __post_init__(self) -> None:

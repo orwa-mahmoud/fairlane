@@ -12,7 +12,7 @@ from typing import Final
 
 from fairlane.domain.jobs.entities import ALL, Job, JobState, Resolution
 from fairlane.domain.jobs.policies import SETTLED
-from fairlane.domain.jobs.ports import JobSort
+from fairlane.domain.jobs.ports import JOBS_ORDERED, LARGEST_PAGE, JobSort
 from fairlane.domain.jobs.retention import Retention
 from fairlane.domain.schedules.entities import StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence, preview
@@ -36,6 +36,7 @@ from fairlane.sdk.documents import (
     history_document,
     job_document,
     schedule_document,
+    shown_error,
     worker_document,
 )
 from fairlane.ui.access import EVERYONE, Access, Action, Whose
@@ -136,20 +137,21 @@ async def follow_changes(call: Call) -> Stream:
 async def list_jobs(call: Call) -> Document:
     limit = call.query.number("limit") or JOBS_ON_A_PAGE
     jobs, more = await _wanted_jobs(call, limit)
-    return {"jobs": [job_document(job) for job in jobs], "next_before": more}
+    return {"jobs": await _shown_jobs(call, jobs), "next_before": more}
 
 
 async def show_page(call: Call) -> Document:
     """Send one numbered page of the list, in the order that the user chose."""
     whose, query = call.query.whose(), call.query
     await call.access.require(Action.VIEW, whose)
+    error = query.text("error")
     page = await call.client.page(
         query.number("page") or 1,
         tenant=whose.tenant,
         owner=query.owner(),
         states=query.members("state", JobState),
         kind=query.text("kind"),
-        error=query.text("error"),
+        error=error,
         error_code=query.text("error_code"),
         job_id=query.text("id"),
         since=query.moment("since"),
@@ -158,10 +160,17 @@ async def show_page(call: Call) -> Document:
         descending=query.member("order", Direction.DESC) is Direction.DESC,
         limit=query.number("limit") or JOBS_ON_A_PAGE,
     )
+    jobs = list(page.jobs)
+    total, more = page.total, page.more
+    if error is not None:
+        shown = [job for job in jobs if await _shown_error_starts(call, job, error)]
+        if len(shown) != len(jobs) or await call.access.user(Action.VIEW_DATA, whose) is None:
+            total, more = await _count_shown_errors(call, error)
+        jobs = shown
     return {
-        "jobs": [job_document(job) for job in page.jobs],
-        "total": page.total,
-        "more": page.more,
+        "jobs": await _shown_jobs(call, jobs),
+        "total": total,
+        "more": more,
         "searched_to": page.searched_to and page.searched_to.isoformat(),
     }
 
@@ -169,8 +178,9 @@ async def show_page(call: Call) -> Document:
 async def show_reasons(call: Call) -> Document:
     """Put the newest jobs of a list together by the reason why they failed."""
     jobs, more = await _wanted_jobs(call, JOBS_WITH_REASONS)
+    visible = [await _job_as_shown(call, job) for job in jobs]
     found = [
-        {**asdict(reason), "newest_at": reason.newest_at.isoformat()} for reason in reasons(jobs)
+        {**asdict(reason), "newest_at": reason.newest_at.isoformat()} for reason in reasons(visible)
     ]
     return {"reasons": found[:REASONS], "looked_at": len(jobs), "more": more is not None}
 
@@ -205,9 +215,10 @@ async def show_job(call: Call) -> Document:
     job = await _visible_job(call)
     tenant = job.submission.tenant
     history = await call.client.history(job.id, tenant=tenant)
+    texts = await _shows_texts(call, job)
     return {
-        "job": job_document(job),
-        "history": [history_document(entry) for entry in history],
+        "job": job_document(job, texts=texts),
+        "history": [history_document(entry, texts=texts) for entry in history],
         "explanation": await _explanation(call, job),
         "actions": await call.access.allowed(JOB_ACTIONS, Whose.stored(job.submission)),
     }
@@ -225,7 +236,8 @@ async def retry_job(call: Call) -> Document:
     job = await _visible_job(call)
     user = await call.access.require(Action.RETRY, Whose.stored(job.submission))
     _require_unchanged(job, generation)
-    return {"job": job_document(await call.client.retry(job, actor=user, reason=reason))}
+    retried = await call.client.retry(job, actor=user, reason=reason)
+    return {"job": await _shown_job(call, retried)}
 
 
 async def retry_jobs(call: Call) -> Document:
@@ -286,7 +298,7 @@ async def cancel_job(call: Call) -> Document:
     cancelled = await call.client.cancel(
         job.id, tenant=job.submission.tenant, actor=user, reason=reason
     )
-    return {"job": job_document(cancelled)}
+    return {"job": await _shown_job(call, cancelled)}
 
 
 async def run_job_now(call: Call) -> Document:
@@ -298,7 +310,7 @@ async def run_job_now(call: Call) -> Document:
         job.id, tenant=job.submission.tenant, actor=user, reason=reason
     )
     return {
-        "job": job_document(answer.job),
+        "job": await _shown_job(call, answer.job),
         "changed": answer.changed,
         "summary": answer.summary,
     }
@@ -311,7 +323,7 @@ async def resolve_job(call: Call) -> Document:
     user = await call.access.require(Action.RESOLVE, Whose.stored(job.submission))
     _require_unchanged(job, generation)
     resolved = await call.client.resolve(job, outcome, actor=user, reason=reason)
-    return {"job": job_document(resolved)}
+    return {"job": await _shown_job(call, resolved)}
 
 
 async def list_schedules(call: Call) -> Document:
@@ -450,13 +462,75 @@ async def _wanted_jobs(call: Call, limit: int) -> tuple[Sequence[Job], int | Non
     found: list[Job] = []
     while before - 1 > first:
         after = max(first, before - 1 - JOBS_SEARCHED_AT_ONCE)
-        found += await search(before=before, after=after, limit=limit - len(found))
+        batch = await search(before=before, after=after, limit=limit - len(found))
+        if error is not None:
+            batch = [job for job in batch if await _shown_error_starts(call, job, error)]
+        found += batch
         if len(found) == limit:
             return found, found[-1].sequence
         before = after + 1
         if time.monotonic() >= ends_at:
             break
     return found, before if before - 1 > first else None
+
+
+async def _shows_texts(call: Call, job: Job) -> bool:
+    """Whether this user may see the texts a handler wrote on this job."""
+    return await call.access.user(Action.VIEW_DATA, Whose.stored(job.submission)) is not None
+
+
+async def _shown_job(call: Call, job: Job) -> Document:
+    return job_document(job, texts=await _shows_texts(call, job))
+
+
+async def _shown_jobs(call: Call, jobs: Sequence[Job]) -> list[Document]:
+    return [await _shown_job(call, job) for job in jobs]
+
+
+async def _job_as_shown(call: Call, job: Job) -> Job:
+    """The job with the error a reader may see, so that reasons group by that text."""
+    error = shown_error(job.outcome.error, texts=await _shows_texts(call, job))
+    if error == job.outcome.error:
+        return job
+    return replace(job, outcome=replace(job.outcome, error=error))
+
+
+async def _shown_error_starts(call: Call, job: Job, wanted: str) -> bool:
+    error = shown_error(job.outcome.error, texts=await _shows_texts(call, job))
+    return error is not None and error.startswith(wanted)
+
+
+async def _count_shown_errors(call: Call, error: str) -> tuple[int, bool]:
+    """Count the jobs whose visible error starts with this text, up to the list's limit."""
+    whose, query = call.query.whose(), call.query
+    counted = 0
+    before: int | None = None
+    while counted <= JOBS_ORDERED:
+        wanted = min(LARGEST_PAGE, JOBS_ORDERED + 1 - counted)
+        batch = await call.client.jobs(
+            tenant=whose.tenant,
+            owner=query.owner(),
+            states=query.members("state", JobState),
+            kind=query.text("kind"),
+            error=error,
+            error_code=query.text("error_code"),
+            job_id=query.text("id"),
+            since=query.moment("since"),
+            until=query.moment("until"),
+            before=before,
+            limit=wanted,
+        )
+        if not batch:
+            break
+        for job in batch:
+            if await _shown_error_starts(call, job, error):
+                counted += 1
+                if counted > JOBS_ORDERED:
+                    return JOBS_ORDERED, True
+        before = batch[-1].sequence
+        if len(batch) < wanted:
+            break
+    return counted, False
 
 
 async def _visible_job(call: Call) -> Job:

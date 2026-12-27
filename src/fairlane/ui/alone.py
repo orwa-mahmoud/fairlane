@@ -33,8 +33,9 @@ class Admin:
     name: str
     password: str = field(repr=False)
     sees_data: bool = True
-    """Whether the server ever sends what jobs were given, what they returned and the kept
-    messages of their errors."""
+    """Whether the server ever sends what jobs were given, what they returned, the kept
+    messages of their errors, and the texts a handler wrote in the progress and in a
+    ``JobFailedError``."""
 
     def __post_init__(self) -> None:
         if not self.password:

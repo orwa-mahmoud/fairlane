@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 import pytest
 
 from fairlane import ALL, Client, Job, JobState
-from fairlane.domain.jobs.entities import All
+from fairlane.domain.jobs.entities import All, Progress
 from fairlane.domain.jobs.ports import Settlement
 from fairlane.errors import ConfigurationError, StoreBusyError
 from fairlane.ui import Action, Guard, Request, api, fairlane_ui
@@ -24,6 +24,7 @@ type Whose = str | All | None
 type Asked = tuple[Action, Whose, Whose]
 
 PRIVATE = "a private text"
+HANDLER = "handler-wrote-this-unique-text"
 TIMES = {"rule": "0 14 * * *", "zone": "UTC"}
 
 
@@ -416,6 +417,81 @@ async def test_message_of_an_error_cannot_be_guessed_through_the_search(client: 
     assert (await browser.get("/api/jobs", error=PRIVATE)).document["jobs"] == []
 
 
+async def test_hidden_data_leaves_handler_texts_out_of_every_answer(client: Client) -> None:
+    """A unique progress text and JobFailedError text must not appear in any answer."""
+    running = await client.enqueue(reply, Message("a"))
+    claimed = await claim_one(client.store, running.job_id, owner="worker", lease_seconds=60)
+    assert claimed is not None
+    await client.store.save_progress([(claimed, Progress(percent=40, text=HANDLER))])
+    failed = await client.enqueue(reply, Message("b"))
+    ended = await claim_one(client.store, failed.job_id, owner="worker", lease_seconds=60)
+    assert ended is not None
+    await settle_one(
+        client.store,
+        ended,
+        Settlement(
+            state=JobState.FAILED,
+            error=f"JobFailedError: {HANDLER}",
+            error_code="CARD_EXPIRED",
+        ),
+    )
+    failed_job_now = await client.get(failed.job_id)
+    assert failed_job_now is not None
+    named = {"id": failed.job_id}
+    browser = Browser(client, Rules(lambda action, *_: action is not Action.VIEW_DATA))
+    answers = [
+        await browser.get("/api/jobs", all_tenants="true"),
+        await browser.get("/api/jobs/page"),
+        await browser.get("/api/jobs", error=HANDLER),
+        await browser.get("/api/jobs/page", error=HANDLER),
+        await browser.get("/api/reasons"),
+        await browser.get("/api/job", id=running.job_id),
+        await browser.get("/api/job", **named),
+        await browser.get("/api/job/data", **named),
+        await browser.post("/api/job/retry", {"generation": failed_job_now.generation}, **named),
+        await browser.post(
+            "/api/jobs/retry",
+            {
+                "jobs": [
+                    {
+                        "id": failed.job_id,
+                        "tenant": None,
+                        "generation": failed_job_now.generation,
+                    }
+                ]
+            },
+        ),
+        await browser.post("/api/job/cancel", id=running.job_id),
+        await browser.get("/api/actions", all_tenants="true"),
+        await browser.get("/api/counts"),
+        await browser.get("/api/activity"),
+        await browser.get("/api/workers"),
+        await browser.get("/api/schedules"),
+    ]
+    leaked = [answer.text for answer in answers if HANDLER in answer.text]
+    assert leaked == []
+    listed = {job["id"]: job for job in answers[0].document["jobs"]}
+    assert listed[running.job_id]["progress"]["percent"] == 40
+    assert listed[running.job_id]["progress"]["text"] is None
+    assert listed[running.job_id]["progress"]["text_hidden"] is True
+    assert listed[failed.job_id]["error"] == "JobFailedError"
+    assert listed[failed.job_id]["error_code"] == "CARD_EXPIRED"
+    assert listed[failed.job_id]["error_hidden"] is True
+    shown = answers[6].document
+    assert shown["job"]["error"] == "JobFailedError"
+    assert shown["history"][-1]["note"] == "JobFailedError"
+    assert shown["history"][-1]["note_hidden"] is True
+    reasons = answers[4].document["reasons"]
+    assert reasons[0]["error"] == "JobFailedError"
+    assert (await browser.get("/api/jobs", error="JobFailedError")).document["jobs"]
+    seen = await Browser(client, Rules(everything)).get("/api/job", **named)
+    assert HANDLER in seen.text
+    progress = await Browser(client, Rules(everything)).get("/api/job", id=running.job_id)
+    assert HANDLER in progress.text
+    assert "text_hidden" not in progress.document["job"]["progress"]
+    assert "error_hidden" not in seen.document["job"]
+
+
 async def test_user_who_may_only_look_repairs_nothing(client: Client) -> None:
     failed = await failed_job(client)
     uncertain = await failed_job(client, state=JobState.UNCERTAIN)
@@ -528,10 +604,24 @@ async def test_guard_of_a_project_without_tenants_and_owners(client: Client) -> 
     guard = Rules(everything)
     browser = Browser(client, guard)
     await browser.get("/api/jobs", all_tenants="true")
-    assert guard.asked == [(Action.VIEW, ALL, ALL)]
+    assert guard.asked == [(Action.VIEW, ALL, ALL), (Action.VIEW_DATA, None, None)]
     guard.asked.clear()
     await browser.post("/api/job/cancel", id=submitted.job_id)
-    assert guard.asked == [(Action.VIEW, None, None), (Action.CANCEL, None, None)]
+    assert guard.asked == [
+        (Action.VIEW, None, None),
+        (Action.CANCEL, None, None),
+        (Action.VIEW_DATA, None, None),
+    ]
+
+
+async def test_list_asks_view_data_once_for_jobs_of_the_same_tenant_and_owner(
+    client: Client,
+) -> None:
+    await client.enqueue(reply, Message("a"), tenant="acme", owner="u1")
+    await client.enqueue(reply, Message("b"), tenant="acme", owner="u1")
+    guard = Rules(everything)
+    await Browser(client, guard).get("/api/jobs", tenant="acme", owner="u1")
+    assert guard.asked.count((Action.VIEW_DATA, "acme", "u1")) == 1
 
 
 @pytest.mark.parametrize(
