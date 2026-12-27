@@ -14,7 +14,8 @@ from fairlane.brokers import JetStreamConsumer
 from fairlane.errors import ConfigurationError
 from support.bridges import carrying, order, replies, stored
 from support.brokers import open_queue
-from support.brokers.jetstream.incoming import JetStreamQueue, connected
+from support.brokers.jetstream.incoming import JetStreamQueue
+from support.brokers.jetstream.server import connected
 from support.jobs import registry
 from support.workers import running, until
 

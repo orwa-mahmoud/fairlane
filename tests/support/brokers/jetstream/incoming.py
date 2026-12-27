@@ -1,18 +1,22 @@
 """A stream of its own on a NATS server."""
 
 from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from typing import override
-from urllib.parse import urlparse, urlunparse
 from uuid import uuid4
 
-import nats
-from nats.aio.client import Client
 from nats.js import api
 from nats.js.errors import NotFoundError
 
 from fairlane.brokers import JetStreamConsumer, Nats
 from support.brokers import QueueUnderTest
+from support.brokers.jetstream.server import (
+    add_stream,
+    connected,
+    delete_stream,
+    host_and_port,
+    through,
+)
 from support.proxy import Proxy, proxy_to
 
 
@@ -33,7 +37,7 @@ class JetStreamQueue(QueueUnderTest):
         self.consumer = consumer
         self.prefix = prefix
         self.queue: JetStreamConsumer = JetStreamConsumer(
-            server=Nats(servers=[_through(url, proxy.port)]),
+            server=Nats(servers=[through(url, proxy.port)]),
             stream=stream,
             name=consumer,
             create_for=[prefix, f"{prefix}.>"],
@@ -83,44 +87,15 @@ class JetStreamQueue(QueueUnderTest):
 
 
 @asynccontextmanager
-async def connected(url: str) -> AsyncIterator[Client]:
-    """Open a NATS connection for the length of a block, then close it."""
-    client = await nats.connect(url, allow_reconnect=False)
-    try:
-        yield client
-    finally:
-        await client.close()
-
-
-def _through(url: str, port: int) -> str:
-    parsed = urlparse(url)
-    auth = ""
-    if parsed.username is not None:
-        password = "" if parsed.password is None else f":{parsed.password}"
-        auth = f"{parsed.username}{password}@"
-    return urlunparse(parsed._replace(netloc=f"{auth}127.0.0.1:{port}"))
-
-
-def _direct(url: str) -> tuple[str, int]:
-    parsed = urlparse(url)
-    return parsed.hostname or "127.0.0.1", parsed.port or 4222
-
-
-@asynccontextmanager
 async def opened(url: str) -> AsyncIterator[JetStreamQueue]:
-    host, port = _direct(url)
+    host, port = host_and_port(url)
     token = uuid4().hex
     stream = f"S{token}"
     consumer = f"C{token}"
     prefix = f"s{token}"
     async with connected(url) as client:
-        jetstream = client.jetstream()
-        await jetstream.add_stream(
-            name=stream,
-            subjects=[prefix, f"{prefix}.>"],
-            storage=api.StorageType.MEMORY,
-        )
-        await jetstream.add_consumer(
+        await add_stream(client, stream, [prefix, f"{prefix}.>"])
+        await client.jetstream().add_consumer(
             stream,
             config=api.ConsumerConfig(
                 name=consumer,
@@ -134,5 +109,4 @@ async def opened(url: str) -> AsyncIterator[JetStreamQueue]:
             async with proxy_to(host, port) as proxy:
                 yield JetStreamQueue(url, proxy, stream, consumer, prefix)
         finally:
-            with suppress(NotFoundError):
-                await jetstream.delete_stream(stream)
+            await delete_stream(client, stream)

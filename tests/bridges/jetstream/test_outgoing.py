@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from uuid import uuid4
 
 import pytest
@@ -21,14 +21,14 @@ from fairlane import (
     Publish,
     Route,
 )
-from fairlane.brokers import JetStreamSubject, MemoryBroker, MemoryQueue
-from fairlane.domain.bridges.brokers import Delivery, OutgoingEvent
+from fairlane.brokers import JetStreamConsumer, JetStreamSubject
+from fairlane.domain.bridges.brokers import OutgoingEvent
 from fairlane.errors import BrokerError
-from fairlane.infrastructure.brokers.jetstream.connection import connect
 from fairlane.infrastructure.brokers.jetstream.outgoing import JetStreamPublisher
 from support.bridges import carrying, publishing, stored
 from support.brokers import open_destination
-from support.brokers.jetstream.outgoing import Destination, direct
+from support.brokers.jetstream.outgoing import Destination
+from support.brokers.jetstream.server import add_stream, connected, delete_stream, settings
 from support.workers import finished, running, until
 
 jobs = JobRegistry()
@@ -47,6 +47,7 @@ async def invoice(context: JobContext, payload: Invoice) -> None: ...
 class _Held:
     destination: JetStreamSubject
     stream: str
+    prefix: str
 
 
 @pytest_asyncio.fixture
@@ -82,23 +83,24 @@ async def _stream(
 ) -> AsyncIterator[_Held]:
     prefix = prefix or f"e{uuid4().hex}"
     stream = f"E{uuid4().hex}"
-    keeper = await connect(direct(topic.url))
-    try:
-        await keeper.jsm().add_stream(
-            name=stream,
-            subjects=list(subjects) if subjects is not None else [f"{prefix}.>"],
-            storage="memory",
+    async with connected(topic.url) as keeper:
+        await add_stream(
+            keeper,
+            stream,
+            list(subjects) if subjects is not None else [f"{prefix}.>"],
             duplicate_window=duplicate_window,
             max_msgs=max_msgs,
             max_msg_size=max_msg_size,
             discard=discard,
         )
-        yield _Held(JetStreamSubject(server=topic.destination.server, prefix=prefix), stream)
-    finally:
         try:
-            await keeper.jsm().delete_stream(stream)
+            yield _Held(
+                JetStreamSubject(server=topic.destination.server, prefix=prefix),
+                stream,
+                prefix,
+            )
         finally:
-            await keeper.close()
+            await delete_stream(keeper, stream)
 
 
 async def test_event_name_that_cannot_be_a_subject_is_refused(topic: Destination) -> None:
@@ -133,29 +135,30 @@ async def test_repeated_id_after_the_window_is_stored_twice_and_makes_one_job(
                 return list(again.confirmed) == ["evt-1"] and len(arrived) == 2
 
             await until(stored_twice, timeout_seconds=5)
-        bodies = await topic.arrived(held.stream)
+        consumer = f"C{uuid4().hex}"
+        intake = Intake(
+            name="events",
+            queue=JetStreamConsumer(
+                server=settings(topic.url),
+                stream=held.stream,
+                name=consumer,
+                create_for=[f"{held.prefix}.>"],
+            ),
+            routes=[
+                Route(
+                    source="billing",
+                    event="invoice.succeeded",
+                    job=jobs.kind("invoice", 1),
+                    tenants=["acme"],
+                )
+            ],
+        )
+        async with carrying(client, Bridge(intakes=[intake])):
 
-    broker = MemoryBroker()
-    for stored_body in bodies:
-        broker.put("events", stored_body)
-    route = Route(
-        source="billing",
-        event="invoice.succeeded",
-        job=jobs.kind("invoice", 1),
-        tenants=["acme"],
-    )
-    intake = Intake(
-        name="events",
-        queue=MemoryQueue(broker=broker, name="events"),
-        routes=[route],
-        read=_invoice,
-    )
-    async with carrying(client, Bridge(intakes=[intake])):
+            async def one_job() -> bool:
+                return len(await stored(client)) == 1
 
-        async def taken() -> bool:
-            return broker.kept("events") == 0
-
-        await until(taken)
+            await until(one_job)
     found = await stored(client)
     assert len(found) == 1
     assert found[0].submission.idempotency_key == "billing/evt-1"
@@ -218,8 +221,3 @@ async def test_one_refused_event_does_not_hide_the_stored_ones(topic: Destinatio
             )
         assert list(report.confirmed) == ["evt-1"]
         assert "evt-2" in report.refused
-
-
-def _invoice(delivery: Delivery) -> Envelope:
-    envelope = Envelope.from_json(delivery.body)
-    return replace(envelope, data={"number": 7})
