@@ -221,6 +221,13 @@ def test_time_without_a_zone_is_refused_by_the_name_of_its_field() -> None:
         Codec(Reply).encode(reply, max_bytes=LIMIT)
 
 
+def test_time_without_a_zone_is_refused_when_it_is_read() -> None:
+    text = Codec(Reply).encode(REPLY, max_bytes=LIMIT)
+    naive = text.replace(REPLY.sent_at.isoformat(), "2026-01-01T00:00:00")
+    with pytest.raises(InvalidPayloadError, match=r"value\.sent_at .* time zone"):
+        Codec(Reply).decode(naive)
+
+
 @pytest.mark.parametrize(("hint", "named"), [(object, "object"), (Literal[b"raw"], "raw")])
 def test_unsupported_payload_type_fails_at_registration(hint: Any, named: str) -> None:
     unsafe = make_dataclass("Unsafe", [("content", hint)])

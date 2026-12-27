@@ -178,6 +178,26 @@ def _write_instant(value: datetime, path: str) -> str:
     return value.isoformat()
 
 
+def _instant() -> _Shape:
+    def encode(value: Any, path: str) -> str:
+        if type(value) is not datetime:
+            raise _wrong_type(path, "a time", value)
+        return _write_instant(value, path)
+
+    def decode(value: Any, path: str) -> datetime:
+        if type(value) is not str:
+            raise _wrong(path, "a time")
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError as exc:
+            raise _wrong(path, "a time") from exc
+        if parsed.utcoffset() is None:
+            raise _wrong(path, "a time with a time zone")
+        return parsed
+
+    return _Shape(encode, decode)
+
+
 _SCALARS: dict[Any, _Shape] = {
     None: _exact(NoneType, "null"),
     NoneType: _exact(NoneType, "null"),
@@ -185,7 +205,7 @@ _SCALARS: dict[Any, _Shape] = {
     int: _exact(int, "a whole number"),
     bool: _exact(bool, "true or false"),
     float: _Shape(_finite, _finite),
-    datetime: _parsed(datetime, _write_instant, datetime.fromisoformat, "a time"),
+    datetime: _instant(),
     date: _parsed(date, _plain, date.fromisoformat, "a date"),
     UUID: _parsed(UUID, lambda value, _: UUID.__str__(value), UUID, "a UUID", accepts=_is_uuid),
     Decimal: _parsed(Decimal, _plain, Decimal, "a decimal number"),
