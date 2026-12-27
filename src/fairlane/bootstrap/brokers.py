@@ -7,6 +7,7 @@ from fairlane.domain.bridges.brokers import (
     Queue,
 )
 from fairlane.errors import ConfigurationError
+from fairlane.infrastructure.brokers.jetstream.settings import JetStreamConsumer
 from fairlane.infrastructure.brokers.memory.settings import MemoryQueue, MemoryTopic
 
 
@@ -17,6 +18,12 @@ def open_queue(queue: Queue) -> IncomingMessages:
             from fairlane.infrastructure.brokers.memory.incoming import MemoryMessages
 
             return MemoryMessages(queue)
+        case JetStreamConsumer():
+            from fairlane.bootstrap.backends import NATS_DRIVER
+            from fairlane.infrastructure.brokers.jetstream.incoming import JetStreamMessages
+
+            NATS_DRIVER.load()
+            return JetStreamMessages(queue)
         case _:
             raise _unknown(queue)
 
