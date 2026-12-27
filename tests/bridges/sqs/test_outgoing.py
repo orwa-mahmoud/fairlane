@@ -12,13 +12,12 @@ import pytest_asyncio
 from botocore.exceptions import ClientError
 
 from fairlane.brokers import Sqs, SqsQueue
-from fairlane.domain.bridges.brokers import Destination, OutgoingEvent
+from fairlane.domain.bridges.brokers import OutgoingEvent
 from fairlane.errors import BrokerError, ConfigurationError
 from fairlane.infrastructure.brokers.sqs import outgoing
 from fairlane.infrastructure.brokers.sqs.connection import MESSAGES_PER_REQUEST as BATCH
 from fairlane.infrastructure.brokers.sqs.outgoing import MESSAGE_BYTES, SqsPublisher
-from support.brokers import DestinationUnderTest
-from support.brokers.sqs.outgoing import opened
+from support.brokers.sqs.outgoing import Destination, opened
 from support.brokers.sqs.server import answering
 
 _QUEUE_BYTES = 1024
@@ -26,13 +25,13 @@ _QUEUE_BYTES = 1024
 
 
 @pytest_asyncio.fixture
-async def topic() -> AsyncIterator[DestinationUnderTest]:
+async def topic() -> AsyncIterator[Destination]:
     async with opened(os.environ["FAIRLANE_TEST_SQS_URL"]) as destination:
         yield destination
 
 
 @asynccontextmanager
-async def _publishing(destination: Destination) -> AsyncIterator[SqsPublisher]:
+async def _publishing(destination: SqsQueue) -> AsyncIterator[SqsPublisher]:
     publisher = SqsPublisher(destination)
     try:
         yield publisher
@@ -59,7 +58,7 @@ def _refused(code: str) -> ClientError:
 
 
 async def test_partial_batch_failure_retries_only_the_failed_entries(
-    topic: DestinationUnderTest, monkeypatch: pytest.MonkeyPatch
+    topic: Destination, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     events = [_event(1), _event(2, order="acme/account-2")]
     held = events[0].id
@@ -95,7 +94,7 @@ async def test_partial_batch_failure_retries_only_the_failed_entries(
 
 
 async def test_an_event_too_large_for_the_queue_is_refused_and_the_rest_are_sent(
-    topic: DestinationUnderTest, monkeypatch: pytest.MonkeyPatch
+    topic: Destination, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     small = _event(1)
     large = _event(2, order="acme/account-2", body=b"L" * (_QUEUE_BYTES + 1))
@@ -119,7 +118,7 @@ async def test_an_event_too_large_for_the_queue_is_refused_and_the_rest_are_sent
 
 
 async def test_events_that_sqs_took_stay_confirmed_when_another_request_hangs(
-    topic: DestinationUnderTest, monkeypatch: pytest.MonkeyPatch
+    topic: Destination, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(outgoing, "PUBLISH_SECONDS", 1.0)
     events = [_event(number, order=f"acme/{number}") for number in range(BATCH + 1)]
@@ -137,7 +136,7 @@ async def test_events_that_sqs_took_stay_confirmed_when_another_request_hangs(
 
 
 async def test_an_event_too_large_for_sqs_is_refused_without_asking(
-    topic: DestinationUnderTest,
+    topic: Destination,
 ) -> None:
     huge = _event(1, body=b"x" * (MESSAGE_BYTES + 1))
     sibling = _event(2, order="acme/account-2")
@@ -149,7 +148,7 @@ async def test_an_event_too_large_for_sqs_is_refused_without_asking(
 
 
 async def test_characters_sqs_refuses_set_that_event_aside_and_send_the_rest(
-    topic: DestinationUnderTest,
+    topic: Destination,
 ) -> None:
     bad = _event(1, body=b'{"n":1}\x00')
     good = _event(2, order="acme/account-2")
@@ -161,7 +160,7 @@ async def test_characters_sqs_refuses_set_that_event_aside_and_send_the_rest(
 
 
 async def test_two_long_orders_keep_different_fifo_groups(
-    topic: DestinationUnderTest, monkeypatch: pytest.MonkeyPatch
+    topic: Destination, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     shared = "a" * 128
     first = _event(1, order=shared + "-one")
@@ -202,7 +201,7 @@ async def test_a_standard_queue_receives_published_events(
 
 
 async def test_a_missing_queue_says_what_to_check_without_the_address(
-    topic: DestinationUnderTest,
+    topic: Destination,
 ) -> None:
     destination = topic.destination
     missing = SqsQueue(service=destination.service, url=destination.url + "-missing")
@@ -225,7 +224,7 @@ async def test_an_endpoint_that_cannot_be_read_is_a_configuration_error() -> Non
 
 
 async def test_missing_credentials_say_where_they_are_looked_for(
-    topic: DestinationUnderTest, monkeypatch: pytest.MonkeyPatch
+    topic: Destination, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
     monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)

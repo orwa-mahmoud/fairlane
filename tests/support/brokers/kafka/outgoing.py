@@ -17,10 +17,12 @@ from support.brokers.kafka.server import (
     proxied,
 )
 
-__all__ = ["opened", "read_records"]
 
+class Destination(DestinationUnderTest):
+    """A topic that belongs to one test."""
 
-class _Destination(DestinationUnderTest):
+    destination: KafkaTopic
+
     def __init__(self, url: str, servers: list[str], name: str, proxy: KafkaProxy) -> None:
         cluster = Kafka(servers=servers)
         self.destination = KafkaTopic(cluster=cluster, name=name)
@@ -59,11 +61,11 @@ class _Destination(DestinationUnderTest):
 
 
 @asynccontextmanager
-async def opened(url: str) -> AsyncIterator[_Destination]:
+async def opened(url: str) -> AsyncIterator[Destination]:
     name = f"fairlane-{uuid4()}"
     async with proxied(url) as (proxy, servers):
         await create_topic(url, name)
-        destination = _Destination(url, servers, name, proxy)
+        destination = Destination(url, servers, name, proxy)
         try:
             yield destination
         finally:

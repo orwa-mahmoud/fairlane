@@ -1,6 +1,7 @@
 """What only Kafka has to get right when it is told what happened to jobs."""
 
 import asyncio
+from collections.abc import AsyncIterator
 from typing import Any
 from uuid import uuid4
 
@@ -14,8 +15,8 @@ from fairlane.domain.bridges.brokers import OutgoingEvent
 from fairlane.errors import BrokerError
 from fairlane.infrastructure.brokers.kafka.outgoing import KafkaPublisher
 from support.bridges import carrying, stored
-from support.brokers import DestinationUnderTest, open_destination
-from support.brokers.kafka.outgoing import read_records
+from support.brokers import open_destination
+from support.brokers.kafka.outgoing import Destination, read_records
 from support.jobs import reply
 from support.workers import until
 
@@ -65,13 +66,14 @@ class _HoldOneOrder:
 
 
 @pytest_asyncio.fixture
-async def topic(request: pytest.FixtureRequest) -> DestinationUnderTest:
+async def topic(request: pytest.FixtureRequest) -> AsyncIterator[Destination]:
     async with open_destination(request.config.getoption("--broker")) as destination:
+        assert isinstance(destination, Destination)
         yield destination
 
 
 async def test_produce_timeout_retries_with_the_same_id_and_keeps_order(
-    topic: DestinationUnderTest, monkeypatch: pytest.MonkeyPatch
+    topic: Destination, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("fairlane.infrastructure.brokers.kafka.outgoing.PUBLISH_SECONDS", 1.0)
     publisher = KafkaPublisher(topic.destination)
@@ -97,7 +99,7 @@ async def test_produce_timeout_retries_with_the_same_id_and_keeps_order(
 
 
 async def test_one_silent_partition_still_confirms_the_others(
-    topic: DestinationUnderTest, monkeypatch: pytest.MonkeyPatch
+    topic: Destination, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("fairlane.infrastructure.brokers.kafka.outgoing.PUBLISH_SECONDS", 1.0)
     monkeypatch.setattr(
@@ -118,7 +120,7 @@ async def test_one_silent_partition_still_confirms_the_others(
 
 
 async def test_old_schema_with_a_route_becomes_a_job_and_one_without_is_kept(
-    client: Client, topic: DestinationUnderTest
+    client: Client, topic: Destination
 ) -> None:
     publisher = KafkaPublisher(topic.destination)
     current, old = _event(1, schema=1), _event(2, schema=2)
@@ -159,7 +161,7 @@ async def test_old_schema_with_a_route_becomes_a_job_and_one_without_is_kept(
 
 
 async def test_event_too_large_for_the_topic_is_refused_and_neighbours_arrive(
-    topic: DestinationUnderTest,
+    topic: Destination,
 ) -> None:
     small = await topic.make_topic(max_message_bytes=_SMALL_TOPIC_BYTES)
     publisher = KafkaPublisher(small)
@@ -187,7 +189,7 @@ async def test_event_too_large_for_the_topic_is_refused_and_neighbours_arrive(
 
 
 async def test_missing_topic_is_named_and_the_same_publisher_goes_on(
-    topic: DestinationUnderTest,
+    topic: Destination,
 ) -> None:
     missing = KafkaTopic(
         cluster=topic.destination.cluster,
@@ -212,7 +214,7 @@ async def test_missing_topic_is_named_and_the_same_publisher_goes_on(
 
 
 async def test_close_returns_when_the_cluster_does_not_answer(
-    topic: DestinationUnderTest, monkeypatch: pytest.MonkeyPatch
+    topic: Destination, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("fairlane.infrastructure.brokers.kafka.outgoing.PUBLISH_SECONDS", 1.0)
     publisher = KafkaPublisher(topic.destination)

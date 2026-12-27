@@ -8,10 +8,10 @@ import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
 
-from cli.test_commands import Operator
 from fairlane import Client, JobState, Settings
 from support.databases import Database
 from support.jobs import Message, reply
+from support.operator import Operator
 from support.workers import DEADLINE_SECONDS, finished, until
 
 pytestmark = pytest.mark.redis

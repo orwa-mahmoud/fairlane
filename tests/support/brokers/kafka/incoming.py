@@ -23,6 +23,10 @@ from support.workers import until
 
 
 class Queue(QueueUnderTest):
+    """A topic and a consumer group that belong to one test."""
+
+    queue: KafkaSubscription
+
     def __init__(
         self,
         servers: str,
@@ -39,16 +43,15 @@ class Queue(QueueUnderTest):
         self.producer = producer
         self.proxy = proxy
         self.admin = admin
-        self.subscription = KafkaSubscription(
+        self.queue = KafkaSubscription(
             cluster=Kafka(servers=[f"127.0.0.1:{proxy.port}"]),
             topics=[topic],
             group=group,
         )
-        self.queue = self.subscription
 
     def with_group(self, group: str) -> KafkaSubscription:
         """Return the same topics, read by another consumer group."""
-        return replace(self.subscription, group=group)
+        return replace(self.queue, group=group)
 
     @override
     async def put(self, body: bytes, *, order: str | None = None) -> None:

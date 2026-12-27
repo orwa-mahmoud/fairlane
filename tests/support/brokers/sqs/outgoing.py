@@ -12,7 +12,11 @@ from support.brokers.sqs.server import REGION, create_queue, credentials, delete
 from support.proxy import proxy_to
 
 
-class _Destination(DestinationUnderTest):
+class Destination(DestinationUnderTest):
+    """A queue that belongs to one test."""
+
+    destination: SqsQueue
+
     def __init__(self, endpoint: str, queue_url: str, direct: str, proxy: Any) -> None:
         self.destination = SqsQueue(service=Sqs(region=REGION, endpoint=endpoint), url=queue_url)
         self._direct = direct
@@ -51,7 +55,7 @@ class _Destination(DestinationUnderTest):
 
 
 @asynccontextmanager
-async def opened(url: str, *, fifo: bool = True) -> AsyncIterator[DestinationUnderTest]:
+async def opened(url: str, *, fifo: bool = True) -> AsyncIterator[Destination]:
     parsed = urlparse(url)
     if parsed.hostname is None or parsed.port is None:
         raise RuntimeError("The SQS tests need an HTTP URL of the simulator.")
@@ -60,6 +64,6 @@ async def opened(url: str, *, fifo: bool = True) -> AsyncIterator[DestinationUnd
             endpoint = f"http://127.0.0.1:{proxy.port}"
             queue_url = await create_queue(url, fifo=fifo)
             try:
-                yield _Destination(endpoint, queue_url, url, proxy)
+                yield Destination(endpoint, queue_url, url, proxy)
             finally:
                 await delete_queue(url, queue_url)
