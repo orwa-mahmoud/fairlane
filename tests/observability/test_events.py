@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Awaitable
 import pytest
 import pytest_asyncio
 
-from fairlane import Client, JobContext, JobRegistry, JobState, Metrics, Settings, Worker
+from fairlane import Client, ErrorCode, JobContext, JobRegistry, JobState, Metrics, Settings, Worker
 from fairlane.application import observe
 from fairlane.domain.events import AttemptEnded, JobReference, Observer, WorkerEvent, WorkerSampled
 from fairlane.domain.jobs.entities import JobEvent, Lane
@@ -19,7 +19,7 @@ from support.workers import eventually, finished, own, running
 
 @pytest_asyncio.fixture
 async def client(database: Database) -> AsyncIterator[Client]:
-    settings = Settings(poll_seconds=0.02, report_seconds=0.02, lease_seconds=0.3)
+    settings = Settings(poll_seconds=0.02, report_seconds=0.02)
     async with Client.connect(database.url, settings=settings) as connected:
         await connected.migrate()
         yield connected
@@ -37,10 +37,12 @@ def define(seconds: float = 0.0) -> JobRegistry:
     return jobs
 
 
-async def run(client: Client, jobs: JobRegistry, texts: list[str], *observers: Observer) -> None:
-    """Run one job per text to its end with the given observers."""
+async def run(
+    client: Client, jobs: JobRegistry, texts: list[str], *observers: Observer, **changes: float
+) -> None:
+    """Run one job per text to its end with the observers and ``changes`` to the settings."""
     definition = jobs.resolve("send", 1)
-    worker = Worker(client, jobs, settings=own(client), name="w", observers=observers)
+    worker = Worker(client, jobs, settings=own(client, **changes), name="w", observers=observers)
     task = asyncio.create_task(worker.run())
     for text in texts:
         submitted = await client.enqueue(
@@ -48,6 +50,7 @@ async def run(client: Client, jobs: JobRegistry, texts: list[str], *observers: O
         )
         job = await finished(client, submitted.job_id, tenant="private-tenant")
         assert job.state in (JobState.SUCCEEDED, JobState.FAILED)
+        assert job.outcome.error_code != ErrorCode.WORKER_LOST
         assert job.attempts == 1
     worker.stop()
     async with asyncio.timeout(10):
@@ -83,8 +86,7 @@ async def test_job_that_fails_on_being_cancelled_counts_as_cancelled(client: Cli
         except asyncio.CancelledError:
             raise ConnectionError from None
 
-    ordinary = Settings().lease_seconds  # A lease that ends first would be counted instead.
-    async with running(client, jobs, observers=[metrics], lease_seconds=ordinary):
+    async with running(client, jobs, observers=[metrics]):
         submitted = await client.enqueue(send, Message("a"), tenant="acme")
         async with asyncio.timeout(10):
             await started.wait()
@@ -157,7 +159,7 @@ async def test_stalled_exporter_stops_neither_jobs_nor_renewals(
             dropped.append(event.events_dropped)
 
     # Each job lasts longer than a lease, so it succeeds at once only if renewals went on.
-    await run(client, define(seconds=0.5), ["a", "b"], stalled, healthy)
+    await run(client, define(seconds=2), ["a", "b"], stalled, healthy, lease_seconds=1.5)
     release.set()
     assert dropped[-1] > 0
     assert "Events are being dropped" in caplog.text

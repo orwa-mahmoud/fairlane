@@ -107,7 +107,7 @@ asyncio.run(main())
 
 @pytest_asyncio.fixture
 async def client(database: SqliteDatabase) -> AsyncIterator[Client]:
-    settings = Settings(poll_seconds=0.05, lease_seconds=1)
+    settings = Settings(poll_seconds=0.05)
     async with Client.connect(database.url, settings=settings) as connected:
         await connected.migrate()
         yield connected
@@ -190,7 +190,7 @@ async def test_thread_that_outlives_its_job_reaches_no_other(client: Client) -> 
 
 async def test_event_loop_stays_responsive_during_cpu_work(client: Client) -> None:
     """The job outlasts its lease, so it succeeds only if renewals kept running."""
-    async with running(client, jobs, compute_max=1):
+    async with running(client, jobs, compute_max=1, lease_seconds=1):
         submitted = await client.enqueue(spin, Order(1500), tenant="acme")
         longest_pause = 0.0
         job = None

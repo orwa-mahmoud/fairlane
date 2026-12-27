@@ -45,7 +45,7 @@ type Handler = Callable[[JobContext], Awaitable[None]]
 async def client(database: Database) -> AsyncIterator[Client]:
     # The outages below lock a SQLite file. A server needs longer than that to accept a login.
     wait = 0.05 if isinstance(database, SqliteDatabase) else 5
-    settings = Settings(poll_seconds=0.02, lease_seconds=0.5, database_wait_seconds=wait)
+    settings = Settings(poll_seconds=0.02, database_wait_seconds=wait)
     async with Client.connect(database.url, settings=settings) as connected:
         await connected.migrate()
         yield connected
@@ -719,7 +719,7 @@ async def test_work_that_ended_is_not_repeated_when_its_worker_stops_during_an_o
 
     monkeypatch.setattr(client.store, "settle", refuse)
     submitted = await client.enqueue(define(jobs, handler), Message("a"), tenant="acme")
-    worker = Worker(client, jobs, settings=own(client, lease_seconds=30.0))
+    worker = Worker(client, jobs, settings=own(client))
     run = asyncio.create_task(worker.run())
     await eventually(lambda: refusals > 1)
     run.cancel()  # As the end of the drain time does.
@@ -749,7 +749,7 @@ async def test_worker_stops_a_job_it_can_no_longer_prove_it_owns(
                 stopped.append(context.attempt)
 
     task = define(jobs, handler)
-    async with running(client, jobs):
+    async with running(client, jobs, lease_seconds=0.5):
         submitted = await client.enqueue(task, Message("a"), tenant="acme")
         await eventually(lambda: attempts == [1])
         blocker = sqlite3.connect(database.path, isolation_level=None)

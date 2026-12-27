@@ -7,7 +7,16 @@ from collections.abc import AsyncIterator
 import pytest
 import pytest_asyncio
 
-from fairlane import Client, JobContext, JobRegistry, Metrics, OpenTelemetry, Settings, Worker
+from fairlane import (
+    Client,
+    ErrorCode,
+    JobContext,
+    JobRegistry,
+    Metrics,
+    OpenTelemetry,
+    Settings,
+    Worker,
+)
 from fairlane.application import observe
 from fairlane.domain.events import (
     AttemptEnded,
@@ -37,7 +46,7 @@ PARENT_SPAN = 0xB7AD6B7169203331
 
 @pytest_asyncio.fixture
 async def client(database: Database) -> AsyncIterator[Client]:
-    settings = Settings(poll_seconds=0.02, report_seconds=0.02, lease_seconds=0.3)
+    settings = Settings(poll_seconds=0.02, report_seconds=0.02)
     async with Client.connect(database.url, settings=settings) as connected:
         await connected.migrate()
         yield connected
@@ -66,7 +75,13 @@ def job(
     )
 
 
-async def run(client: Client, texts: list[str], *observers: Observer, seconds: float = 0.0) -> None:
+async def run(
+    client: Client,
+    texts: list[str],
+    *observers: Observer,
+    seconds: float = 0.0,
+    **changes: float,
+) -> None:
     jobs = JobRegistry()
 
     @jobs.job("send", Message, max_attempts=1)
@@ -76,7 +91,7 @@ async def run(client: Client, texts: list[str], *observers: Observer, seconds: f
             raise RuntimeError("secret-error-text")
 
     definition = jobs.resolve("send", 1)
-    worker = Worker(client, jobs, settings=own(client), name="w", observers=observers)
+    worker = Worker(client, jobs, settings=own(client, **changes), name="w", observers=observers)
     task = asyncio.create_task(worker.run())
     for text in texts:
         submitted = await client.enqueue(
@@ -86,7 +101,8 @@ async def run(client: Client, texts: list[str], *observers: Observer, seconds: f
             owner="private-owner",
             correlation_id="request-7",
         )
-        await finished(client, submitted.job_id, tenant="private-tenant")
+        job = await finished(client, submitted.job_id, tenant="private-tenant")
+        assert job.outcome.error_code != ErrorCode.WORKER_LOST
     worker.stop()
     async with asyncio.timeout(10):
         await task
@@ -247,7 +263,8 @@ async def test_stalled_exporter_stops_neither_jobs_nor_renewals(
             dropped.append(event.events_dropped)
 
     try:
-        await run(client, ["a", "b"], observer, healthy, seconds=0.5)
+        # Each job lasts longer than a lease, so it ends well only if renewals went on.
+        await run(client, ["a", "b"], observer, healthy, seconds=2, lease_seconds=1.5)
     finally:
         release.set()
     assert dropped[-1] > 0

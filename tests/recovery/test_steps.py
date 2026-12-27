@@ -19,7 +19,7 @@ type Handler = Callable[[JobContext], Awaitable[None]]
 @pytest_asyncio.fixture
 async def client(database: Database) -> AsyncIterator[Client]:
     wait = 0.05 if isinstance(database, SqliteDatabase) else 5
-    settings = Settings(poll_seconds=0.02, lease_seconds=0.5, database_wait_seconds=wait)
+    settings = Settings(poll_seconds=0.02, database_wait_seconds=wait)
     async with Client.connect(database.url, settings=settings) as connected:
         await connected.migrate()
         yield connected
