@@ -1,6 +1,6 @@
 """Opens the adapter that belongs to a broker's settings."""
 
-from fairlane.bootstrap.backends import NATS_DRIVER
+from fairlane.bootstrap.backends import NATS_DRIVER, SQS_DRIVER
 from fairlane.domain.bridges.brokers import (
     Destination,
     EventPublisher,
@@ -37,8 +37,6 @@ def open_destination(destination: Destination) -> EventPublisher:
 
             return MemoryPublisher(destination)
         case SqsQueue():
-            from fairlane.bootstrap.backends import SQS_DRIVER
-
             SQS_DRIVER.load()
             from fairlane.infrastructure.brokers.sqs.outgoing import SqsPublisher
 

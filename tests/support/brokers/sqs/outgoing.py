@@ -60,16 +60,14 @@ class _Destination(DestinationUnderTest):
 
 
 @asynccontextmanager
-async def opened(
-    url: str, *, fifo: bool = True, maximum_message_size: int | None = None
-) -> AsyncIterator[DestinationUnderTest]:
+async def opened(url: str, *, fifo: bool = True) -> AsyncIterator[DestinationUnderTest]:
     parsed = urlparse(url)
     if parsed.hostname is None or parsed.port is None:
         raise RuntimeError("The SQS tests need an HTTP URL of the simulator.")
     with _credentials():
         async with proxy_to(parsed.hostname, parsed.port) as proxy:
             endpoint = f"http://127.0.0.1:{proxy.port}"
-            queue_url = await _queue(url, fifo=fifo, maximum_message_size=maximum_message_size)
+            queue_url = await _queue(url, fifo=fifo)
             try:
                 yield _Destination(endpoint, queue_url, url, proxy)
             finally:
@@ -136,25 +134,15 @@ def _credentials() -> Iterator[None]:
                 os.environ[name] = value
 
 
-async def _queue(endpoint: str, *, fifo: bool, maximum_message_size: int | None = None) -> str:
+async def _queue(endpoint: str, *, fifo: bool) -> str:
     name = f"fairlane-{uuid4().hex}"
     attributes: dict[str, str] = {}
     if fifo:
         name = f"{name}.fifo"
         attributes = {"FifoQueue": "true", "ContentBasedDeduplication": "false"}
-    if maximum_message_size is not None:
-        attributes["MaximumMessageSize"] = str(maximum_message_size)
     async with connect(Sqs(region=_REGION, endpoint=endpoint)) as client:
         created = await client.create_queue(QueueName=name, Attributes=attributes)
         return str(created["QueueUrl"])
-
-
-async def queue_attributes(endpoint: str, queue_url: str) -> dict[str, str]:
-    """Read the attributes the simulator kept for this queue."""
-    async with connect(Sqs(region=_REGION, endpoint=endpoint)) as client:
-        answer = await client.get_queue_attributes(QueueUrl=queue_url, AttributeNames=["All"])
-        found = answer.get("Attributes") or {}
-        return {str(name): str(value) for name, value in found.items()}
 
 
 async def _delete(endpoint: str, queue_url: str) -> None:
