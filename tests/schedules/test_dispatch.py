@@ -319,6 +319,7 @@ async def test_very_many_schedules_due_at_once_wait_for_no_other_look(database: 
     jobs = JobRegistry()
     ran: set[str | None] = set()
     many = 2 * SCHEDULES_PER_ROUND + 1
+    next_look = 60.0
 
     @jobs.job("tick", Message)
     async def tick(context: JobContext, payload: Message) -> None:
@@ -327,7 +328,9 @@ async def test_very_many_schedules_due_at_once_wait_for_no_other_look(database: 
     ahead = timedelta()
 
     async with Client.connect(
-        database.url, settings=Settings(poll_seconds=60), clock=lambda: datetime.now(UTC) + ahead
+        database.url,
+        settings=Settings(poll_seconds=next_look),
+        clock=lambda: datetime.now(UTC) + ahead,
     ) as client:
         await client.migrate()
         for number in range(many):
@@ -336,7 +339,7 @@ async def test_very_many_schedules_due_at_once_wait_for_no_other_look(database: 
             )
         ahead = timedelta(days=1)
         async with running(client, jobs):
-            await eventually(lambda: len(ran) == many)
+            await eventually(lambda: len(ran) == many, timeout_seconds=next_look / 2)
 
 
 def test_schedule_cannot_carry_a_due_time() -> None:

@@ -42,9 +42,11 @@ async def running(
             await task
 
 
-async def eventually(condition: Callable[[], bool]) -> None:
+async def eventually(
+    condition: Callable[[], bool], *, timeout_seconds: float = DEADLINE_SECONDS
+) -> None:
     """Wait for something another task is about to make true."""
-    async with asyncio.timeout(DEADLINE_SECONDS):
+    async with asyncio.timeout(timeout_seconds):
         while True:
             if condition():
                 return
