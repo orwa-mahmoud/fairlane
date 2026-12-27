@@ -104,9 +104,11 @@ async def test_application_wakes_a_command_line_worker_with_the_same_namespace(
         await _stop(process)
 
 
+@pytest.mark.engine("sqlite", "mysql", "sqlserver")
 async def test_command_line_worker_is_not_woken_by_another_namespace(
     producer: Client, database: Database, redis_url: str
 ) -> None:
+    """PostgreSQL wakes its workers itself, whatever their Redis namespace."""
     other = f"other-{uuid4().hex}"
     process = await _started_worker(
         _command_line_worker(database, redis_url, other), producer, redis_url, other
