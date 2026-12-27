@@ -11,7 +11,6 @@ from fairlane.errors import ConfigurationError
 from fairlane.infrastructure.brokers.jetstream.settings import JetStreamConsumer, JetStreamSubject
 from fairlane.infrastructure.brokers.kafka.settings import KafkaSubscription, KafkaTopic
 from fairlane.infrastructure.brokers.memory.settings import MemoryQueue, MemoryTopic
-from fairlane.infrastructure.brokers.rabbitmq.settings import RabbitExchange, RabbitQueue
 from fairlane.infrastructure.brokers.sqs.settings import SqsQueue
 
 
@@ -22,21 +21,13 @@ def open_queue(queue: Queue) -> IncomingMessages:
             from fairlane.infrastructure.brokers.memory.incoming import MemoryMessages
 
             return MemoryMessages(queue)
-        case JetStreamConsumer():
-            NATS_DRIVER.load()
-            from fairlane.infrastructure.brokers.jetstream.incoming import JetStreamMessages
+        case SqsQueue():
+            from fairlane.bootstrap.backends import SQS_DRIVER
 
-            return JetStreamMessages(queue)
-        case RabbitQueue():
-            RABBITMQ_DRIVER.load()
-            from fairlane.infrastructure.brokers.rabbitmq.incoming import RabbitMessages
+            SQS_DRIVER.load()
+            from fairlane.infrastructure.brokers.sqs.incoming import SqsMessages
 
-            return RabbitMessages(queue)
-        case KafkaSubscription():
-            KAFKA_DRIVER.load()
-            from fairlane.infrastructure.brokers.kafka.incoming import KafkaMessages
-
-            return KafkaMessages(queue)
+            return SqsMessages(queue)
         case _:
             raise _unknown(queue)
 
