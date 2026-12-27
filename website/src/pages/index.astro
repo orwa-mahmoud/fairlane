@@ -70,6 +70,31 @@ state    waiting
 reason   no_worker
 summary  No worker is running.`;
 
+const BRIDGE = `bridge = Bridge(
+    source="billing",
+    intakes=[
+        Intake(
+            name="orders",
+            queue=RabbitQueue(server=server, name="orders"),
+            routes=[
+                Route(
+                    source="shop",
+                    event="order.paid",
+                    job=confirm_order,
+                    tenants=["acme"],
+                )
+            ],
+        )
+    ],
+    publish_to=RabbitExchange(server=server, name="jobs"),
+)`;
+const BROKERS = [
+  ["RabbitMQ", "/docs/rabbitmq/"],
+  ["Apache Kafka", "/docs/kafka/"],
+  ["Amazon SQS", "/docs/sqs/"],
+  ["NATS JetStream", "/docs/nats/"],
+] as const;
+
 /** The program of the quickstart, from the README. */
 const program = /```python\n([\s\S]*?)```/.exec(await repositoryText("README.md"))?.[1];
 if (!program) throw new Error("README.md has no Python program.");
@@ -194,6 +219,10 @@ if (!program) throw new Error("README.md has no Python program.");
     <div>
       <h2>Ask a waiting job what it is waiting for</h2>
       <p>One command names the reason. Most of them need nothing from you, and the others have one next step.</p>
+      <p>
+        Another one reads what your jobs did in the last hour and suggests
+        <a href="/features/worker-size/">how many should run at once</a>.
+      </p>
       <p><a href="/features/explain/">Find out why a job is not running</a></p>
     </div>
     <div class="stack">
@@ -209,6 +238,21 @@ if (!program) throw new Error("README.md has no Python program.");
         }
       </dl>
     </div>
+  </section>
+
+  <section class="wrap pair turned">
+    <div>
+      <h2>Connect the brokers that others use</h2>
+      <p>
+        Fairlane needs no broker. When other systems speak through one, a bridge turns their messages into jobs. A
+        message that arrives twice makes one job. When a job has ended, the bridge tells them.
+      </p>
+      <ul class="limits">
+        {BROKERS.map(([name, page]) => <li><a href={page}>{name}</a></li>)}
+      </ul>
+      <p><a href="/features/message-brokers/">How a bridge works</a></p>
+    </div>
+    <Code code={BRIDGE} lang="python" theme="css-variables" />
   </section>
 
   <section class="band">
