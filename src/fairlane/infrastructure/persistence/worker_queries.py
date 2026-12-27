@@ -42,7 +42,7 @@ class WorkerQueries(SqlBase):
             for tenant, rule in report.tenant_rules.items()
         }
 
-        async def work(session: Session) -> bool:
+        async def work(session: Session) -> None:
             await self._store_rules(session, report.name, rules)
             now = await self._now(session)
             expected_at = now + micros(REPORTS_MISSED * next_in_seconds)
@@ -55,7 +55,7 @@ class WorkerQueries(SqlBase):
                 report.name,
             )
             if updated:
-                return False
+                return
             await session.run(
                 "INSERT INTO fairlane_workers (name, started_at, seen_at, expected_at, report)"
                 " VALUES (?, ?, ?, ?, ?)",
@@ -65,7 +65,6 @@ class WorkerQueries(SqlBase):
                 expected_at,
                 text,
             )
-            return True
 
         async def forget_the_lost(session: Session) -> None:
             lost = await session.rows(
@@ -75,9 +74,9 @@ class WorkerQueries(SqlBase):
             for row in lost:
                 await _forget(session, row["name"])
 
-        if await self._transact(work):
-            # Apart from the insert, or workers that start together could wait for each other.
-            await self._transact(forget_the_lost)
+        await self._transact(work)
+        # Apart from the report, or workers that start together could wait for each other.
+        await self._transact(forget_the_lost)
 
     async def remove_worker(self, name: str) -> None:
         async def work(session: Session) -> None:

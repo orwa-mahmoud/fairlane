@@ -66,10 +66,10 @@ async def test_silent_worker_is_reported_as_lost_and_later_forgotten(
     health = {worker.report.name: worker.health for worker in await store.workers()}
     assert health == {"old": WorkerHealth.LOST, "new": WorkerHealth.RUNNING}
     clock.advance(86_401)
-    await store.report_worker(report("newest"), next_in_seconds=10)
+    await store.report_worker(report("new"), next_in_seconds=10)
     assert "old" not in {worker.report.name for worker in await store.workers()}
     named = await database.rows("SELECT DISTINCT worker FROM fairlane_worker_tenants")
-    assert {worker for (worker,) in named} == {"new", "newest"}
+    assert {worker for (worker,) in named} == {"new"}
 
 
 async def test_operator_actions_are_audited_with_their_correlation(
