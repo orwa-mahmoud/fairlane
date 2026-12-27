@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from fairlane import Client, JobState, TenantGuard, Worker
+from fairlane import ALL, Client, JobState, TenantGuard, Worker
 from fairlane.errors import ConfigurationError, SchemaError, StoreError
 from fairlane.infrastructure.persistence import schema, schema_queries
 from support.databases import Database
@@ -22,6 +22,8 @@ TABLES = (
     "fairlane_workers",
     "fairlane_worker_tenants",
     "fairlane_idempotency_keys",
+    "fairlane_events",
+    "fairlane_refused_messages",
 )
 
 
@@ -99,6 +101,39 @@ async def test_job_that_failed_before_errors_had_codes_is_still_shown(
         await client.migrate()
         (job,) = await client.jobs(tenant="acme", states=[JobState.FAILED])
     assert (job.id, job.outcome.error, job.outcome.error_code) == ("old", "ValueError", None)
+
+
+async def test_worker_of_the_release_before_brokers_goes_on_beside_a_newer_one(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with Client.connect(database.url) as client:
+        with monkeypatch.context() as released:
+            released.setattr(schema_queries, "SCHEMA_VERSION", 3)
+            await client.migrate()
+        stored = await database.begin()
+        # As the released version stores a job: it names no column that came later.
+        old_job = (
+            "INSERT INTO fairlane_jobs (id, tenant, kind, payload_version, payload, lane, priority,"
+            " cpu_millicores, memory_mib, processes, max_attempts, state, due_at, created_at,"
+            " attempt_limit) VALUES ('{id}', 'acme', 'reply', 1, '{{\"text\":\"a\"}}',"
+            " 'standard', 0, 50, 32, 0, 3, 'waiting', 1, 1, 3)"
+        )
+        await stored.run("INSERT INTO fairlane_tenants (tenant, lane) VALUES ('acme', 'standard')")
+        await stored.run(old_job.format(id="before"))
+        await stored.commit()
+        await stored.close()
+        await client.migrate()
+        stored = await database.begin()
+        await stored.run(old_job.format(id="after"))
+        await stored.commit()
+        await stored.close()
+        with monkeypatch.context() as released:
+            released.setattr(schema_queries, "SCHEMA_VERSION", 3)
+            await client.check_schema()
+        async with running(client, registry):
+            for job_id in ("before", "after"):
+                assert (await finished(client, job_id)).state is JobState.SUCCEEDED
+        assert not await client.events(tenant=ALL)
 
 
 async def test_failed_upgrade_can_be_repeated(

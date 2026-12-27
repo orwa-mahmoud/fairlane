@@ -16,6 +16,8 @@ from fairlane import (
     JobContext,
     JobRegistry,
     JobState,
+    Publish,
+    RefusalReason,
     Resources,
     Retention,
     Settings,
@@ -23,6 +25,8 @@ from fairlane import (
     TenantRule,
     Worker,
 )
+from fairlane.domain.bridges.brokers import Delivery
+from fairlane.domain.bridges.refusals import MessageRefusedError
 from fairlane.domain.jobs.ports import Settlement
 from fairlane.domain.scheduling.ports import SchedulingPolicy
 from fairlane.domain.workers import WorkerReport
@@ -36,6 +40,8 @@ from support.workers import finished, own, running
 SETTING = "app.tenant"
 TENANTS = ("acme", "globex")
 GUARDED = (*schema.TABLES_WITH_TENANT, *schema.TABLES_OF_JOBS)
+told = JobRegistry().describe("reply", Message, publish=Publish.OUTCOME)
+"""The same job, whose end is also told to a broker."""
 EVERYTHING = Retention(succeeded_days=0, failed_days=0, history_days=0, key_days=0)
 
 
@@ -87,7 +93,7 @@ async def fill(client: Client) -> None:
     for tenant in (*TENANTS, None):
         key = tenant or ""
         submitted = await client.enqueue(
-            reply, Message("a"), tenant=tenant, idempotency_key="k", priority=9
+            told, Message("a"), tenant=tenant, idempotency_key="k", priority=9
         )
         job = await claim_one(client.store, submitted.job_id)
         assert job is not None
@@ -96,6 +102,9 @@ async def fill(client: Client) -> None:
         await client.schedule(
             reply, Message("a"), name="daily", tenant=tenant, rule="0 9 * * *", zone="UTC"
         )
+        refusal = MessageRefusedError(RefusalReason.INVALID_DATA, "No text.", tenant=tenant)
+        message = Delivery(body=b"{}", position=key)
+        await client.store.refuse("orders", message, refusal, keep_content=True)
         limits[tenant] = TenantRule(jobs=2)
     report = WorkerReport(
         name="w",

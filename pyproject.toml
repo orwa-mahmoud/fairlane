@@ -78,7 +78,7 @@ ignore = [
 "benchmarks/*" = ["S311", "S603", "T20"] # Developer's tools that print and run fixed commands.
 "examples/*" = ["T20"] # Examples print what they show.
 "src/fairlane/cli/*" = ["T20"] # The command line interface writes to the terminal.
-"src/fairlane/bootstrap/{stores,wakeups,telemetry}.py" = ["PLC0415"] # Loads only what was selected.
+"src/fairlane/bootstrap/{stores,wakeups,telemetry,brokers}.py" = ["PLC0415"] # Loads only what was selected.
 "src/fairlane/infrastructure/execution/child.py" = ["BLE001"] # Reports every handler error.
 "tests/support/engines.py" = ["PLC0415"] # Loads only the driver under test.
 "tests/**" = [
@@ -101,7 +101,7 @@ warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 
 [[tool.mypy.overrides]]
-module = ["asyncpg.*", "asyncmy.*", "mssql_python.*", "redis.*", "opentelemetry.*"] # Extras may be absent or untyped.
+module = ["asyncpg.*", "asyncmy.*", "mssql_python.*", "redis.*", "opentelemetry.*", "aio_pika.*", "aiokafka.*", "aiobotocore.*", "nats.*"] # Extras may be absent or untyped.
 ignore_missing_imports = true
 
 [tool.pytest]

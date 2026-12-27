@@ -6,6 +6,8 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Any, Final
 
+from fairlane.domain.bridges.events import StoredEvent
+from fairlane.domain.bridges.refusals import RefusedMessage
 from fairlane.domain.jobs.entities import HistoryEntry, Job, JobEvent
 from fairlane.domain.schedules.entities import StoredSchedule
 from fairlane.domain.scheduling.capacity import Capacity
@@ -174,6 +176,41 @@ def worker_document(worker: StoredWorker) -> Document:
         "started_at": _time(worker.started_at),
         "seen_at": _time(worker.seen_at),
     }
+
+
+def event_document(event: StoredEvent) -> Document:
+    return {
+        "id": event.id,
+        "sequence": event.sequence,
+        "tenant": event.tenant,
+        "name": event.name,
+        "job_id": event.job_id,
+        "state": event.state.value,
+        "created_at": _time(event.created_at),
+        "settled_at": _time(event.settled_at),
+        "tries": event.tries,
+        "detail": event.detail,
+    }
+
+
+def message_document(message: RefusedMessage, *, content: bool) -> Document:
+    """Describe a refused message, with ``content`` also what was in it."""
+    document: dict[str, Any] = {
+        "id": message.id,
+        "sequence": message.sequence,
+        "tenant": message.tenant,
+        "intake": message.intake,
+        "position": message.position,
+        "reason": message.reason.value,
+        "detail": message.detail,
+        "refused_at": _time(message.refused_at),
+        "try_again": message.try_again,
+        "kept": message.body is not None,
+    }
+    if content and message.body is not None:
+        document["headers"] = dict(message.headers)
+        document["body"] = message.body.decode(errors="backslashreplace")
+    return document
 
 
 def _amounts(amount: Resources, capacity: Capacity) -> Document:

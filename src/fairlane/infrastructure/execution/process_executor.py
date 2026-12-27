@@ -16,6 +16,7 @@ from multiprocessing.context import SpawnProcess
 from typing import Any
 
 from fairlane._finish import finish
+from fairlane._starting import STARTING
 from fairlane.domain.jobs.context import JobContext
 from fairlane.domain.jobs.entities import Job, Profile, Progress
 from fairlane.domain.jobs.failures import MAX_MESSAGE_LENGTH, describe
@@ -42,7 +43,6 @@ from fairlane.infrastructure.execution.messages import (
     receive,
     send,
 )
-from fairlane.infrastructure.execution.starting import STARTING
 
 logger = logging.getLogger("fairlane.worker")
 

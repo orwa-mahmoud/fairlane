@@ -23,6 +23,7 @@ from fairlane.domain.jobs.entities import (
     JobEvent,
     JobState,
     JobSubmission,
+    Outcome,
     Progress,
     Resolution,
 )
@@ -56,9 +57,11 @@ from fairlane.errors import (
 )
 from fairlane.infrastructure.persistence.change_queries import ChangeQueries
 from fairlane.infrastructure.persistence.claim_queries import ClaimQueries
+from fairlane.infrastructure.persistence.event_queries import EventQueries
 from fairlane.infrastructure.persistence.gate import ConnectionGate
 from fairlane.infrastructure.persistence.list_queries import ListQueries
 from fairlane.infrastructure.persistence.locking import held_jobs, lost_job
+from fairlane.infrastructure.persistence.refusal_queries import RefusalQueries
 from fairlane.infrastructure.persistence.retention_queries import RetentionQueries
 from fairlane.infrastructure.persistence.schedule_queries import ScheduleQueries
 from fairlane.infrastructure.persistence.schema import from_micros, to_micros
@@ -94,8 +97,8 @@ type _Lock = Callable[[Session, str, str | None, _Check], Awaitable[tuple[int, J
 _INSERT_JOB: Final = (
     "INSERT INTO fairlane_jobs (id, tenant, kind, payload_version, payload, lane, priority,"
     " cpu_millicores, memory_mib, processes, max_attempts, ordering_key, idempotency_key,"
-    " scheduled_for, attempt_limit, correlation_id, owner, state, due_at, created_at)"
-    " SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+    " scheduled_for, attempt_limit, correlation_id, owner, publish, state, due_at, created_at)"
+    " SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
     " CASE WHEN COALESCE(?, clock.now) > clock.now THEN 'scheduled' ELSE 'waiting' END,"
     " COALESCE(?, clock.now), clock.now "
 )
@@ -115,6 +118,8 @@ class SqlStore(
     WorkerQueries,
     ChangeQueries,
     StepQueries,
+    EventQueries,
+    RefusalQueries,
     SchemaQueries,
 ):
     """Job storage over any database that provides sessions."""
@@ -192,7 +197,7 @@ class SqlStore(
     async def settle(self, endings: Sequence[tuple[Job, Settlement]]) -> Mapping[str, JobState]:
         for job, settlement in endings:
             require_transition(job.state, settlement.state)
-        if all(settlement.state is JobState.SUCCEEDED for _, settlement in endings):
+        if _in_one_step(endings):
             ended = await repeated(self._write_once, partial(self._succeed, endings=endings))
             return dict.fromkeys(ended, JobState.SUCCEEDED)
         return await self._transact(partial(self._settle, endings=endings))
@@ -207,8 +212,10 @@ class SqlStore(
         settlement: Callable[[ResultT], Settlement],
     ) -> ResultT:
         async def end(session: Session, result: ResultT) -> None:
+            endings = [(job, settlement(result))]
+            succeed = self._succeed if _in_one_step(endings) else self._settle
             # Last, because renewing the leases of a worker waits for the row that this locks.
-            if not await self._succeed(session, [(job, settlement(result))]):
+            if not await succeed(session, endings):
                 raise LeaseLostError(job.id)
 
         return await self.operate(operation, arguments, keywords, then=end)
@@ -665,6 +672,15 @@ class SqlStore(
             )
             entries.append(entry)
         await session.run_each(_HISTORY_ROW, entries)
+        results = [
+            (
+                job,
+                ended.state,
+                Outcome(result=ended.result, error=ended.note, error_code=ended.error_code),
+            )
+            for job, ended in endings
+        ]
+        await self._tell_ended(session, results, now)
 
     async def _move(self, session: Session, job: Job, state: JobState, now: int) -> None:
         """Finish a job that is not running. One that counts as succeeded has no error left."""
@@ -675,6 +691,8 @@ class SqlStore(
             " WHERE id = ?",
         )
         await session.run("".join(statement), state.value, now, job.id)
+        outcome = Outcome() if state is JobState.SUCCEEDED else job.outcome
+        await self._tell_ended(session, [(job, state, outcome)], now)
 
     async def _run_again(self, session: Session, job: Job, now: int) -> None:
         """Queue a settled job with a fresh allowance of attempts."""
@@ -769,6 +787,7 @@ class SqlStore(
             job.max_attempts,
             job.correlation_id,
             job.owner,
+            None if job.publish is None else job.publish.value,
             asked,
             asked,
             *value,
@@ -788,6 +807,14 @@ class _Ended:
     message: str | None = None
     result: str | None = None
     progress: Progress | None = None
+
+
+def _in_one_step(endings: Sequence[tuple[Job, Settlement]]) -> bool:
+    """Tell whether all succeeded and nobody has to be told, which one statement can store."""
+    return all(
+        settlement.state is JobState.SUCCEEDED and job.submission.publish is None
+        for job, settlement in endings
+    )
 
 
 def _require_generation(job: Job, generation: int) -> None:

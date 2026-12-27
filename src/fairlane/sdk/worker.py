@@ -10,6 +10,7 @@ from inspect import iscoroutinefunction
 from typing import TYPE_CHECKING, Final
 from uuid import uuid4
 
+from fairlane._starting import end_starting_child
 from fairlane.application.own_order import Pick
 from fairlane.application.wakeup import WakeSignal
 from fairlane.application.worker import WorkerOptions, WorkerRunner
@@ -24,7 +25,6 @@ from fairlane.domain.scheduling.resources import least
 from fairlane.errors import ConfigurationError
 from fairlane.infrastructure.execution.async_executor import AsyncExecutor
 from fairlane.infrastructure.execution.process_executor import ProcessExecutor
-from fairlane.infrastructure.execution.starting import end_starting_child
 from fairlane.sdk.client import Client
 
 if TYPE_CHECKING:

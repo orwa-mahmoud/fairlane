@@ -11,6 +11,7 @@ import pytest_asyncio
 from fairlane import Client, Settings
 from fairlane.bootstrap.stores import open_store
 from fairlane.domain.jobs.ports import JobStore
+from support.brokers import BROKERS, missing_broker
 from support.clock import ManualClock
 from support.databases import Database
 from support.engines import ENGINES, missing_target, open_database
@@ -21,6 +22,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--engine", choices=list(ENGINES), default="sqlite", help="the database to test"
     )
+    parser.addoption(
+        "--broker",
+        choices=list(BROKERS),
+        default="memory",
+        help="the broker for the tests that every broker has to pass, and its own tests",
+    )
     parser.addoption("--faults", action="store_true", help="run only the fault injection tests")
     parser.addoption("--redis", action="store_true", help="also run the tests that need Redis")
 
@@ -29,20 +36,23 @@ REDIS_VARIABLE = "FAIRLANE_TEST_REDIS_URL"
 
 
 def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
-    """Skip folders of other engines, whose drivers may not be installed.
+    """Skip folders of other engines and brokers, whose drivers may not be installed.
 
     The benchmarks read what macOS and Linux count, so Windows skips theirs too.
     """
     name = collection_path.name
     if sys.platform == "win32" and name == "benchmarks":
         return True
-    return True if name in ENGINES and name != config.getoption("--engine") else None
+    others = {*ENGINES, *BROKERS} - {config.getoption("--engine"), config.getoption("--broker")}
+    return True if name in others else None
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Keep tests written for one engine away from the others, and refuse an absent engine."""
     chosen = config.getoption("--engine")
     if problem := missing_target(chosen):
+        raise pytest.UsageError(problem)
+    if problem := missing_broker(config.getoption("--broker")):
         raise pytest.UsageError(problem)
     with_redis = config.getoption("--redis")
     if with_redis and not os.environ.get(REDIS_VARIABLE):

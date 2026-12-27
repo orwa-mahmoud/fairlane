@@ -8,7 +8,7 @@ from typing import Any, Concatenate, cast, overload
 from fairlane._numbers import is_positive
 from fairlane.domain.jobs.codec import Codec, type_hints
 from fairlane.domain.jobs.context import ComputeContext, JobContext
-from fairlane.domain.jobs.entities import JobSubmission, Lane, Profile
+from fairlane.domain.jobs.entities import JobSubmission, Lane, Profile, Publish, chosen
 from fairlane.domain.jobs.operations import Access, Operation
 from fairlane.domain.jobs.policies import RetryPolicy
 from fairlane.domain.scheduling.capacity import Capacity
@@ -51,6 +51,8 @@ class JobOptions:
     """The longest a handler may take in one attempt. None sets no limit.
 
     The start of a child process is not part of it."""
+    publish: Publish | None
+    """What a ``Bridge`` tells a broker when the job has ended. None tells nothing."""
 
     @property
     def demand(self) -> Resources:
@@ -112,6 +114,7 @@ class JobRegistry:
         max_attempts: int = 3,
         retry: RetryPolicy = DEFAULT_RETRY,
         timeout_seconds: float | None = None,
+        publish: Publish | None = None,
     ) -> "Registration[PayloadT]":
         """Register the decorated handler for ``kind`` and ``version``.
 
@@ -131,6 +134,7 @@ class JobRegistry:
             max_attempts=max_attempts,
             retry=retry,
             timeout_seconds=timeout_seconds,
+            publish=publish,
         )
         return self.handles(described)
 
@@ -148,6 +152,7 @@ class JobRegistry:
         max_attempts: int = 3,
         retry: RetryPolicy = DEFAULT_RETRY,
         timeout_seconds: float | None = None,
+        publish: Publish | None = None,
     ) -> JobKind[PayloadT]:
         """Describe a kind of job without its handler.
 
@@ -166,6 +171,7 @@ class JobRegistry:
             max_attempts=max_attempts,
             retry=retry,
             timeout_seconds=timeout_seconds,
+            publish=publish,
         )
         _require_valid(options)
         if not is_dataclass(payload):
@@ -359,6 +365,8 @@ def _require_valid(options: JobOptions) -> None:
         lane=options.lane,
         max_attempts=options.max_attempts,
     )
+    if options.publish is not None:
+        chosen("publish", options.publish, Publish)
     stated = [a for a in (options.cpu_millicores, options.memory_mib) if a is not None]
     if len(stated) == 1 or any(type(amount) is not int or amount < 1 for amount in stated):
         raise ConfigurationError(

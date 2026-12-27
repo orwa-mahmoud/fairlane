@@ -11,7 +11,6 @@ from asyncio.subprocess import Process
 from base64 import b64encode
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -26,73 +25,13 @@ from fairlane.domain.jobs.ports import Settlement
 from support.claims import claim_one, settle_one
 from support.databases import Database
 from support.jobs import Message, export, reply
-from support.processes import OWN_GROUP, STOP_SIGNAL
+from support.operator import COMMAND, TESTS, Operator
+from support.processes import STOP_SIGNAL
 from support.workers import DEADLINE_SECONDS, until
 
-TESTS = Path(__file__).parents[1]
-COMMAND = Path(sys.executable).with_name("fairlane")
 JOBS = "support.operated_jobs:jobs"
 TENANT = ("--tenant", "acme")
 ORLA = ("--actor", "orla", "--reason", "checked by phone")
-
-
-@dataclass
-class Result:
-    code: int
-    out: str
-    err: str
-
-    @property
-    def document(self) -> Any:
-        return json.loads(self.out)
-
-
-class Operator:
-    """Runs the installed ``fairlane`` command against one database."""
-
-    def __init__(self, url: str, **variables: str) -> None:
-        self._environment = {
-            **os.environ,
-            "FAIRLANE_DATABASE_URL": url,
-            "FAIRLANE_POLL_SECONDS": "0.05",
-            **variables,
-        }
-
-    async def start(self, *arguments: str) -> asyncio.subprocess.Process:
-        return await asyncio.create_subprocess_exec(
-            COMMAND,
-            *arguments,
-            cwd=TESTS,
-            env=self._environment,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            creationflags=OWN_GROUP,
-        )
-
-    async def run(self, *arguments: str) -> Result:
-        process = await self.start("--json", *arguments)
-        try:
-            async with asyncio.timeout(DEADLINE_SECONDS):
-                out, err = await process.communicate()
-        except TimeoutError:
-            process.kill()
-            _, err = await process.communicate()
-            pytest.fail(f"{arguments} did not end in time. It said: {err.decode()}")
-        assert process.returncode is not None
-        return Result(process.returncode, out.decode(), err.decode())
-
-    async def ok(self, *arguments: str) -> Any:
-        result = await self.run(*arguments)
-        assert result.code == 0, result.err
-        return result.document
-
-
-@pytest_asyncio.fixture
-async def operator(database: Database) -> Operator:
-    chosen = Operator(database.url)
-    await chosen.ok("migrate")
-    return chosen
 
 
 @pytest_asyncio.fixture

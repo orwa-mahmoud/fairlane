@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Final, Literal
 
-from fairlane.domain.jobs.entities import All, Job, JobEvent, JobSubmission
+from fairlane.domain.jobs.entities import All, Job, JobEvent, JobSubmission, Publish
 from fairlane.domain.jobs.ports import Clock, OperatorAction, Submitted
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
@@ -410,6 +410,7 @@ def _job_values(schedule: Schedule) -> dict[str, object]:
         "max_attempts": job.max_attempts,
         "ordering_key": job.ordering_key,
         "owner": job.owner,
+        "publish": None if job.publish is None else job.publish.value,
     }
 
 
@@ -447,6 +448,7 @@ def _schedule(row: Row) -> StoredSchedule:
         demand=demand(row),
         max_attempts=row["max_attempts"],
         ordering_key=row["ordering_key"],
+        publish=None if row["publish"] is None else Publish(row["publish"]),
     )
     schedule = Schedule(
         name=row["name"],

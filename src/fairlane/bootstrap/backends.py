@@ -50,9 +50,24 @@ BACKEND_DRIVERS = {
     Backend.MYSQL: Driver("MySQL", "asyncmy", "mysql"),
     Backend.SQLSERVER: Driver("SQL Server", "mssql_python", "sqlserver"),
 }
+RABBITMQ_DRIVER = Driver("RabbitMQ", "aio_pika", "rabbitmq")
+KAFKA_DRIVER = Driver("Kafka", "aiokafka", "kafka")
+SQS_DRIVER = Driver("Amazon SQS", "aiobotocore", "sqs")
+NATS_DRIVER = Driver("NATS JetStream", "nats", "nats")
 REDIS_DRIVER = Driver("Redis wake-ups", "redis", "redis")
 WEB_SERVER = Driver("The admin page on its own", "uvicorn", "ui")
 OPENTELEMETRY_DRIVER = Driver("OpenTelemetry", "opentelemetry", "opentelemetry")
+DRIVERS = (
+    *BACKEND_DRIVERS.values(),
+    REDIS_DRIVER,
+    RABBITMQ_DRIVER,
+    KAFKA_DRIVER,
+    SQS_DRIVER,
+    NATS_DRIVER,
+    WEB_SERVER,
+    OPENTELEMETRY_DRIVER,
+)
+"""Everything that ``fairlane doctor`` looks for."""
 
 
 def parse_backend(name: str) -> Backend:

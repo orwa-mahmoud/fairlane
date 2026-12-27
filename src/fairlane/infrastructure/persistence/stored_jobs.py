@@ -9,6 +9,7 @@ from fairlane.domain.jobs.entities import (
     Lease,
     Outcome,
     Progress,
+    Publish,
 )
 from fairlane.errors import LeaseLostError
 from fairlane.infrastructure.persistence.schema import from_micros
@@ -44,6 +45,7 @@ def _job(row: Row, now: int) -> Job:
         ordering_key=row["ordering_key"],
         idempotency_key=row["idempotency_key"],
         correlation_id=row["correlation_id"],
+        publish=None if row["publish"] is None else Publish(row["publish"]),
     )
     lease = None
     if row["lease_owner"] is not None:

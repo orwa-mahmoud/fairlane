@@ -112,6 +112,28 @@ class ScheduleNotFoundError(FairlaneError):
         self.name = name
 
 
+class EventNotFoundError(FairlaneError):
+    """No event for this tenant has this id, or it is on its way already."""
+
+    def __init__(self, event_id: str) -> None:
+        super().__init__(
+            f"There is no event {event_id} for this tenant that was sent or set aside. "
+            "An event that waits is sent by itself."
+        )
+        self.event_id = event_id
+
+
+class MessageNotFoundError(FairlaneError):
+    """No refused message for this tenant has this id."""
+
+    def __init__(self, message_id: str) -> None:
+        super().__init__(
+            f"There is no refused message {message_id} for this tenant that can be used again. "
+            "One that was too large to keep has to be sent again by its sender."
+        )
+        self.message_id = message_id
+
+
 class ScheduleConflictError(FairlaneError):
     """The tenant has a schedule of this name, or the same job at the same times, already."""
 
@@ -239,6 +261,10 @@ class JobRunningError(FairlaneError):
             "worker from renewing its jobs. Cancel it after the commit, without connection."
         )
         self.job_id = job_id
+
+
+class BrokerError(FairlaneError):
+    """A message broker could not be reached or did not answer in time."""
 
 
 class StoreError(FairlaneError):

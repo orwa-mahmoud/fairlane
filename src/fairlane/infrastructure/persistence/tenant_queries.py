@@ -2,6 +2,7 @@
 
 from abc import abstractmethod
 from collections.abc import Sequence
+from functools import partial
 from itertools import groupby
 from typing import ClassVar, Final
 
@@ -36,6 +37,8 @@ _COUNTS: Final = {
     "history": f"fairlane_history x WHERE x.tenant = ? AND NOT {_RUNS}",
     "keys": f"fairlane_idempotency_keys x WHERE x.tenant = ? AND NOT {_RUNS}",
     "schedules": "fairlane_schedules x WHERE x.tenant = ?",
+    "events": "fairlane_events x WHERE x.tenant = ?",
+    "refused": "fairlane_refused_messages x WHERE x.tenant = ?",
     "left": "fairlane_jobs x WHERE x.tenant = ? AND x.state = 'running'",
 }
 """Where to count each number of a ``TenantDeletion``."""
@@ -83,6 +86,8 @@ class TenantQueries(SqlBase):
         await self._stop_running(tenant, action)
         ended_jobs, ended_steps = await self._delete_jobs(tenant)
         history = await self._delete_history(tenant)
+        events = await self._delete_rows_of(tenant, "fairlane_events")
+        refused = await self._delete_rows_of(tenant, "fairlane_refused_messages")
         keys = await self._delete_keys(tenant)
         return TenantDeletion(
             jobs=jobs + ended_jobs,
@@ -90,6 +95,8 @@ class TenantQueries(SqlBase):
             history=history,
             keys=keys,
             schedules=schedules,
+            events=events,
+            refused=refused,
             left=await self._forget_tenant(tenant),
         )
 
@@ -143,25 +150,26 @@ class TenantQueries(SqlBase):
                 continue  # It ended since it was found, which is all that was wanted.
 
     async def _delete_history(self, tenant: str) -> int:
-        """Delete the history of jobs that are gone, going through the table once."""
+        """Delete the history of jobs that are gone."""
+        return await self._delete_rows_of(tenant, "fairlane_history", f"AND NOT {_HAS_JOB}")
+
+    async def _delete_rows_of(self, tenant: str, table: str, also: str = "") -> int:
+        """Delete a tenant's rows of a table that has a sequence, going through it once."""
         deleted = last = 0
         find = " ".join(
             (
-                "SELECT x.sequence FROM fairlane_history x WHERE x.tenant = ? AND NOT",
-                _HAS_JOB,
+                "SELECT x.sequence FROM",
+                table,
+                "x WHERE x.tenant = ?",
+                also,
                 "AND x.sequence > ? ORDER BY x.sequence LIMIT ?",
             )
         )
+        delete = " ".join(("DELETE FROM", table, "WHERE sequence IN (?)"))
         while found := await self._batch(find, tenant, last):
             sequences = tuple(row["sequence"] for row in found)
             last = sequences[-1]
-
-            async def work(session: Session, chosen: tuple[int, ...] = sequences) -> int:
-                return await session.run(
-                    "DELETE FROM fairlane_history WHERE sequence IN (?)", chosen
-                )
-
-            deleted += await self._transact(work)
+            deleted += await self._transact(partial(_run, statement=delete, value=sequences))
         return deleted
 
     async def _delete_keys(self, tenant: str) -> int:
@@ -230,3 +238,7 @@ class TenantQueries(SqlBase):
     @abstractmethod
     def delete_from(self, table: str) -> str:
         """Start a DELETE that calls its table ``x``."""
+
+
+async def _run(session: Session, *, statement: str, value: object) -> int:
+    return await session.run(statement, value)

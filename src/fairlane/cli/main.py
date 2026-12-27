@@ -12,16 +12,10 @@ from importlib.metadata import version
 from typing import Final
 
 from fairlane._numbers import LARGEST_NUMBER
-from fairlane.bootstrap.backends import (
-    BACKEND_DRIVERS,
-    OPENTELEMETRY_DRIVER,
-    REDIS_DRIVER,
-    WEB_SERVER,
-    parse_backend,
-)
+from fairlane.bootstrap.backends import BACKEND_DRIVERS, DRIVERS, parse_backend
 from fairlane.bootstrap.stores import file_of
 from fairlane.bootstrap.wakeups import check_namespace
-from fairlane.cli import commands
+from fairlane.cli import bridge_commands, commands
 from fairlane.cli.output import as_json, writable
 from fairlane.configuration.settings import (
     ADMIN_VARIABLES,
@@ -32,16 +26,19 @@ from fairlane.configuration.settings import (
     REDIS_NAMESPACE_VARIABLE,
     REDIS_VARIABLE,
 )
+from fairlane.domain.bridges.events import EventState
 from fairlane.domain.jobs.entities import JobState, Resolution
 from fairlane.domain.jobs.ports import LARGEST_PAGE
 from fairlane.domain.jobs.retention import Retention
 from fairlane.errors import (
     ConfigurationError,
+    EventNotFoundError,
     FairlaneError,
     IdempotencyConflictError,
     InvalidJobError,
     InvalidTransitionError,
     JobNotFoundError,
+    MessageNotFoundError,
     ScheduleConflictError,
     ScheduleNotFoundError,
     SchemaError,
@@ -75,6 +72,8 @@ _EXIT_CODES: Final[tuple[tuple[type[Exception], int], ...]] = (
     (TimeoutError, EXIT_TIMED_OUT),
     (JobNotFoundError, EXIT_NOT_FOUND),
     (ScheduleNotFoundError, EXIT_NOT_FOUND),
+    (EventNotFoundError, EXIT_NOT_FOUND),
+    (MessageNotFoundError, EXIT_NOT_FOUND),
     (StaleJobError, EXIT_REFUSED),
     (InvalidTransitionError, EXIT_REFUSED),
     (IdempotencyConflictError, EXIT_REFUSED),
@@ -89,7 +88,7 @@ _EXIT_CODES: Final[tuple[tuple[type[Exception], int], ...]] = (
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one command and return its exit code."""
     arguments = _parse(argv)
-    if "jobs" not in arguments:  # An application that is loaded may set up a log of its own.
+    if not {"jobs", "bridge"} & set(vars(arguments)):  # An application may set up its own log.
         commands.write_log()
     try:
         _require_text(arguments)
@@ -198,14 +197,13 @@ def _doctor(backend: str | None) -> commands.Answer:
         text = f"{driver.feature}: driver {driver.module} is installed"
         return commands.Answer({"backend": backend, "installed": True}, text)
     lines = [f"fairlane {version('fairlane')}", f"python {platform.python_version()}"]
-    drivers = (*BACKEND_DRIVERS.values(), REDIS_DRIVER, WEB_SERVER, OPENTELEMETRY_DRIVER)
-    for driver in drivers:
+    for driver in DRIVERS:
         status = "installed" if driver.installed else f"missing, install fairlane[{driver.extra}]"
         lines.append(f"{driver.feature}: {status}")
     document = {
         "version": version("fairlane"),
         "python": platform.python_version(),
-        "drivers": {driver.module: driver.installed for driver in drivers},
+        "drivers": {driver.module: driver.installed for driver in DRIVERS},
     }
     return commands.Answer(document, "\n".join(lines))
 
@@ -228,6 +226,7 @@ def command_parser() -> ArgumentParser:
     _add_jobs(group)
     _add_schedules(group)
     _add(group, "workers", commands.list_workers, "list workers and their load")
+    _add_bridge(group)
     _add_cleanup(group)
     _add_delete_tenant(group)
     _add_ui(group)
@@ -404,6 +403,46 @@ def _add_schedules(group: "Group") -> None:
     preview.set_defaults(run=None)
 
 
+def _add_bridge(group: "Group") -> None:
+    bridge = _add(group, "bridge", bridge_commands.carry, "connect brokers until stopped")
+    bridge.add_argument(
+        "bridge", metavar="MODULE:BRIDGE", help="the Bridge of your application, such as app:bridge"
+    )
+
+    summary = "see what brokers are told about jobs"
+    events = group.add_parser("events", help=summary, description=summary)
+    actions = events.add_subparsers(dest="action", required=True, metavar="ACTION")
+    listed = _add(actions, "list", bridge_commands.list_events, "list events, newest first")
+    listed.add_argument("--state", choices=list(EventState), help="only events in this state")
+    _page(listed, "events")
+    again = _add(actions, "send-again", bridge_commands.send_again, "send an event once more")
+    again.add_argument("event", metavar="EVENT_ID", help="the id that the list shows")
+    _tenant(again)
+
+    summary = "handle messages that did not become a job"
+    messages = group.add_parser("messages", help=summary, description=summary)
+    actions = messages.add_subparsers(dest="action", required=True, metavar="ACTION")
+    listed = _add(actions, "list", bridge_commands.list_messages, "list refused messages")
+    listed.add_argument("--intake", help="only messages that this intake refused")
+    listed.add_argument("--content", action="store_true", help="include the messages themselves")
+    _page(listed, "messages")
+    for name, run, summary in (
+        ("try-again", bridge_commands.try_again, "let the intake look at a message again"),
+        ("delete", bridge_commands.forget, "delete a message that nobody needs"),
+    ):
+        action = _add(actions, name, run, summary)
+        action.add_argument("message", metavar="MESSAGE_ID", help="the id that the list shows")
+        _tenant(action)
+
+
+def _page(command: ArgumentParser, rows: str) -> None:
+    command.add_argument(
+        "--before", type=_from_one, metavar="SEQUENCE", help=f"only {rows} stored before this one"
+    )
+    command.add_argument("--limit", type=int, default=50, help=f"at most {LARGEST_PAGE}")
+    _scope(command, f"the {rows}")
+
+
 def _rule(command: ArgumentParser) -> None:
     command.add_argument("rule", metavar="RULE", help="for example '30 8 * * MON-FRI'")
     command.add_argument("zone", metavar="ZONE", help="for example Europe/London")
@@ -418,6 +457,8 @@ def _add_cleanup(group: "Group") -> None:
         ("failed", "failed and cancelled jobs"),
         ("history", "history entries"),
         ("key", "idempotency keys"),
+        ("event", "events that a broker has"),
+        ("refused", "refused messages and events that a broker did not take"),
     ):
         cleanup.add_argument(
             f"--{name}-days",

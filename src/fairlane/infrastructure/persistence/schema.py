@@ -204,6 +204,55 @@ MIGRATIONS: Final[dict[int, tuple[str, ...]]] = {
         ) {keyed_table}
         """,
     ),
+    4: (
+        "ALTER TABLE fairlane_jobs ADD publish {code} NULL",
+        "ALTER TABLE fairlane_schedules ADD publish {code} NULL",
+        # What a broker is to be told. A relay claims an event by moving its due time.
+        """
+        CREATE TABLE fairlane_events (
+            sequence {sequence},
+            id {code} NOT NULL,
+            tenant {name} NOT NULL,
+            job_id {code} NOT NULL,
+            kind {name} NOT NULL,
+            outcome {code} NOT NULL,
+            order_key {key} NOT NULL,
+            correlation_id {key} NULL,
+            data {text} NOT NULL,
+            state {code} NOT NULL,
+            created_at {instant} NOT NULL,
+            due_at {instant} NOT NULL,
+            settled_at {instant} NULL,
+            tries {number} DEFAULT 0 NOT NULL,
+            claim {code} NULL,
+            detail {text} NULL
+        ) {table}
+        """,
+        "CREATE UNIQUE INDEX fairlane_events_id ON fairlane_events (id)",
+        "CREATE INDEX fairlane_events_waiting ON fairlane_events (state, sequence)",
+        "CREATE INDEX fairlane_events_ordered"
+        " ON fairlane_events (state, tenant, order_key, sequence)",
+        "CREATE INDEX fairlane_events_settled ON fairlane_events (state, settled_at)",
+        """
+        CREATE TABLE fairlane_refused_messages (
+            sequence {sequence},
+            id {code} NOT NULL,
+            intake {name} NOT NULL,
+            tenant {name} NOT NULL,
+            position {text} NOT NULL,
+            reason {code} NOT NULL,
+            detail {text} NOT NULL,
+            headers {text} NOT NULL,
+            body {text} NULL,
+            refused_at {instant} NOT NULL,
+            try_again {number} DEFAULT 0 NOT NULL
+        ) {table}
+        """,
+        "CREATE UNIQUE INDEX fairlane_refused_id ON fairlane_refused_messages (id)",
+        "CREATE INDEX fairlane_refused_again"
+        " ON fairlane_refused_messages (intake, try_again, sequence)",
+        "CREATE INDEX fairlane_refused_age ON fairlane_refused_messages (refused_at)",
+    ),
 }
 
 TABLES_WITH_TENANT: Final = (
@@ -213,6 +262,8 @@ TABLES_WITH_TENANT: Final = (
     "fairlane_tenants",
     "fairlane_idempotency_keys",
     "fairlane_worker_tenants",
+    "fairlane_events",
+    "fairlane_refused_messages",
 )
 """Tables whose rows name their tenant in the column ``tenant``."""
 TABLES_OF_JOBS: Final = ("fairlane_steps",)
@@ -222,6 +273,7 @@ SHARED_TABLES: Final = ("fairlane_schema", "fairlane_workers")
 
 WORKS_WITH: Final[dict[int, int]] = {
     3: 3,
+    4: 3,
 }
 """For each version, the oldest one whose releases can still work with the tables it leaves.
 

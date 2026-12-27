@@ -124,6 +124,15 @@ class Resolution(StrEnum):
     """The unconfirmed effect did happen. Run the job again, skipping that step."""
 
 
+class Publish(StrEnum):
+    """What others are told through a broker when a job has ended."""
+
+    OUTCOME = "outcome"
+    """How it ended, with its id, kind, tenant and error code."""
+    RESULT = "result"
+    """The same with its result and the note of its error, which can hold private data."""
+
+
 class Profile(StrEnum):
     """How a handler spends its time, which decides where it runs."""
 
@@ -164,6 +173,8 @@ class JobSubmission:
     """Submitting the same tenant, kind and key again returns the first job."""
     correlation_id: str | None = None
     """Ties the job to the request or trace it came from. It has no effect on the job."""
+    publish: Publish | None = None
+    """What a broker is told when the job has ended. None tells nothing."""
 
     def __post_init__(self) -> None:
         validate_tenant(self.tenant)

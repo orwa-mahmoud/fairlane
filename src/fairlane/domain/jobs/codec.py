@@ -63,6 +63,10 @@ class Codec[T]:
             data = json.loads(text)
         except (ValueError, RecursionError) as exc:
             raise InvalidPayloadError("value is not valid JSON.") from exc
+        return self.from_json_value(data)
+
+    def from_json_value(self, data: object) -> T:
+        """Build the value from JSON that was read already."""
         decoded: T = self._shape.decode(data, "value")
         return decoded
 

@@ -37,6 +37,11 @@ class SqlServerDatabase(Database):
 
     @override
     async def drop(self) -> None:
+        # The driver keeps closed connections open. Taking the database from them waits for seconds.
+        every = "SELECT session_id, DB_NAME(database_id) FROM sys.dm_exec_sessions"
+        for session, name in _query(self._server_url, every):
+            if name == self.name:
+                _query(self._server_url, f"KILL {session}")
         _query(
             self._server_url,
             f"ALTER DATABASE [{self.name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE",

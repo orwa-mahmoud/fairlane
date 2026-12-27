@@ -90,7 +90,7 @@ async def check(client: Client, _: Namespace) -> Answer:
 
 async def work(client: Client, arguments: Namespace) -> Answer:
     """Run a worker until the process is told to stop."""
-    worker = Worker(client, load_registry(arguments.jobs), name=arguments.name)
+    worker = Worker(client, load_named(arguments.jobs, JobRegistry), name=arguments.name)
     running = asyncio.create_task(worker.run())
 
     def stop() -> None:
@@ -99,7 +99,7 @@ async def work(client: Client, arguments: Namespace) -> Answer:
             running.cancel()
         worker.stop()
 
-    _on_stop_signal(stop)
+    on_stop_signal(stop)
     room, lanes = output.room_text(worker.capacity), output.lanes_text(worker.capacity)
     print(f"Worker {worker.name} is running: {room}, lanes {lanes}.", file=sys.stderr, flush=True)
     await asyncio.wait([running])
@@ -127,14 +127,14 @@ async def serve_ui(client: Client, arguments: Namespace) -> Answer:
         server.should_exit = True
         client.watch.end()  # The open pages would otherwise hold their connections.
 
-    _on_stop_signal(stop)
+    on_stop_signal(stop)
     address = address_of(arguments.host, listening)
     print(f"The admin page is at {address}", file=sys.stderr, flush=True)
     await server.serve(sockets=[listening])
     return Answer({"address": address, "stopped": True}, "The admin page stopped.")
 
 
-def _on_stop_signal(stop: Callable[[], None]) -> None:
+def on_stop_signal(stop: Callable[[], None]) -> None:
     """Call ``stop`` for each signal that asks this process to end."""
     loop = asyncio.get_running_loop()
     if sys.platform == "win32":
@@ -152,7 +152,7 @@ def _on_stop_signal(stop: Callable[[], None]) -> None:
 
 
 async def enqueue(client: Client, arguments: Namespace) -> Answer:
-    registry = load_registry(arguments.jobs)
+    registry = load_named(arguments.jobs, JobRegistry)
     kind = registry.kind(arguments.kind, arguments.payload_version)
     submitted = await client.enqueue(
         kind,
@@ -193,7 +193,7 @@ async def explain(client: Client, arguments: Namespace) -> Answer:
 
 async def list_jobs(client: Client, arguments: Namespace) -> Answer:
     jobs = await client.jobs(
-        tenant=_scope(arguments),
+        tenant=scope_of(arguments),
         owner=arguments.owner,
         states=[JobState(state) for state in arguments.state],
         kind=arguments.kind,
@@ -207,11 +207,11 @@ async def list_jobs(client: Client, arguments: Namespace) -> Answer:
         {**document, "state": "worker lost"} if document["worker_lost_at"] else document
         for document in documents
     ]
-    text = output.table(shown, _columns(arguments, JOB_COLUMNS))
+    text = output.table(shown, columns_for(arguments, JOB_COLUMNS))
     if more is not None:
         text += f"\n\nMore: --before {more}"
     if not jobs:
-        text += _left_out(arguments)
+        text += left_out(arguments)
     return Answer({"jobs": documents, "next_before": more}, text)
 
 
@@ -253,11 +253,11 @@ async def resolve(client: Client, arguments: Namespace) -> Answer:
 
 
 async def list_schedules(client: Client, arguments: Namespace) -> Answer:
-    stored = await client.schedules(tenant=_scope(arguments))
+    stored = await client.schedules(tenant=scope_of(arguments))
     documents = [schedule_document(schedule) for schedule in stored]
-    text = output.table(documents, _columns(arguments, SCHEDULE_COLUMNS))
+    text = output.table(documents, columns_for(arguments, SCHEDULE_COLUMNS))
     if not stored:
-        text += _left_out(arguments)
+        text += left_out(arguments)
     return Answer({"schedules": documents}, text)
 
 
@@ -334,13 +334,15 @@ async def clean_up(client: Client, arguments: Namespace) -> Answer:
         failed_days=arguments.failed_days,
         history_days=arguments.history_days,
         key_days=arguments.key_days,
+        event_days=arguments.event_days,
+        refused_days=arguments.refused_days,
     )
     act = client.clean_up if arguments.delete else client.preview_cleanup
-    counts = asdict(await act(retention, tenant=_scope(arguments)))
+    counts = asdict(await act(retention, tenant=scope_of(arguments)))
     lead = "Deleted" if arguments.delete else "Would delete (repeat with --delete)"
     text = f"{lead}: " + ", ".join(f"{count} {name}" for name, count in counts.items())
     if not any(counts.values()):
-        text += _left_out(arguments)
+        text += left_out(arguments)
     return Answer({**counts, "deleted": arguments.delete}, text)
 
 
@@ -407,8 +409,8 @@ def write_log() -> None:
         logger.disabled = False
 
 
-def load_registry(path: str) -> JobRegistry:
-    """Import the registry an operator named as ``module:attribute``, and begin the log."""
+def load_named[T](path: str, wanted: type[T]) -> T:
+    """Import what an operator named as ``module:attribute``, and begin the log."""
     module, _, attribute = path.partition(":")
     if not module or not attribute or module.startswith("."):
         raise ConfigurationError(f"{path!r} does not look like module:attribute.")
@@ -432,25 +434,25 @@ def load_registry(path: str) -> JobRegistry:
         raise
     write_log()
     found = getattr(loaded, attribute, None)
-    if not isinstance(found, JobRegistry):
-        meant = [name for name, value in vars(loaded).items() if isinstance(value, JobRegistry)]
+    if not isinstance(found, wanted):
+        meant = [name for name, value in vars(loaded).items() if isinstance(value, wanted)]
         hint = f"Did you mean {module}:{meant[0]}?" if meant else f"There is none in {module}."
-        raise ConfigurationError(f"{path!r} is not a JobRegistry. {hint}")
+        raise ConfigurationError(f"{path!r} is not a {wanted.__name__}. {hint}")
     return found
 
 
-def _scope(arguments: Namespace) -> str | All | None:
+def scope_of(arguments: Namespace) -> str | All | None:
     return ALL if arguments.all_tenants else arguments.tenant
 
 
-def _left_out(arguments: Namespace) -> str:
+def left_out(arguments: Namespace) -> str:
     """Say after an empty answer that the work of tenants was not looked at."""
-    if _scope(arguments) is not None:
+    if scope_of(arguments) is not None:
         return ""
     return "\nThis covers only work without a tenant. For the rest give --tenant or --all-tenants."
 
 
-def _columns(arguments: Namespace, columns: Sequence[str]) -> Sequence[str]:
+def columns_for(arguments: Namespace, columns: Sequence[str]) -> Sequence[str]:
     """Say whose row it is when rows of several tenants are shown together."""
     return ("tenant", *columns) if arguments.all_tenants else columns
 

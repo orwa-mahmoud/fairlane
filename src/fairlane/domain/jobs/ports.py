@@ -6,6 +6,8 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
+from fairlane.domain.bridges.events import EventStore
+from fairlane.domain.bridges.refusals import RefusedMessageStore
 from fairlane.domain.jobs.activity import Activity
 from fairlane.domain.jobs.changes import ChangeFinder
 from fairlane.domain.jobs.entities import (
@@ -40,6 +42,13 @@ LARGEST_GROUP = 500
 """The most jobs that one claim or one settlement takes."""
 JOBS_ORDERED = 10_000
 """The most jobs that a list counts, orders and has pages for."""
+
+
+def validate_limit(limit: int) -> None:
+    """Refuse a page that is empty or too large to read at once."""
+    if not 1 <= limit <= LARGEST_PAGE:
+        raise InvalidJobError(f"A page holds from 1 to {LARGEST_PAGE} rows.")
+
 
 type Clock = Callable[[], datetime]
 
@@ -204,8 +213,7 @@ class JobQuery:
         if not isinstance(self.tenant, All):
             validate_tenant(self.tenant)
         validate_owner(self.owner)
-        if not 1 <= self.limit <= LARGEST_PAGE:
-            raise InvalidJobError(f"A page holds from 1 to {LARGEST_PAGE} jobs.")
+        validate_limit(self.limit)
 
     @property
     def without_index(self) -> bool:
@@ -278,7 +286,9 @@ class PoolUsage:
     """How long connections were borrowed in total."""
 
 
-class JobStore(ScheduleStore, RetentionStore, WorkerStore, Protocol):
+class JobStore(
+    ScheduleStore, RetentionStore, WorkerStore, EventStore, RefusedMessageStore, Protocol
+):
     """Durable job storage. Each call is one short transaction unless a connection is given."""
 
     async def migrate(self, guard: TenantGuard | None = None) -> None:

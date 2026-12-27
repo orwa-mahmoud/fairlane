@@ -5,8 +5,10 @@ from typing import Any
 
 import pytest
 
-from fairlane import Client, JobContext, JobRegistry, TenantDeletion
+from fairlane import Client, JobContext, JobRegistry, Publish, RefusalReason, TenantDeletion
 from fairlane.application.worker import UPKEEP_PAUSE_SECONDS
+from fairlane.domain.bridges.brokers import Delivery
+from fairlane.domain.bridges.refusals import MessageRefusedError
 from fairlane.domain.jobs.entities import Job, JobState, JobSubmission
 from fairlane.domain.jobs.ports import JobStore, OperatorAction, Settlement
 from fairlane.domain.schedules.entities import Schedule
@@ -19,7 +21,15 @@ from support.jobs import Message
 from support.workers import DEADLINE_SECONDS, running, until
 
 ORLA = OperatorAction(actor="orla")
-TABLES = ("jobs", "history", "idempotency_keys", "schedules", "tenants")
+TABLES = (
+    "jobs",
+    "history",
+    "idempotency_keys",
+    "schedules",
+    "tenants",
+    "events",
+    "refused_messages",
+)
 
 
 def submission(tenant: str | None, key: str, **options: Any) -> JobSubmission:
@@ -41,10 +51,13 @@ async def fill(store: JobStore, clock: ManualClock, tenant: str | None) -> None:
         if state in (JobState.SUCCEEDED, JobState.UNCERTAIN):
             await store.finish_step(job, "charge", '"private"')
         assert await settle_one(store, job, Settlement(state=state, retry_after_seconds=60))
-    cancelled = await store.enqueue(submission(tenant, "cancelled"))
+    cancelled = await store.enqueue(submission(tenant, "cancelled", publish=Publish.OUTCOME))
     await store.cancel(cancelled.job_id, tenant=tenant, action=ORLA)
     await store.enqueue(submission(tenant, "waiting", lane="heavy", ordering_key="chat"))
     await store.enqueue(submission(tenant, "scheduled", due_at=clock.now.replace(year=2100)))
+    refusal = MessageRefusedError(RefusalReason.INVALID_DATA, "No text.", tenant=tenant)
+    message = Delivery(body=b"private", position=f"orders/{tenant}")
+    await store.refuse("orders", message, refusal, keep_content=True)
     daily = Recurrence.parse("0 9 * * *", "UTC")
     await store.put_schedule(
         Schedule(
@@ -55,7 +68,7 @@ async def fill(store: JobStore, clock: ManualClock, tenant: str | None) -> None:
     )
 
 
-FILLED = TenantDeletion(jobs=7, steps=2, history=5, keys=7, schedules=1)
+FILLED = TenantDeletion(jobs=7, steps=2, history=5, keys=7, schedules=1, events=1, refused=1)
 
 
 async def rows_of(database: Database, tenant: str) -> dict[str, list[tuple[Any, ...]]]:

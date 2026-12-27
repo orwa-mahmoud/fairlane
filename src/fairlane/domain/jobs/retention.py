@@ -16,7 +16,7 @@ class Retention:
     """Ages in days after which stored rows may be deleted. None keeps them for ever.
 
     Work that is unfinished or uncertain is never deleted, and neither is its history or its
-    idempotency key, whatever their age.
+    idempotency key, whatever their age. An event that no broker has yet stays too.
     """
 
     succeeded_days: float | None = 7
@@ -28,6 +28,10 @@ class Retention:
     key_days: float | None = 30
     """Idempotency keys, counted from the submission. They may outlive their job, and the key of a
     failed job lasts at least as long as the job, which can still be retried."""
+    event_days: float | None = 7
+    """Events that a broker has, counted from when it confirmed them."""
+    refused_days: float | None = 30
+    """Messages that became no job, and events that a broker did not take."""
 
     def __post_init__(self) -> None:
         for field in fields(self):
@@ -50,6 +54,10 @@ class Cleanup:
     """History entries."""
     keys: int = 0
     """Idempotency keys."""
+    events: int = 0
+    """Events that a broker has."""
+    refused: int = 0
+    """Messages that became no job, and events that a broker did not take."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -66,6 +74,10 @@ class TenantDeletion:
     """Idempotency keys."""
     schedules: int = 0
     """Schedules."""
+    events: int = 0
+    """Events about its jobs, also those that no broker has yet."""
+    refused: int = 0
+    """Messages for it that became no job."""
     left: int = 0
     """Jobs that stay for now, because a worker runs them. They are not in the other numbers. A
     deletion asks them to stop. Repeat it until this is 0."""

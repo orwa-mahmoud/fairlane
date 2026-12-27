@@ -1,7 +1,7 @@
 """The command line reads the Redis namespace the same way an application does."""
 
-from cli.test_commands import Operator
 from support.databases import Database
+from support.operator import Operator
 
 
 async def test_wrong_redis_namespace_is_refused_with_the_variable_to_correct(

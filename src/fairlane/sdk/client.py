@@ -9,11 +9,14 @@ from datetime import datetime
 from types import TracebackType
 from typing import Self
 
+from fairlane._starting import end_starting_child
 from fairlane.application.changes import ChangeWatch
 from fairlane.application.wakeup import WakeSignal, WakeTransport
 from fairlane.bootstrap.stores import open_store
 from fairlane.bootstrap.wakeups import open_redis
 from fairlane.configuration.settings import DEFAULT_REDIS_NAMESPACE, Settings
+from fairlane.domain.bridges.events import EventState, StoredEvent
+from fairlane.domain.bridges.refusals import RefusedMessage
 from fairlane.domain.jobs.activity import Activity
 from fairlane.domain.jobs.changes import JobChange
 from fairlane.domain.jobs.entities import (
@@ -40,6 +43,7 @@ from fairlane.domain.jobs.ports import (
     PageQuery,
     RunNow,
     Submitted,
+    validate_limit,
     validate_period,
 )
 from fairlane.domain.jobs.registration import JobKind, require_kind
@@ -49,8 +53,12 @@ from fairlane.domain.schedules.recurrence import Recurrence
 from fairlane.domain.scheduling.explain import Explanation, explain
 from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.domain.workers import StoredWorker, WorkerHealth
-from fairlane.errors import InvalidJobError, JobNotFoundError
-from fairlane.infrastructure.execution.starting import end_starting_child
+from fairlane.errors import (
+    EventNotFoundError,
+    InvalidJobError,
+    JobNotFoundError,
+    MessageNotFoundError,
+)
 from fairlane.sdk.audit import AuditLog, audit_logger, whose_work
 
 FIRST_PAUSE_SECONDS = 0.01
@@ -624,6 +632,61 @@ class Client:
         """End a schedule. Cancel jobs it already submitted with ``cancel``."""
         await self.store.delete_schedule(name, tenant=tenant)
 
+    async def events(
+        self,
+        *,
+        tenant: str | All | None = None,
+        state: EventState | None = None,
+        before: int | None = None,
+        limit: int = 50,
+    ) -> Sequence[StoredEvent]:
+        """List what a ``Bridge`` tells a broker about the jobs of a tenant, newest first.
+
+        Pass the last event's ``sequence`` as ``before`` to read the next page.
+        """
+        validate_limit(limit)
+        return await self.store.events(tenant=tenant, state=state, before=before, limit=limit)
+
+    async def send_again(self, event_id: str, *, tenant: str | None = None) -> None:
+        """Send an event once more that was set aside, or that a receiver has lost.
+
+        It keeps its id. Raises ``EventNotFoundError`` when there is none, or when it waits.
+        """
+        if not await self.store.send_again(event_id, tenant=tenant):
+            raise EventNotFoundError(event_id)
+
+    async def refused_messages(
+        self,
+        *,
+        tenant: str | All | None = None,
+        intake: str | None = None,
+        before: int | None = None,
+        limit: int = 50,
+    ) -> Sequence[RefusedMessage]:
+        """List the messages that did not become a job, newest first.
+
+        A message whose tenant its route did not allow, or that could not be read, has no tenant
+        here. Pass the last one's ``sequence`` as ``before`` to read the next page.
+        """
+        validate_limit(limit)
+        return await self.store.refused_messages(
+            tenant=tenant, intake=intake, before=before, limit=limit
+        )
+
+    async def try_message_again(self, message_id: str, *, tenant: str | None = None) -> None:
+        """Let the intake look at a refused message again, for example after a new route.
+
+        The running ``Bridge`` with this intake does so within some seconds. The message leaves the
+        list when it has become a job.
+        """
+        if not await self.store.try_message_again(message_id, tenant=tenant):
+            raise MessageNotFoundError(message_id)
+
+    async def forget_message(self, message_id: str, *, tenant: str | None = None) -> None:
+        """Delete a refused message that nobody needs."""
+        if not await self.store.forget_message(message_id, tenant=tenant):
+            raise MessageNotFoundError(message_id)
+
     async def preview_cleanup(
         self, retention: Retention, *, tenant: str | All | None = None
     ) -> Cleanup:
@@ -718,6 +781,7 @@ class Client:
             ordering_key=ordering_key,
             idempotency_key=idempotency_key,
             correlation_id=correlation_id,
+            publish=options.publish,
         )
 
     async def close(self) -> None:

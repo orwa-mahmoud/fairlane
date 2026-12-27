@@ -52,6 +52,11 @@ _KEYS: Final = _Expiry(
     "created_at",
     f"NOT {_CAN_RUN_AGAIN}",
 )
+_EVENTS: Final = _Expiry("fairlane_events", ("sequence",), "settled_at", "x.state = 'sent'")
+_SET_ASIDE: Final = _Expiry("fairlane_events", ("sequence",), "settled_at", "x.state = 'set_aside'")
+_REFUSED: Final = _Expiry(
+    "fairlane_refused_messages", ("sequence",), "refused_at", "x.try_again = 0"
+)
 
 
 class RetentionQueries(SqlBase):
@@ -105,6 +110,9 @@ class RetentionQueries(SqlBase):
             + await run(_CANCELLED, retention.failed_days),
             history=await run(_HISTORY, retention.history_days),
             keys=await run(_KEYS, retention.key_days),
+            events=await run(_EVENTS, retention.event_days),
+            refused=await run(_REFUSED, retention.refused_days)
+            + await run(_SET_ASIDE, retention.refused_days),
         )
 
     async def _oldest(
