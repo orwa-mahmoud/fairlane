@@ -1,6 +1,6 @@
 """Opens the adapter that belongs to a broker's settings."""
 
-from fairlane.bootstrap.backends import RABBITMQ_DRIVER
+from fairlane.bootstrap.backends import NATS_DRIVER, RABBITMQ_DRIVER, SQS_DRIVER
 from fairlane.domain.bridges.brokers import (
     Destination,
     EventPublisher,
@@ -10,7 +10,8 @@ from fairlane.domain.bridges.brokers import (
 from fairlane.errors import ConfigurationError
 from fairlane.infrastructure.brokers.jetstream.settings import JetStreamConsumer, JetStreamSubject
 from fairlane.infrastructure.brokers.memory.settings import MemoryQueue, MemoryTopic
-from fairlane.infrastructure.brokers.rabbitmq.settings import RabbitQueue
+from fairlane.infrastructure.brokers.rabbitmq.settings import RabbitExchange, RabbitQueue
+from fairlane.infrastructure.brokers.sqs.settings import SqsQueue
 
 
 def open_queue(queue: Queue) -> IncomingMessages:
@@ -20,6 +21,11 @@ def open_queue(queue: Queue) -> IncomingMessages:
             from fairlane.infrastructure.brokers.memory.incoming import MemoryMessages
 
             return MemoryMessages(queue)
+        case JetStreamConsumer():
+            NATS_DRIVER.load()
+            from fairlane.infrastructure.brokers.jetstream.incoming import JetStreamMessages
+
+            return JetStreamMessages(queue)
         case RabbitQueue():
             RABBITMQ_DRIVER.load()
             from fairlane.infrastructure.brokers.rabbitmq.incoming import RabbitMessages

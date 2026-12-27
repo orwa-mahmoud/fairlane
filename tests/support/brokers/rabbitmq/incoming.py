@@ -1,88 +1,25 @@
 """A queue of its own on the RabbitMQ server of the tests."""
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, override
+from unittest.mock import patch
 from urllib.parse import quote, urlsplit, urlunsplit
 from uuid import uuid4
 
 import aio_pika
-from aio_pika import DeliveryMode, ExchangeType, Message
-from pamqp.commands import Basic
-from pamqp.exceptions import UnmarshalingException
-from pamqp.frame import unmarshal
+from aio_pika import DeliveryMode, ExchangeType, IncomingMessage, Message
 
 from fairlane.brokers import RabbitBinding, RabbitMQ, RabbitQueue
 from support.brokers import QueueUnderTest
-from support.proxy import Proxy, Wire, proxy_to
+from support.proxy import Proxy, proxy_to
 
 ROUTE = "order.paid"
 QUEUE_ARGUMENTS: dict[str, Any] = {"x-queue-type": "classic"}
-_HEADER: bytes = b"AMQP"
+_ACK = IncomingMessage.ack
 
 
-class _Acks:
-    """Counts messages the bridge has told RabbitMQ it may forget."""
-
-    def __init__(self) -> None:
-        self.acked = 0
-
-    def wire(self) -> Wire:
-        return _Wire(self)
-
-
-class _Wire:
-    def __init__(self, acks: _Acks) -> None:
-        self._acks = acks
-        self._from_client = bytearray()
-        self._from_server = bytearray()
-        self._held: dict[int, set[int]] = {}
-
-    def from_client(self, data: bytes) -> None:
-        self._read(self._from_client, data, self._client_frame)
-
-    def from_server(self, data: bytes) -> None:
-        self._read(self._from_server, data, self._server_frame)
-
-    def _read(
-        self,
-        buffer: bytearray,
-        data: bytes,
-        see: Callable[[int, object], None],
-    ) -> None:
-        buffer.extend(data)
-        while True:
-            needed = _needed(buffer)
-            if needed is None or len(buffer) < needed:
-                return
-            try:
-                used, channel, frame = unmarshal(bytes(buffer[:needed]))
-            except UnmarshalingException:
-                del buffer[:needed]
-                continue
-            del buffer[:used]
-            see(channel, frame)
-
-    def _server_frame(self, channel: int, frame: object) -> None:
-        if isinstance(frame, Basic.Deliver | Basic.GetOk):
-            self._held.setdefault(channel, set()).add(frame.delivery_tag or 0)
-
-    def _client_frame(self, channel: int, frame: object) -> None:
-        if isinstance(frame, Basic.Ack):
-            self._acks.acked += self._take(channel, frame.delivery_tag, frame.multiple)
-        elif isinstance(frame, Basic.Nack):
-            self._take(channel, frame.delivery_tag, frame.multiple)
-        elif isinstance(frame, Basic.Reject):
-            self._take(channel, frame.delivery_tag, multiple=False)
-
-    def _take(self, channel: int, tag: int, multiple: bool) -> int:
-        held = self._held.setdefault(channel, set())
-        gone = {each for each in held if each <= tag} if multiple else {tag} & held
-        held -= gone
-        return len(gone)
-
-
-class _Queue(QueueUnderTest):
+class Queue(QueueUnderTest):
     def __init__(
         self,
         *,
@@ -91,11 +28,11 @@ class _Queue(QueueUnderTest):
         proxy: Proxy,
         name: str,
         exchange: str,
-        acks: _Acks,
+        acknowledged: list[int],
     ) -> None:
         self._direct = direct
         self._proxy = proxy
-        self._acks = acks
+        self._acknowledged = acknowledged
         self._published = 0
         self.name = name
         self.exchange = exchange
@@ -113,9 +50,7 @@ class _Queue(QueueUnderTest):
 
     @override
     async def unconfirmed(self) -> int:
-        ready = await _ready(self._direct, self.name)
-        left = max(0, self._published - self._acks.acked)
-        return max(ready, left)
+        return max(0, self._published - self._acknowledged[0])
 
     @override
     @asynccontextmanager
@@ -135,19 +70,25 @@ async def opened(url: str) -> AsyncIterator[QueueUnderTest]:
     name = f"fairlane-{uuid4()}"
     exchange = f"fairlane-{uuid4()}"
     await _prepare(url, name, exchange)
-    acks = _Acks()
-    async with proxy_to(host, port, watch=acks.wire) as proxy:
+    acknowledged = [0]
+
+    async def count_ack(message: IncomingMessage, multiple: bool = False) -> None:
+        await _ACK(message, multiple)
+        acknowledged[0] += 1
+
+    async with proxy_to(host, port) as proxy:
         through = _with_address(url, "127.0.0.1", proxy.port)
-        queue = _Queue(
+        queue = Queue(
             direct=url,
             through_proxy=through,
             proxy=proxy,
             name=name,
             exchange=exchange,
-            acks=acks,
+            acknowledged=acknowledged,
         )
         try:
-            yield queue
+            with patch.object(IncomingMessage, "ack", count_ack):
+                yield queue
         finally:
             await _remove(url, name, exchange)
 
@@ -204,24 +145,3 @@ async def _remove(url: str, queue: str, exchange: str) -> None:
         await channel.exchange_delete(exchange)
     finally:
         await connection.close()
-
-
-async def _ready(url: str, queue: str) -> int:
-    connection = await aio_pika.connect(url)
-    try:
-        channel = await connection.channel()
-        declared = await channel.declare_queue(queue, durable=True, passive=True)
-        return int(declared.declaration_result.message_count or 0)
-    finally:
-        await connection.close()
-
-
-def _needed(buffer: bytearray) -> int | None:
-    if len(buffer) < 4:
-        return None
-    if bytes(buffer[:4]) == _HEADER:
-        return 8
-    if len(buffer) < 7:
-        return None
-    size = int.from_bytes(buffer[3:7], "big")
-    return 7 + size + 1

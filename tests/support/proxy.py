@@ -3,23 +3,11 @@
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from typing import Protocol
-
-
-class Wire(Protocol):
-    """Sees the bytes of one connection through the relay."""
-
-    def from_client(self, data: bytes) -> None:
-        """Take bytes the client sent."""
-
-    def from_server(self, data: bytes) -> None:
-        """Take bytes the server sent."""
 
 
 class Proxy:
-    def __init__(self, host: str, port: int, watch: Callable[[], Wire] | None = None) -> None:
+    def __init__(self, host: str, port: int) -> None:
         self._target = (host, port)
-        self._watch = watch
         self._open: set[asyncio.StreamWriter] = set()
         self._reachable = True
         self._holding = False
@@ -45,10 +33,9 @@ class Proxy:
             return
         far_reader, far_writer = await asyncio.open_connection(*self._target)
         self._open |= {writer, far_writer}
-        wire = None if self._watch is None else self._watch()
         await asyncio.gather(
-            _relay(reader, far_writer, None if wire is None else wire.from_client),
-            _relay(far_reader, writer, None if wire is None else wire.from_server),
+            _relay(reader, far_writer, lambda: True),
+            _relay(far_reader, writer, lambda: not self._holding),
             return_exceptions=True,
         )
         self._open -= {writer, far_writer}
@@ -57,12 +44,12 @@ class Proxy:
 async def _relay(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
-    seen: Callable[[bytes], None] | None = None,
+    may_pass: Callable[[], bool],
 ) -> None:
     try:
         while data := await reader.read(65536):
-            if seen is not None:
-                seen(data)
+            if not may_pass():
+                continue
             writer.write(data)
             await writer.drain()
     finally:
@@ -70,10 +57,8 @@ async def _relay(
 
 
 @asynccontextmanager
-async def proxy_to(
-    host: str, port: int, *, watch: Callable[[], Wire] | None = None
-) -> AsyncIterator[Proxy]:
-    proxy = Proxy(host, port, watch)
+async def proxy_to(host: str, port: int) -> AsyncIterator[Proxy]:
+    proxy = Proxy(host, port)
     server = await asyncio.start_server(proxy.accept, "127.0.0.1", 0)
     proxy.port = server.sockets[0].getsockname()[1]
     try:

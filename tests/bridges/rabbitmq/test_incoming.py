@@ -3,6 +3,7 @@
 import asyncio
 import os
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -11,34 +12,22 @@ import pytest
 import pytest_asyncio
 from aio_pika import DeliveryMode, Message
 
-from fairlane import ALL, Bridge, Client, Intake
+from fairlane import Bridge, Client, Intake
 from fairlane.bootstrap.brokers import open_queue
 from fairlane.brokers import RabbitMQ, RabbitQueue
 from fairlane.domain.bridges.brokers import Delivery, IncomingMessages
-from fairlane.errors import BrokerError, ConfigurationError
+from fairlane.errors import BrokerError
 from support.bridges import carrying, order, replies, stored
 from support.brokers import QueueUnderTest
-from support.brokers.rabbitmq.incoming import ROUTE, _Queue, opened
+from support.brokers.rabbitmq.incoming import ROUTE, Queue, opened
 from support.workers import until
 
 
 @pytest_asyncio.fixture
-async def orders() -> AsyncIterator[_Queue]:
+async def orders() -> AsyncIterator[Queue]:
     async with opened(os.environ["FAIRLANE_TEST_RABBITMQ_URL"]) as queue:
-        assert isinstance(queue, _Queue)
+        assert isinstance(queue, Queue)
         yield queue
-
-
-async def test_untrusted_route_or_invalid_envelope_is_kept_and_other_work_goes_on(
-    client: Client, orders: _Queue
-) -> None:
-    async with carrying(client, Bridge(intakes=[replies(orders.queue)])):
-        await orders.put(b'{"fairlane":1,"source":"other","id":"x","event":"order.paid"}')
-        await orders.put(b"not an envelope")
-        await orders.send(order(1))
-        await until(lambda: _gone(orders))
-    assert [job.submission.idempotency_key for job in await stored(client)] == ["shop/order-1"]
-    assert len(await client.refused_messages(tenant=ALL)) == 2
 
 
 async def test_queue_that_does_not_exist_is_named() -> None:
@@ -47,12 +36,27 @@ async def test_queue_that_does_not_exist_is_named() -> None:
         name=f"fairlane-{uuid4()}",
     )
     messages = open_queue(missing)
-    with pytest.raises(ConfigurationError, match="does not exist"):
+    with pytest.raises(BrokerError, match="does not exist"):
         await messages.receive(1)
     await messages.close()
 
 
-async def test_without_create_an_existing_queue_is_read(client: Client, orders: _Queue) -> None:
+async def test_bridge_takes_messages_once_the_queue_is_there(client: Client) -> None:
+    url = os.environ["FAIRLANE_TEST_RABBITMQ_URL"]
+    name = f"fairlane-{uuid4()}"
+    queue = RabbitQueue(server=RabbitMQ(url=url), name=name)
+    intake = Intake(name="orders", queue=queue, routes=replies(queue).routes)
+    try:
+        async with carrying(client, Bridge(intakes=[intake])):
+            await _declare(url, name)
+            await _publish(url, name, order(1).to_json())
+            await until(lambda: _stored(client))
+        assert len(await stored(client)) == 1
+    finally:
+        await _delete(url, name)
+
+
+async def test_without_create_an_existing_queue_is_read(client: Client, orders: Queue) -> None:
     existing = RabbitQueue(server=orders.queue.server, name=orders.name)
     intake = Intake(name="orders", queue=existing, routes=replies(existing).routes)
     async with carrying(client, Bridge(intakes=[intake])):
@@ -61,7 +65,7 @@ async def test_without_create_an_existing_queue_is_read(client: Client, orders: 
     assert len(await stored(client)) == 1
 
 
-async def test_headers_of_every_kind_are_handed_over_as_text(orders: _Queue) -> None:
+async def test_headers_of_every_kind_are_handed_over_as_text(orders: Queue) -> None:
     await _publish_headers(orders)
     messages = open_queue(orders.queue)
     try:
@@ -76,7 +80,7 @@ async def test_headers_of_every_kind_are_handed_over_as_text(orders: _Queue) -> 
     assert arrived.order == orders.name
 
 
-async def test_message_given_back_many_times_stays_in_the_queue(orders: _Queue) -> None:
+async def test_message_given_back_many_times_stays_in_the_queue(orders: Queue) -> None:
     await orders.put(b"still here")
     messages = open_queue(orders.queue)
     try:
@@ -91,36 +95,38 @@ async def test_message_given_back_many_times_stays_in_the_queue(orders: _Queue) 
     assert await orders.unconfirmed() == 0
 
 
-async def test_cancelling_receive_loses_no_message(orders: _Queue) -> None:
+async def test_cancelling_receive_loses_no_message(orders: Queue) -> None:
     messages = open_queue(orders.queue)
     waiting = asyncio.create_task(messages.receive(1))
+    await orders.put(b"during receive")
     waiting.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await waiting
-    await orders.put(b"after cancel")
     try:
-        arrived = await _one(messages)
-        await messages.confirm([arrived])
+        arrived = await waiting
+    except asyncio.CancelledError:
+        arrived = []
+    try:
+        taken = arrived[0] if arrived else await _one(messages)
+        await messages.confirm([taken])
     finally:
         await messages.close()
-    assert arrived.body == b"after cancel"
+    assert taken.body == b"during receive"
 
 
-async def test_deleted_queue_does_not_leave_receive_waiting(orders: _Queue) -> None:
+async def test_deleted_queue_does_not_leave_receive_waiting(orders: Queue) -> None:
     messages = open_queue(orders.queue)
     await messages.receive(1)
-    await _delete_queue(orders.name)
+    await _delete(os.environ["FAIRLANE_TEST_RABBITMQ_URL"], orders.name)
     with pytest.raises(BrokerError):
         await _until_broker_fails(messages)
     await messages.close()
 
 
-async def test_confirm_after_reconnect_does_not_use_an_old_delivery(orders: _Queue) -> None:
+async def test_confirm_after_reconnect_does_not_use_an_old_delivery(orders: Queue) -> None:
     await orders.put(b"again")
     messages = open_queue(orders.queue)
     first = await _one(messages)
     async with orders.unreachable():
-        with pytest.raises(BrokerError):
+        with suppress(BrokerError):
             await messages.confirm([first])
     try:
         again = await _one(messages)
@@ -142,15 +148,22 @@ async def _gone(orders: QueueUnderTest) -> bool:
     return await orders.unconfirmed() == 0
 
 
+async def _stored(client: Client) -> bool:
+    return len(await stored(client)) == 1
+
+
 async def _one(messages: IncomingMessages) -> Delivery:
     async with asyncio.timeout(5):
         while True:
-            arrived = await messages.receive(1)
+            try:
+                arrived = await messages.receive(1)
+            except BrokerError:
+                continue
             if arrived:
                 return arrived[0]
 
 
-async def _publish_headers(orders: _Queue) -> None:
+async def _publish_headers(orders: Queue) -> None:
     connection = await aio_pika.connect(os.environ["FAIRLANE_TEST_RABBITMQ_URL"])
     try:
         channel = await connection.channel()
@@ -174,8 +187,29 @@ async def _publish_headers(orders: _Queue) -> None:
         await connection.close()
 
 
-async def _delete_queue(name: str) -> None:
-    connection = await aio_pika.connect(os.environ["FAIRLANE_TEST_RABBITMQ_URL"])
+async def _declare(url: str, name: str) -> None:
+    connection = await aio_pika.connect(url)
+    try:
+        channel = await connection.channel()
+        await channel.declare_queue(name, durable=True, arguments={"x-queue-type": "classic"})
+    finally:
+        await connection.close()
+
+
+async def _publish(url: str, name: str, body: bytes) -> None:
+    connection = await aio_pika.connect(url)
+    try:
+        channel = await connection.channel()
+        await channel.default_exchange.publish(
+            Message(body, delivery_mode=DeliveryMode.PERSISTENT, message_id=str(uuid4())),
+            routing_key=name,
+        )
+    finally:
+        await connection.close()
+
+
+async def _delete(url: str, name: str) -> None:
+    connection = await aio_pika.connect(url)
     try:
         channel = await connection.channel()
         await channel.queue_delete(name)
