@@ -789,7 +789,7 @@ async def test_leases_outlive_two_renewals_that_fail(
     assert (job.state, job.attempts) == (JobState.SUCCEEDED, 1)
 
 
-@pytest.mark.parametrize("wait", [float("nan"), float("inf"), 1.7e12, "30"])
+@pytest.mark.parametrize("wait", [float("nan"), float("inf"), 1.7e12, "30", -30])
 async def test_wait_that_is_no_time_leaves_the_next_attempt_to_the_retry_policy(
     client: Client, wait: Any, caplog: pytest.LogCaptureFixture
 ) -> None:

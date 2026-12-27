@@ -5,6 +5,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Final
 
+from fairlane._numbers import is_zero_or_more
 from fairlane.domain.jobs.entities import MAX_KEY_LENGTH, ErrorCode, validate_name
 from fairlane.domain.jobs.policies import LONGEST_RETRY_WAIT_SECONDS
 from fairlane.errors import (
@@ -106,7 +107,11 @@ def _wait(given: object) -> float | None:
     """
     if given is None:
         return None
-    if isinstance(given, int | float) and abs(given) <= LONGEST_RETRY_WAIT_SECONDS:
+    if (
+        isinstance(given, int | float)
+        and is_zero_or_more(given)
+        and given <= LONGEST_RETRY_WAIT_SECONDS
+    ):
         return given
     logger.error(
         "The wait of %r seconds before another attempt cannot be used. "
