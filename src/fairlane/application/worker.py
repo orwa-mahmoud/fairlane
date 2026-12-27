@@ -17,19 +17,18 @@ from fairlane.application.memory import MemoryWatch
 from fairlane.application.observe import EventStream
 from fairlane.application.own_hold import OwnHold
 from fairlane.application.own_order import OwnOrder, Pick
+from fairlane.application.own_reports import OwnReports
 from fairlane.application.progress import ProgressKeeper
 from fairlane.application.recover import RECLAIMED_PER_ROUND, LeaseKeeper
 from fairlane.application.settle import OutcomeWriter
 from fairlane.application.tenants import RuleBook
 from fairlane.application.wakeup import WakeSignal, WakeTransport
-from fairlane.application.worker_peaks import WorkerPeaks
 from fairlane.domain.events import (
     AttemptEnded,
     AttemptStarted,
     JobLost,
     JobReference,
     Observer,
-    WorkerSampled,
 )
 from fairlane.domain.jobs.context import JobContext
 from fairlane.domain.jobs.entities import Job, JobEvent, JobState, Profile, Progress
@@ -42,8 +41,7 @@ from fairlane.domain.scheduling.capacity import Capacity, Mode
 from fairlane.domain.scheduling.order import order_for
 from fairlane.domain.scheduling.picker import Picker
 from fairlane.domain.scheduling.ports import SchedulingPolicy
-from fairlane.domain.scheduling.resources import Resources, least
-from fairlane.domain.workers import ConnectionUse, WorkerReport
+from fairlane.domain.scheduling.resources import least
 from fairlane.errors import ConfigurationError, StoreError
 
 logger = logging.getLogger("fairlane.worker")
@@ -105,14 +103,10 @@ class WorkerRunner:
         self._options = options
         self._signal = signal
         self._executors = executors
-        self._memory = memory
-        self._read_process = read_process
         self._transport = transport
-        self._peaks = WorkerPeaks()
         self._events = EventStream(observers)
         self._rules = RuleBook(policy.tenant_rule, mode=capacity.mode, worker=name)
         runnable = registry.runnable(capacity, executors)
-        self._demands = {(each.kind, each.version): each.demand for each in registry.options}
         self._ledger = ResourceLedger(capacity, smallest=least(each.demand for each in runnable))
         self._capacity_freed = asyncio.Event()
         self.stopping = False
@@ -157,6 +151,21 @@ class WorkerRunner:
             jobs_ahead=options.jobs_ahead,
             memory=memory,
         )
+        self._reports = OwnReports(
+            name=name,
+            store=store,
+            events=self._events,
+            ledger=self._ledger,
+            rules=self._rules,
+            intake=self._intake,
+            demands={(each.kind, each.version): each.demand for each in registry.options},
+            running=self._tasks,
+            is_stopping=lambda: self.stopping,
+            report_seconds=options.report_seconds,
+            memory=memory,
+            transport=transport,
+            read_process=read_process,
+        )
 
     @property
     def running(self) -> Sequence[str]:
@@ -177,9 +186,9 @@ class WorkerRunner:
         self._events.start()
         background: list[asyncio.Task[Any]] = []
         try:
-            await self._report()
+            await self._reports.send()
             needed = [
-                asyncio.create_task(self._keep_reporting()),
+                asyncio.create_task(self._reports.run()),
                 asyncio.create_task(self._leases.run()),
                 asyncio.create_task(self._progress.run()),
             ]
@@ -208,7 +217,7 @@ class WorkerRunner:
             await self._outcomes.close()
             for executor in self._executors.values():
                 await executor.close()
-            await self._sign_off()
+            await self._reports.sign_off()
             await self._events.close()
 
     async def _hear(self, listen: Callable[[Callable[[], None]], Awaitable[None]]) -> None:
@@ -219,87 +228,6 @@ class WorkerRunner:
             logger.exception(
                 "Worker %s cannot listen for new work any more. Polling goes on.", self.name
             )
-
-    async def _keep_reporting(self) -> None:
-        while True:
-            await asyncio.sleep(self._options.report_seconds)
-            await self._report()
-
-    async def _report(self) -> None:
-        """Tell operators how this worker is doing. A failed report never stops work."""
-        report = self._own_report()
-        self._sample(report)
-        try:
-            await self._store.report_worker(report, next_in_seconds=self._options.report_seconds)
-        except StoreError:
-            logger.warning("Worker %s could not report its state.", self.name, exc_info=True)
-
-    def _own_report(self) -> WorkerReport:
-        used = self._ledger.used_by_lane
-        held = Resources()
-        for amount in used.values():
-            held += amount
-        self._peaks.note_held(held)
-        cpu, memory_mib = self._process_use()
-        pool = self._store.pool_usage()
-        return WorkerReport(
-            name=self.name,
-            running=len(self._tasks),
-            stopping=self.stopping,
-            capacity=self._ledger.capacity,
-            used=used,
-            used_by_compute=self._ledger.used_by_compute,
-            tenant_rule=self._rules.fixed,
-            tenant_rules=self._rules.limits,
-            demands=self._demands,
-            memory=None if self._memory is None else self._memory.look(),
-            connections=ConnectionUse(
-                size=pool.size,
-                in_use=pool.in_use,
-                waiting=pool.waiting,
-                most_in_use=pool.most_in_use,
-            ),
-            process_cpu_seconds=cpu,
-            process_memory_mib=memory_mib,
-            peak_used=self._peaks.held,
-            compute=dict(self._peaks.compute),
-        )
-
-    def _process_use(self) -> tuple[float | None, int | None]:
-        if self._read_process is None:
-            return None, None
-        try:
-            return self._read_process()
-        except (OSError, ValueError):
-            logger.warning(
-                "Worker %s could not read its own CPU time or memory.", self.name, exc_info=True
-            )
-            return None, None
-
-    def _sample(self, report: WorkerReport) -> None:
-        """Tell observers the same, and which jobs the last look passed over."""
-        self._events.emit(
-            WorkerSampled(
-                worker=self.name,
-                running=report.running,
-                used=report.used,
-                used_by_compute=report.used_by_compute,
-                capacity=report.capacity,
-                pool=self._store.pool_usage(),
-                waiting=self._intake.waiting,
-                oldest_wait_seconds=self._intake.oldest_wait_seconds,
-                wakeups_degraded=self._transport is not None and self._transport.degraded,
-                events_dropped=self._events.dropped,
-            )
-        )
-
-    async def _sign_off(self) -> None:
-        self._intake.forget_waits()
-        self._sample(self._own_report())
-        try:
-            await self._store.remove_worker(self.name)
-        except StoreError:
-            logger.warning("Worker %s stays listed as lost.", self.name, exc_info=True)
 
     async def _round(self) -> float:
         """Look at the queue once and return how long to wait before looking again.
@@ -426,7 +354,7 @@ class WorkerRunner:
                 context,
                 is_stopped=lambda: job.id in self._stop_reasons,
                 keep_message=self._options.keep_error_messages,
-                child_used=lambda cpu_seconds, memory_peak_mib: self._peaks.note_child(
+                child_used=lambda cpu_seconds, memory_peak_mib: self._reports.peaks.note_child(
                     job.submission.kind,
                     cpu_seconds=cpu_seconds,
                     memory_peak_mib=memory_peak_mib,
