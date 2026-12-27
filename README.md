@@ -163,7 +163,7 @@ until the broker has it. Install `fairlane[rabbitmq]`, `fairlane[kafka]`, `fairl
 - [Examples](https://fairlane.orwamahmoud.com/docs/examples/): complete programs.
 
 To work on Fairlane itself, read [AGENTS.md](https://github.com/orwa-mahmoud/fairlane/blob/main/AGENTS.md) and run
-`uv run --locked python checks.py`.
+`uv run --locked --all-extras python checks.py`.
 
 ## License
 

@@ -1,13 +1,16 @@
 """Every check of this repository, for developers and for CI.
 
-    uv run --locked python checks.py            the fast checks
-    uv run --locked python checks.py changed    only what the changes since origin/main affect
-    uv run --locked python checks.py release    everything a release needs, with one verdict
-    uv run --locked python checks.py list       every group and what it needs
-    uv run --locked python checks.py postgres   one group, or several
+    uv run --locked --all-extras python checks.py
 
-The fast group needs nothing but the repository. Any other group fails, and says why, when
-something it needs is missing or when it finds no test to run.
+runs the fast checks. Behind it goes
+
+    changed     only what the changes since origin/main affect
+    release     everything a release needs, with one verdict
+    list        every group and what it needs
+    postgres    one group, or several
+
+The fast group needs no server. Any other group fails, and says why, when something it needs is
+missing or when it finds no test to run.
 """
 
 import argparse
