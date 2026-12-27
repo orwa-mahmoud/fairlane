@@ -27,17 +27,18 @@ class Destination(DestinationUnderTest):
         self._proxy = proxy
 
     @override
-    async def arrived(self) -> list[bytes]:
+    async def arrived(self, stream: str | None = None) -> list[bytes]:
         client = await connect(direct(self.url))
         try:
             manager = client.jsm()
-            info = await manager.stream_info(self.stream)
+            name = stream or self.stream
+            info = await manager.stream_info(name)
             if info.state.messages == 0:
                 return []
             bodies: list[bytes] = []
             for sequence in range(info.state.first_seq, info.state.last_seq + 1):
                 try:
-                    message = await manager.get_msg(self.stream, seq=sequence)
+                    message = await manager.get_msg(name, seq=sequence)
                 except NotFoundError:
                     continue
                 if message.data is not None:
