@@ -16,8 +16,8 @@ database until it is back.
 | Amazon SQS | `fairlane[sqs]` | `SqsQueue` | `SqsQueue` |
 | NATS JetStream | `fairlane[nats]` | `JetStreamConsumer` | `JetStreamSubject` |
 
-All of them come from `fairlane.brokers`. [NATS JetStream](nats.md) has the streams, the rights and
-the limits of that broker.
+All of them come from `fairlane.brokers`. [RabbitMQ](rabbitmq.md) and [NATS JetStream](nats.md)
+have the rights and the limits of those brokers.
 
 ## A first bridge
 

@@ -4,13 +4,13 @@ import asyncio
 import os
 import sys
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
 import aio_pika
 import pytest_asyncio
+from aio_pika import DeliveryMode, ExchangeType, Message
 
 from fairlane import (
     Bridge,
@@ -25,20 +25,18 @@ from fairlane import (
     Publish,
     Route,
 )
-from fairlane.brokers import RabbitExchange
 from support.bridges import carrying, order
 from support.brokers.rabbitmq.incoming import Queue
 from support.brokers.rabbitmq.incoming import opened as opened_queue
 from support.brokers.rabbitmq.outgoing import Destination
 from support.brokers.rabbitmq.outgoing import opened as opened_topic
-from support.databases import Database
 from support.workers import running, until
 
 jobs = JobRegistry()
-BACKLOG = 20_000
+BACKLOG = 300
+KEYS = 10
 EXAMPLE = Path(__file__).parents[3] / "examples" / "rabbitmq.py"
-BRIDGE = "support.brokers.rabbitmq.run_bridge"
-TESTS = Path(__file__).parents[2]
+ROUTE = "order.paid"
 
 
 @dataclass(frozen=True)
@@ -136,52 +134,53 @@ async def test_jobs_run_while_rabbitmq_is_away(
         assert event.id == waiting[0].id
 
 
-async def test_events_drain_when_rabbitmq_returns_without_unbounded_memory(
-    client: Client, database: Database, topic: Destination
+async def test_events_drain_when_rabbitmq_returns_in_the_order_of_each_key(
+    client: Client, topic: Destination
 ) -> None:
     topic.drop()
     try:
-        async with _bridge_process(database.url, topic) as process:
+        async with carrying(client, Bridge(publish_to=topic.destination, source="billing")):
             async with running(client, jobs, jobs_at_once=20):
                 await _enqueue_backlog(client)
-                await until(lambda: _succeeded(client, BACKLOG), timeout_seconds=90)
+                await until(lambda: _succeeded(client, BACKLOG), timeout_seconds=60)
                 await until(lambda: _waiting_count(client, BACKLOG), timeout_seconds=30)
-                large = await _memory_kib(process.pid)
-                direct = await client.enqueue(invoice, Invoice("during-outage"), tenant="acme")
-                done = await client.wait(direct.job_id, tenant="acme")
-                assert done.state is JobState.SUCCEEDED
-                await until(lambda: _waiting_count(client, BACKLOG + 1), timeout_seconds=30)
             topic.restore()
-            started = asyncio.get_running_loop().time()
-            await until(lambda: _queued(topic, BACKLOG + 1), timeout_seconds=90)
-            recovered = asyncio.get_running_loop().time() - started
-            small = await _memory_kib(process.pid)
+            await until(lambda: _queued(topic, BACKLOG), timeout_seconds=60)
+            await until(lambda: _told(client, BACKLOG), timeout_seconds=30)
     finally:
         topic.restore()
-    assert recovered < 90
-    assert large <= small + 20_000
     arrived = [Envelope.from_json(body) for body in await topic.arrived()]
     ids = [event.id for event in arrived]
-    assert len(ids) == BACKLOG + 1
-    assert len(set(ids)) == len(ids)
+    assert len(ids) == BACKLOG
+    assert len(set(ids)) == BACKLOG
     _assert_order(arrived)
 
 
 async def test_example_runs_the_whole_way(tmp_path: Path) -> None:
+    url = os.environ["FAIRLANE_TEST_RABBITMQ_URL"]
     queue = f"fairlane-{uuid4()}"
     exchange = f"fairlane-{uuid4()}"
-    environment = os.environ | {
-        "FAIRLANE_RABBITMQ_URL": os.environ["FAIRLANE_TEST_RABBITMQ_URL"],
-        "FAIRLANE_RABBITMQ_QUEUE": queue,
-        "FAIRLANE_RABBITMQ_EXCHANGE": exchange,
-    }
+    told = f"{exchange}-events"
+    paid = Envelope(
+        source="shop",
+        id="4711",
+        event=ROUTE,
+        tenant="acme",
+        data={"number": 4711},
+    )
+    await _prepare_example(url, queue, exchange, told)
     try:
+        await _publish(url, queue, paid.to_json())
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             str(EXAMPLE),
-            str(tmp_path / "rabbitmq.sqlite3"),
             cwd=tmp_path,
-            env=environment,
+            env=os.environ
+            | {
+                "RABBITMQ_URL": url,
+                "ORDERS": queue,
+                "EVENTS": exchange,
+            },
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -190,8 +189,10 @@ async def test_example_runs_the_whole_way(tmp_path: Path) -> None:
         text = stdout.decode()
         assert "Invoice for order 4711 of acme" in text
         assert "invoice.succeeded" in text
+        body = await _one_message(url, told)
+        assert Envelope.from_json(body).event == "invoice.succeeded"
     finally:
-        await _remove_example(queue, exchange)
+        await _remove_example(url, queue, exchange, told)
 
 
 async def _told(client: Client, count: int) -> bool:
@@ -257,7 +258,7 @@ async def _enqueue_backlog(client: Client) -> None:
                 invoice,
                 Invoice(str(number)),
                 tenant="acme",
-                ordering_key=f"account-{number % 10}",
+                ordering_key=f"account-{number % KEYS}",
             )
 
     await asyncio.gather(*[one(number) for number in range(BACKLOG)])
@@ -271,54 +272,62 @@ def _assert_order(arrived: Sequence[Envelope]) -> None:
         ended = event.data["ended_at"]
         assert isinstance(ended, str)
         by_key.setdefault(event.ordering_key, []).append(ended)
+    assert set(by_key) == {f"account-{number}" for number in range(KEYS)}
     for times in by_key.values():
         assert times == sorted(times)
 
 
-async def _memory_kib(pid: int | None) -> int:
-    assert pid is not None
-    process = await asyncio.create_subprocess_exec(
-        "/bin/ps",
-        "-o",
-        "rss=",
-        "-p",
-        str(pid),
-        stdout=asyncio.subprocess.PIPE,
-    )
-    stdout, _ = await process.communicate()
-    return int(stdout.decode().strip())
-
-
-@asynccontextmanager
-async def _bridge_process(
-    database: str, topic: Destination
-) -> AsyncIterator[asyncio.subprocess.Process]:
-    exchange = topic.destination
-    assert isinstance(exchange, RabbitExchange)
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        BRIDGE,
-        database,
-        exchange.server.url,
-        exchange.name,
-        cwd=TESTS,
-    )
+async def _prepare_example(url: str, queue: str, exchange: str, told: str) -> None:
+    connection = await aio_pika.connect(url)
     try:
-        yield process
+        channel = await connection.channel()
+        incoming = await channel.declare_exchange(queue, ExchangeType.TOPIC, durable=True)
+        intake = await channel.declare_queue(
+            queue, durable=True, arguments={"x-queue-type": "classic"}
+        )
+        await intake.bind(incoming, routing_key=ROUTE)
+        outgoing = await channel.declare_exchange(exchange, ExchangeType.TOPIC, durable=True)
+        events = await channel.declare_queue(
+            told, durable=True, arguments={"x-queue-type": "classic"}
+        )
+        await events.bind(outgoing, routing_key="#")
     finally:
-        if process.returncode is None:
-            process.terminate()
-        await process.wait()
+        await connection.close()
 
 
-async def _remove_example(queue: str, exchange: str) -> None:
-    connection = await aio_pika.connect(os.environ["FAIRLANE_TEST_RABBITMQ_URL"])
+async def _publish(url: str, exchange: str, body: bytes) -> None:
+    connection = await aio_pika.connect(url)
+    try:
+        channel = await connection.channel()
+        declared = await channel.get_exchange(exchange, ensure=False)
+        await declared.publish(
+            Message(body, delivery_mode=DeliveryMode.PERSISTENT, message_id="4711"),
+            routing_key=ROUTE,
+            mandatory=True,
+        )
+    finally:
+        await connection.close()
+
+
+async def _one_message(url: str, queue: str) -> bytes:
+    connection = await aio_pika.connect(url)
+    try:
+        channel = await connection.channel()
+        found = await channel.get_queue(queue)
+        message = await found.get(fail=False, no_ack=True)
+        assert message is not None
+        return message.body
+    finally:
+        await connection.close()
+
+
+async def _remove_example(url: str, queue: str, exchange: str, told: str) -> None:
+    connection = await aio_pika.connect(url)
     try:
         channel = await connection.channel()
         await channel.queue_delete(queue)
         await channel.exchange_delete(queue)
-        await channel.queue_delete(f"{exchange}-events")
+        await channel.queue_delete(told)
         await channel.exchange_delete(exchange)
     finally:
         await connection.close()

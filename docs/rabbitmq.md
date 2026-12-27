@@ -33,9 +33,30 @@ give `RabbitMQ.tls` an `ssl.SSLContext`.
 
 Do not use the default `guest` user from another host. RabbitMQ refuses that.
 
+## Try it
+
+[examples/rabbitmq.py](../examples/rabbitmq.py) turns a paid order into a job and publishes how it
+ended. The example makes the intake queue and the exchange for events. Bind a queue for those
+events, send an order, run the example, then read the event. These commands are `rabbitmqadmin`
+of the management plugin. Inside a RabbitMQ container, run them there.
+
+```sh
+rabbitmqadmin exchanges declare --name orders --type topic --durable true
+rabbitmqadmin queues declare --name orders --type classic --durable true
+rabbitmqadmin bindings declare --source orders --destination-type queue --destination orders --routing-key order.paid
+rabbitmqadmin exchanges declare --name fairlane --type topic --durable true
+rabbitmqadmin queues declare --name fairlane-events --type classic --durable true
+rabbitmqadmin bindings declare --source fairlane --destination-type queue --destination fairlane-events --routing-key '#'
+rabbitmqadmin publish message --exchange orders --routing-key order.paid --payload '{"fairlane": 1, "source": "shop", "id": "4711", "event": "order.paid", "schema": 1, "tenant": "acme", "data": {"number": 4711}}'
+export RABBITMQ_URL=amqp://user:password@localhost/
+python examples/rabbitmq.py
+rabbitmqadmin get messages --queue fairlane-events
+```
+
 ## Rights
 
-RabbitMQ checks `configure`, `write` and `read` on each queue and exchange.
+RabbitMQ checks `configure`, `write` and `read` on each queue and exchange. Each right is a
+regular expression on the names.
 
 | What Fairlane does | Without `create` | With `create` |
 | --- | --- | --- |
@@ -60,7 +81,7 @@ the room the bridge asked for, at most 100. After a cancel, after trouble and on
 puts every unacknowledged message back.
 
 Every message of one queue is stored in the order it arrived. Messages of different keys on the
-same queue wait for each other.
+same queue wait for each other. Give each kind of message that must not wait a queue of its own.
 
 ## Events out
 
@@ -72,7 +93,9 @@ RabbitMQ must confirm the publish. A message that no queue takes is set aside. B
 send the event again. A body larger than `max_message_size` is set aside the same way. The default
 is 16 MiB. A full queue that rejects publishes leaves the event waiting and counts a try.
 
-A blocked broker does not confirm. The publish ends in time and the events are tried again.
+A blocked broker does not confirm. Fairlane waits 20 seconds for the confirm, then tries the
+events again. After the first failure it waits between a quarter of a second and half a second,
+and longer after each further failure, up to 30 seconds.
 
 ## When RabbitMQ is away
 
