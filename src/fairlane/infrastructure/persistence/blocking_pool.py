@@ -10,7 +10,7 @@ from typing import Any, Protocol
 
 from fairlane._finish import finish
 from fairlane.errors import StoreError
-from fairlane.infrastructure.persistence.gate import ConnectionGate, OneLoopAtATime
+from fairlane.infrastructure.persistence.gate import CLOSED_POOL, ConnectionGate, OneLoopAtATime
 
 logger = logging.getLogger("fairlane.store")
 
@@ -71,10 +71,10 @@ class BlockingPool[ConnectionT: BlockingConnection]:
     async def lend(self, *, urgent: bool = False) -> AsyncIterator[Lent[ConnectionT]]:
         """Lend a connection. One that could not roll back is closed instead of reused."""
         self._require_own_process()
-        self._closed = False
+        self._require_open()
         with self.loop.use():
             async with self.gate.enter(urgent=urgent):
-                lent = self._idle.pop() if self._idle else await self._open()
+                lent = await self._borrow()
                 try:
                     yield lent
                 finally:
@@ -108,7 +108,7 @@ class BlockingPool[ConnectionT: BlockingConnection]:
     async def close(self) -> None:
         """Close every connection, even if cancelled. One still at work closes when it comes back.
 
-        The next use opens the pool again.
+        A later use is refused.
         """
         self._require_own_process()
         self._closed = True
@@ -124,6 +124,20 @@ class BlockingPool[ConnectionT: BlockingConnection]:
             await lent.close()
         else:
             self._idle.append(lent)
+
+    def _require_open(self) -> None:
+        """Refuse a pool that has been closed."""
+        if self._closed:
+            raise StoreError(CLOSED_POOL)
+
+    async def _borrow(self) -> Lent[ConnectionT]:
+        """Take an idle connection or open one, unless the pool closed meanwhile."""
+        self._require_open()
+        lent = self._idle.pop() if self._idle else await self._open()
+        if self._closed:
+            await lent.close()
+            raise StoreError(CLOSED_POOL)
+        return lent
 
     def _require_own_process(self) -> None:
         """Refuse connections that were opened before a fork, which leaves their threads behind."""

@@ -65,8 +65,8 @@ class Client:
     out for work that belongs to none, such as a job of the system itself. When reading or
     changing something, leaving it out means the work without a tenant, never that of any tenant.
 
-    A client that was closed opens again when it is entered again, also in another event loop, as
-    the tests of a web application do that start it several times.
+    Using a client whose connections are closed raises ``StoreError``. Entering it again opens it,
+    also in another event loop, as the tests of a web application do that start it several times.
     """
 
     def __init__(

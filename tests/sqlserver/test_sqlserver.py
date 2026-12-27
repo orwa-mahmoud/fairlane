@@ -117,6 +117,22 @@ async def test_refused_row_undoes_its_whole_group(
         assert dict(stored) == dict(zip((job.id for job in claimed), results, strict=True))
 
 
+async def test_client_that_shares_a_pool_works_until_the_pool_closes(
+    database: SqlServerDatabase, pool: SqlServerPool
+) -> None:
+    client = Client.connect(database.url, pool=pool)
+    async with client:
+        await client.migrate()
+        submitted = await client.enqueue(reply, Message("a"), tenant="acme")
+    assert await client.get(submitted.job_id, tenant="acme") is not None
+    async with client:
+        assert await client.get(submitted.job_id, tenant="acme") is not None
+    await pool.close()
+    with pytest.raises(StoreError, match="client is closed"):
+        await client.get(submitted.job_id, tenant="acme")
+    assert pool.gate.in_use == 0
+
+
 async def test_lost_connection_is_replaced_without_an_open_transaction(
     database: SqlServerDatabase, pool: SqlServerPool
 ) -> None:

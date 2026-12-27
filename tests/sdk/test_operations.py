@@ -174,14 +174,6 @@ async def test_two_workers_share_one_client(client: Client, database: Database) 
     assert await client.workers() == []
 
 
-@pytest.mark.engine("postgres", "mysql")
-async def test_use_of_a_closed_client_is_named_as_the_mistake(client: Client) -> None:
-    await client.enqueue(reply, Message("private"))
-    await client.close()
-    with pytest.raises(StoreError, match="client is closed"):
-        await client.enqueue(reply, Message("private"))
-
-
 async def test_wait_with_long_pauses_finds_a_job_that_ended_within_its_time(
     database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:

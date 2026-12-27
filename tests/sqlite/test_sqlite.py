@@ -29,7 +29,7 @@ from support.claims import claim_one, settle_one
 from support.clock import ManualClock
 from support.databases import SqliteDatabase
 from support.jobs import Message, reply
-from support.workers import finished, running
+from support.workers import eventually, finished, running
 
 
 async def test_connection_without_a_transaction_is_refused(
@@ -332,6 +332,67 @@ async def test_connection_at_work_while_its_pool_closes_is_closed_after_it() -> 
     go_on.set()
     await working
     _assert_closed(opened, count=1)
+
+
+async def test_closed_pool_refuses_to_lend_a_connection() -> None:
+    opened, connect = _remembered_connections()
+    pool = BlockingPool(connect, size=2)
+    async with pool.lend():
+        pass
+    await pool.close()
+    with pytest.raises(StoreError, match="client is closed"):
+        async with pool.lend():
+            pass
+    await pool.close()
+    _assert_closed(opened, count=1)
+
+
+async def test_caller_waiting_when_the_pool_closes_is_refused() -> None:
+    opened, connect = _remembered_connections()
+    pool = BlockingPool(connect, size=2)
+    began, release = asyncio.Event(), asyncio.Event()
+
+    async def hold() -> None:
+        async with pool.lend():
+            began.set()
+            await release.wait()
+
+    async def wait_for_a_connection() -> None:
+        async with pool.lend():
+            pass
+
+    holding = asyncio.create_task(hold())
+    await began.wait()
+    waiting = asyncio.create_task(wait_for_a_connection())
+    await eventually(lambda: pool.gate.waiting == 1)
+    await pool.close()
+    release.set()
+    await holding
+    with pytest.raises(StoreError, match="client is closed"):
+        await waiting
+    _assert_closed(opened, count=1)
+    assert pool.gate.in_use == 0
+
+
+async def test_client_that_shares_a_pool_works_until_the_pool_closes(
+    database: SqliteDatabase,
+) -> None:
+    pool = SqlitePool(database.path, size=2, busy_timeout_seconds=5)
+    client = Client.connect(database.url, pool=pool)
+    try:
+        async with client:
+            await client.migrate()
+            submitted = await client.enqueue(reply, Message("a"), tenant="acme")
+        assert await client.get(submitted.job_id, tenant="acme") is not None
+        async with client:
+            assert await client.get(submitted.job_id, tenant="acme") is not None
+        await pool.close()
+        with pytest.raises(StoreError, match="client is closed"):
+            await client.get(submitted.job_id, tenant="acme")
+        assert pool.gate.in_use == 0
+    finally:
+        await pool.close()
+        await client.close()
 
 
 async def test_every_connection_is_closed_when_the_closing_is_cancelled() -> None:
