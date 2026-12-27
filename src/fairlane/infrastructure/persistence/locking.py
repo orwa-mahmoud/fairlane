@@ -9,7 +9,7 @@ from typing import Final
 FREE_ROWS: Final = " FOR UPDATE SKIP LOCKED"
 """Lock the rows that are free and leave out the others, on PostgreSQL and MySQL."""
 
-_ITS_TURN: Final = (
+ORDERING_KEY_TURN: Final = (
     " AND (j.ordering_key IS NULL OR j.active_key IS NOT NULL OR ("
     "NOT EXISTS (SELECT 1 FROM fairlane_jobs a"
     " WHERE a.tenant = j.tenant AND a.active_key = j.ordering_key)"
@@ -29,7 +29,7 @@ def claimable_jobs(*, hint: str = "", state: str = "j.state", lock: str = "") ->
     """
     chosen = f" WHERE j.id IN (?) AND {state} = 'waiting'"
     return "".join(
-        ("SELECT j.*, {time} AS now FROM fairlane_jobs j", hint, chosen, _ITS_TURN, lock)
+        ("SELECT j.*, {time} AS now FROM fairlane_jobs j", hint, chosen, ORDERING_KEY_TURN, lock)
     )
 
 

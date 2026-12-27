@@ -16,6 +16,7 @@ from fairlane.domain.jobs.entities import MAX_PRIORITY, JobState
 from fairlane.domain.jobs.ports import LARGEST_GROUP, WorkFilter
 from fairlane.domain.scheduling.ports import Candidate
 from fairlane.domain.scheduling.tenants import Scope
+from fairlane.infrastructure.persistence.locking import ORDERING_KEY_TURN
 from fairlane.infrastructure.persistence.schema import from_micros
 from fairlane.infrastructure.persistence.sql_base import (
     Row,
@@ -48,13 +49,6 @@ _IN_LANE: Final = " WHERE j.state = 'waiting' AND j.lane = ?"
 _OF_TENANT: Final = " AND j.tenant = ?"
 _WITHOUT_TENANTS: Final = " AND j.tenant NOT IN (?)"
 _WITHOUT_KEYS: Final = " AND (j.ordering_key IS NULL OR j.tenant <> ? OR j.ordering_key NOT IN (?))"
-_FIRST_OF_FREE_KEY: Final = (
-    " AND (j.ordering_key IS NULL OR j.active_key IS NOT NULL OR NOT EXISTS"
-    " (SELECT 1 FROM fairlane_jobs h WHERE h.tenant = j.tenant AND h.active_key = j.ordering_key)"
-    " AND NOT EXISTS (SELECT 1 FROM fairlane_jobs e WHERE e.tenant = j.tenant"
-    " AND e.ordering_key = j.ordering_key AND e.state = 'waiting' AND e.sequence < j.sequence))"
-)
-"""The condition for a job that its key lets start, whichever keys were looked up."""
 _MOST_URGENT: Final = " ORDER BY j.priority DESC, j.sequence LIMIT ?) bounded"
 _OLDEST: Final = " ORDER BY j.sequence LIMIT ?) bounded"
 _FIRST: Final = (
@@ -160,7 +154,7 @@ class _Search:
     def _without_keys(self) -> _Part:
         """The condition for a job that the keys looked up so far do not hold back."""
         if sum(map(len, self.keys.values())) >= MOST_KEYS:
-            return _FIRST_OF_FREE_KEY, ()
+            return ORDERING_KEY_TURN, ()
         text = _WITHOUT_KEYS * len(self.keys)
         pairs = ((tenant, tuple(sorted(keys))) for tenant, keys in self.keys.items())
         return text, tuple(value for pair in pairs for value in pair)
