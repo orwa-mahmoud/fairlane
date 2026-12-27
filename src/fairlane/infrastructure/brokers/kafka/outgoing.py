@@ -28,13 +28,8 @@ MAX_BATCH_BYTES: Final = 64 * 1024
 MAX_REQUEST_BYTES: Final = 100 * 1024 * 1024
 """Kafka's default ``socket.request.max.bytes``. A larger request never reaches the broker, so
 below this the topic's ``max.message.bytes`` decides."""
-_REFUSED: Final = (
-    MessageSizeTooLargeError,
-    RecordTooLargeError,
-    RecordListTooLargeError,
-    PolicyViolationError,
-)
 _TOO_LARGE: Final = (MessageSizeTooLargeError, RecordTooLargeError, RecordListTooLargeError)
+_REFUSED: Final = (*_TOO_LARGE, PolicyViolationError)
 
 
 @dataclass(slots=True)
@@ -45,6 +40,16 @@ class _Answers:
     refused: dict[str, str] = field(default_factory=dict)
     lost: Exception | None = None
 
+    def add(self, event: OutgoingEvent, error: BaseException | None) -> None:
+        if error is None:
+            self.confirmed.append(event.id)
+        elif isinstance(error, _REFUSED):
+            self.refused[event.id] = _refusal(error)
+        elif isinstance(error, KafkaError | OSError):
+            self.lost = error
+        else:
+            raise error
+
 
 class KafkaPublisher:
     """Sends events to one topic. The key is the ordering key of the event."""
@@ -54,80 +59,20 @@ class KafkaPublisher:
         self._producer: AIOKafkaProducer | None = None
 
     async def publish(self, events: Sequence[OutgoingEvent]) -> SendReport:
-        if not events:
-            return SendReport()
         answers = _Answers()
-        retry: list[OutgoingEvent] = []
-        timed_out: TimeoutError | None = None
-        limit = asyncio.timeout(PUBLISH_SECONDS)
         try:
-            async with limit:
-                await self._send(events, answers, retry if len(events) > 1 else None)
-                if retry and answers.lost is None:
-                    await self._alone(retry, answers)
-        except TimeoutError as exc:
-            # aiokafka can raise TimeoutError too; only this call's limit is ours to keep.
+            async with asyncio.timeout(PUBLISH_SECONDS) as limit:
+                await self._send(events, answers)
+                if len(events) > 1:
+                    await self._send_refused_alone(events, answers)
+        except TimeoutError:
             if not limit.expired():
                 raise
-            timed_out = exc
         except BaseException:
-            await self._drop()
+            await self.close()
             raise
-        return await self._report(events, answers, timed_out)
-
-    async def close(self) -> None:
-        await self._drop()
-
-    async def _send(
-        self,
-        events: Sequence[OutgoingEvent],
-        answers: _Answers,
-        retry: list[OutgoingEvent] | None,
-    ) -> None:
-        producer = await self._ready()
-        waiting: list[tuple[OutgoingEvent, asyncio.Future[object]]] = []
-        try:
-            for event in events:
-                try:
-                    future: asyncio.Future[object] = await producer.send(
-                        self._topic.name,
-                        value=event.body,
-                        key=event.order.encode(),
-                        headers=[(name, value.encode()) for name, value in event.headers.items()],
-                    )
-                except _REFUSED as exc:
-                    _refuse(event, exc, answers, retry)
-                except (KafkaError, OSError) as exc:
-                    answers.lost = exc
-                    break
-                else:
-                    waiting.append((event, future))
-            if waiting:
-                await asyncio.wait([future for _, future in waiting])
-        finally:
-            _collect(waiting, answers, retry)
-
-    async def _alone(self, events: Sequence[OutgoingEvent], answers: _Answers) -> None:
-        """Send each refused event alone. Kafka fails a whole batch when one record is too large."""
-        for event in events:
-            one = _Answers()
-            await self._send([event], one, None)
-            answers.confirmed.extend(one.confirmed)
-            answers.refused.update(one.refused)
-            if one.lost is not None:
-                answers.lost = one.lost
-                return
-
-    async def _report(
-        self,
-        events: Sequence[OutgoingEvent],
-        answers: _Answers,
-        timed_out: TimeoutError | None,
-    ) -> SendReport:
-        answered = {*answers.confirmed, *answers.refused}
-        unfinished = any(event.id not in answered for event in events)
-        if unfinished or answers.lost is not None or timed_out is not None:
-            await self._drop()
+        if len(answers.confirmed) + len(answers.refused) < len(events):
+            await self.close()  # A new producer does not send the unanswered events by itself.
         if answers.confirmed or answers.refused:
             return SendReport(confirmed=answers.confirmed, refused=answers.refused)
         if answers.lost is not None:
@@ -135,7 +80,46 @@ class KafkaPublisher:
         raise BrokerError(
             f"Kafka did not confirm events on topic {self._topic.name!r} in time. "
             "Check that the cluster runs and that the topic has in-sync replicas."
-        ) from timed_out
+        )
+
+    async def close(self) -> None:
+        producer = self._producer
+        self._producer = None
+        if producer is not None:
+            await _stop(producer)
+
+    async def _send(self, events: Sequence[OutgoingEvent], answers: _Answers) -> None:
+        """Send events together and note each answer, also of a send that is cut short."""
+        producer = await self._ready()
+        sent: list[tuple[OutgoingEvent, asyncio.Future[object]]] = []
+        try:
+            for event in events:
+                try:
+                    answer = await producer.send(
+                        self._topic.name,
+                        value=event.body,
+                        key=event.order.encode(),
+                        headers=[(name, value.encode()) for name, value in event.headers.items()],
+                    )
+                except (KafkaError, OSError) as exc:
+                    answers.add(event, exc)
+                else:
+                    sent.append((event, answer))
+                if answers.lost is not None:
+                    break
+            if sent:
+                await asyncio.wait([answer for _, answer in sent])
+        finally:
+            for event, answer in sent:
+                if answer.done() and not answer.cancelled():
+                    answers.add(event, answer.exception())
+
+    async def _send_refused_alone(self, events: Sequence[OutgoingEvent], answers: _Answers) -> None:
+        """Find the event that is too large: Kafka refuses all that travelled with it."""
+        for event in events:
+            if event.id in answers.refused and answers.lost is None:
+                del answers.refused[event.id]
+                await self._send([event], answers)
 
     async def _ready(self) -> AIOKafkaProducer:
         if self._producer is not None:
@@ -158,43 +142,6 @@ class KafkaPublisher:
             raise
         self._producer = producer
         return producer
-
-    async def _drop(self) -> None:
-        producer = self._producer
-        self._producer = None
-        if producer is not None:
-            await _stop(producer)
-
-
-def _refuse(
-    event: OutgoingEvent,
-    error: BaseException,
-    answers: _Answers,
-    retry: list[OutgoingEvent] | None,
-) -> None:
-    if retry is not None:
-        retry.append(event)
-        return
-    answers.refused[event.id] = _refusal(error)
-
-
-def _collect(
-    waiting: Sequence[tuple[OutgoingEvent, asyncio.Future[object]]],
-    answers: _Answers,
-    retry: list[OutgoingEvent] | None,
-) -> None:
-    for event, future in waiting:
-        if not future.done() or future.cancelled():
-            continue
-        error = future.exception()
-        if error is None:
-            answers.confirmed.append(event.id)
-        elif isinstance(error, _REFUSED):
-            _refuse(event, error, answers, retry)
-        elif isinstance(error, Exception):
-            answers.lost = answers.lost or error
-        else:
-            raise error
 
 
 def _refusal(error: BaseException) -> str:
