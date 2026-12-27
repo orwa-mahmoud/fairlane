@@ -72,6 +72,8 @@ READ_ONLY: Final = (1290, 1836)
 UNREACHABLE: Final = 2003
 NO_SUCH_TABLE: Final = 1146
 NO_SUCH_COLUMN: Final = 1054
+LOGIN_PLUGIN_MISSING: Final = 1524
+"""MySQL 8.4 also answers this for a user that does not exist."""
 LOCKED_ROW: Final = 3572
 """A locking read with NOWAIT met a row that another transaction holds."""
 
@@ -536,6 +538,11 @@ _MEANINGS: Final[dict[object, tuple[type[StoreError], str]]] = {
     LOGIN_REFUSED: (
         StoreError,
         "MySQL refused the login. Check the user and the password in the URL.",
+    ),
+    LOGIN_PLUGIN_MISSING: (
+        StoreError,
+        "MySQL refused the login. Check the user and the password in the URL. If both are right, "
+        "the user has a login plugin that the server has not loaded.",
     ),
     **dict.fromkeys(
         (DATABASE_REFUSED, NO_SUCH_DATABASE),
