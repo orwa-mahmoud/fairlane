@@ -40,6 +40,8 @@ from fairlane.infrastructure.persistence.sql_base import (
 )
 from fairlane.infrastructure.persistence.stored_jobs import stored_job
 
+_LIMITED_TENANTS: Final = limited_tenants()
+
 TENANTS_PER_ROUND: Final = 50
 """Tenants considered per lane and round, longest without a start first."""
 DUE_PER_ROUND: Final = 500
@@ -82,8 +84,8 @@ class ClaimQueries(CandidateQueries):
     claimable_jobs: ClassVar[str] = claimable_jobs()
     """Finds jobs to claim. Databases with row locks skip a job another worker is claiming."""
     due_jobs: ClassVar[str] = due_jobs()
-    limited_tenants: ClassVar[str] = limited_tenants()
-    free_tenants: ClassVar[str] = limited_tenants
+    limited_tenants: ClassVar[str] = _LIMITED_TENANTS
+    free_tenants: ClassVar[str] = _LIMITED_TENANTS
     """The same, but databases with row locks leave out what another transaction holds."""
     waiting_tenants: ClassVar[str] = waiting_tenants()
     _only_free_until = 0.0
