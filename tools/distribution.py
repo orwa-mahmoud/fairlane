@@ -25,13 +25,27 @@ ROOT = Path(__file__).parents[1]
 PYTHONS = ("3.12", "3.14")
 """The oldest and the newest supported version."""
 EXTRAS = {
-    "postgres": "asyncpg",
-    "mysql": "asyncmy",
-    "sqlserver": "mssql_python",
-    "redis": "redis",
-    "ui": "uvicorn",
+    "postgres": ("asyncpg", "fairlane.infrastructure.persistence.postgres"),
+    "mysql": ("asyncmy", "fairlane.infrastructure.persistence.mysql"),
+    "sqlserver": ("mssql_python", "fairlane.infrastructure.persistence.sqlserver"),
+    "redis": ("redis", "fairlane.infrastructure.wakeup.redis"),
+    "ui": ("uvicorn", "fairlane.ui"),
+    "rabbitmq": ("aio_pika", "fairlane.infrastructure.brokers.rabbitmq"),
+    "kafka": ("aiokafka", "fairlane.infrastructure.brokers.kafka"),
+    "sqs": ("aiobotocore", "fairlane.infrastructure.brokers.sqs"),
+    "nats": ("nats", "fairlane.infrastructure.brokers.jetstream"),
+    "opentelemetry": ("opentelemetry", "fairlane.infrastructure.telemetry"),
 }
-"""The module that each extra installs."""
+"""The module that each extra installs, and the part of Fairlane that uses it."""
+_LOAD = """
+from importlib import import_module
+from pkgutil import walk_packages
+
+part = import_module("{part}")
+for module in walk_packages(getattr(part, "__path__", ()), part.__name__ + "."):
+    import_module(module.name)
+"""
+"""Loads every module of one part."""
 FORBIDDEN_PARTS = (".env", ".git", ".venv", "__pycache__", "tests", "benchmarks", "AGENTS.md")
 
 
@@ -119,18 +133,20 @@ def consume(work: Path, interpreter: Path, url: str) -> str:
 
 
 def check_extra(work: Path, wheel: Path, extra: str) -> str:
-    """Install one extra and prove that it brings its own driver and no other."""
-    module = EXTRAS[extra]
+    """Install one extra and prove that it brings what its part of Fairlane needs, and no more."""
+    driver, part = EXTRAS[extra]
     interpreter = environment(
         work, f"extra-{extra}", PYTHONS[0], f"fairlane[{extra}] @ {wheel.as_uri()}"
     )
+    drivers = [name for name, _ in EXTRAS.values()]
     program = (
         "from importlib.util import find_spec;"
-        f"print(' '.join(m for m in {[*EXTRAS.values()]!r} if find_spec(m)))"
+        f"print(' '.join(name for name in {drivers!r} if find_spec(name)))"
     )
     found = run(str(interpreter), "-c", program, folder=work).split()
-    if found != [module]:
-        raise RehearsalError(f"fairlane[{extra}] brought {found} instead of {module} alone")
+    if found != [driver]:
+        raise RehearsalError(f"fairlane[{extra}] brought {found} instead of {driver} alone")
+    run(str(interpreter), "-c", _LOAD.format(part=part), folder=work)
     if extra not in ENGINES:
         return "installs alone"
     if missing := missing_target(extra):
