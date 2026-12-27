@@ -23,10 +23,14 @@ def address(url: str) -> tuple[str, int]:
 
 
 def through_proxy(proxy: Proxy, host: str, port: int) -> AbstractContextManager[Any]:
-    """Send every connection that Kafka advertises through the proxy of this test."""
+    """Send Fairlane's connections through the proxy, also to the address that Kafka advertises.
+
+    Clients of the test itself reach Kafka directly, so they still work while Fairlane is cut off.
+    """
+    advertised = {(host, port), ("localhost", port), ("127.0.0.1", port)}
 
     async def create_conn(target: str, number: int, **options: Any) -> Any:
-        if (target, int(number)) in {(host, port), ("localhost", port), ("127.0.0.1", port)}:
+        if options.get("client_id") == "fairlane" and (target, int(number)) in advertised:
             target, number = "127.0.0.1", proxy.port
         return await open_connection(target, number, **options)
 

@@ -3,6 +3,8 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from dataclasses import replace
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -11,10 +13,12 @@ from fairlane import Bridge, Client
 from fairlane.bootstrap.brokers import open_queue as open_adapter
 from fairlane.domain.jobs.entities import JobSubmission
 from fairlane.domain.jobs.ports import Submitted
-from fairlane.infrastructure.brokers.kafka import incoming
+from fairlane.errors import BrokerError
+from fairlane.infrastructure.brokers.kafka import connection
 from support.bridges import carrying, order, replies, stored
 from support.brokers import open_queue
-from support.brokers.kafka.incoming import PARTITIONS, Queue
+from support.brokers.kafka.incoming import Queue
+from support.brokers.kafka.server import create_topic, delete_topic
 from support.workers import until
 
 
@@ -93,34 +97,28 @@ async def test_retention_continues_at_the_earliest_record_left(
     assert "shop/order-6" in keys
     assert "shop/order-4" not in keys
     assert "shop/order-5" not in keys
-    assert any("retention removed records" in record.message for record in caplog.records)
+    assert any("deleted records before" in record.message for record in caplog.records)
 
 
-async def test_short_poll_interval_leaves_the_group_when_receive_is_idle(
+async def test_missing_topic_is_named_and_the_intake_goes_on_once_it_exists(
     records: Queue, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for partition in range(PARTITIONS):
-        await records.put_to(partition, order(partition).to_json())
-    first = open_adapter(records.queue)
+    monkeypatch.setattr(connection, "REQUEST_MILLISECONDS", 1_000)
+    missing = f"fairlane-missing-{uuid4()}"
+    messages = open_adapter(replace(records.queue, topics=[missing]))
     try:
-        taken = []
-        while len(taken) < PARTITIONS:
-            taken.extend(await first.receive(PARTITIONS))
-        await first.confirm(taken)
-    finally:
-        await first.close()
+        with pytest.raises(BrokerError, match=missing):
+            await messages.receive(1)
+        await create_topic(records.servers, missing)
+        await records.producer.send_and_wait(missing, order(1).to_json())
 
-    monkeypatch.setattr(incoming, "MAX_POLL_INTERVAL_MS", 1_000)
-    messages = open_adapter(records.queue)
-    try:
-        await messages.receive(1)
+        async def arrived() -> bool:
+            return bool(await messages.receive(1))
 
-        async def left() -> bool:
-            return await records.assigned_members() == 0
-
-        await until(left)
+        await until(arrived)
     finally:
         await messages.close()
+        await delete_topic(records.servers, missing)
 
 
 async def _all_confirmed(queue: Queue) -> bool:

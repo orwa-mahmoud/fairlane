@@ -2,13 +2,14 @@
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager, suppress
 from typing import Final
 
 from aiokafka import AIOKafkaConsumer, ConsumerRebalanceListener, TopicPartition
 from aiokafka.errors import (
     CommitFailedError,
-    IllegalStateError,
     KafkaError,
     NoOffsetForPartitionError,
     OffsetOutOfRangeError,
@@ -16,27 +17,19 @@ from aiokafka.errors import (
 from aiokafka.structs import ConsumerRecord
 
 from fairlane.domain.bridges.brokers import Delivery
-from fairlane.errors import BrokerError
-from fairlane.infrastructure.brokers.kafka.connection import broker_error, client_options
+from fairlane.infrastructure.brokers.kafka.connection import client_options, kafka_error
 from fairlane.infrastructure.brokers.kafka.settings import KafkaSubscription
 
 logger = logging.getLogger("fairlane.bridge")
 type _Record = ConsumerRecord[bytes | None, bytes | None]
 
-RECEIVE_WAIT_MS: Final = 1_000
+RECEIVE_MILLISECONDS: Final = 1_000
 """How long ``receive`` waits for a record before it returns nothing."""
-MAX_POLL_INTERVAL_MS: Final = 28 * 24 * 60 * 60 * 1_000
-"""How long Kafka keeps this member when ``receive`` is not called.
+LONGEST_PAUSE_MILLISECONDS: Final = 28 * 24 * 60 * 60 * 1_000
+"""How long a full intake may take no records and still keep its partitions, four weeks.
 
-Heartbeats run on their own. aiokafka still leaves the group when ``getmany`` has
-been idle this long. A few weeks covers a full intake. ``rebalance_timeout_ms``
-stays the session timeout, so a rebalance is not held for this interval.
+Kafka notices a process that has died by its missing heartbeats, long before that.
 """
-FETCH_BYTES: Final = 50 * 1024 * 1024
-"""Most bytes one fetch may bring from the cluster, the aiokafka default."""
-PARTITION_FETCH_BYTES: Final = 1 * 1024 * 1024
-"""Most bytes one fetch may bring from one partition, the aiokafka default."""
-_UNREACHABLE: Final = "Kafka cannot be reached. Check that it runs and the addresses in servers."
 
 
 class KafkaMessages:
@@ -48,202 +41,127 @@ class KafkaMessages:
         self._held: dict[Delivery, _Record] = {}
 
     async def receive(self, room: int) -> Sequence[Delivery]:
-        if room < 1:
-            return []
-        try:
-            batch = await self._batch(await self._ready(), room)
-        except asyncio.CancelledError:
-            await self._stop()
-            raise
-        except (KafkaError, OSError) as exc:
-            await self._drop()
-            raise broker_error(exc) from exc
-        deliveries: list[Delivery] = []
-        for records in batch.values():
-            for record in records:
-                delivery = _delivery(record)
-                self._held[delivery] = record
-                deliveries.append(delivery)
-        return deliveries
+        async with self._leaving_on_trouble():
+            consumer = self._consumer or await self._connect()
+            arrived = await _next_records(consumer, room)
+        taken = {_delivery(record): record for records in arrived.values() for record in records}
+        self._held.update(taken)
+        return list(taken)
 
     async def confirm(self, deliveries: Sequence[Delivery]) -> None:
-        consumer = self._require()
-        taken = self._take_out(deliveries)
-        assigned = consumer.assignment()
-        offsets: dict[TopicPartition, int] = {}
-        for partition, last in taken.items():
-            if partition not in assigned:
-                continue
-            left = [
-                record.offset
-                for record in self._held.values()
-                if TopicPartition(record.topic, record.partition) == partition
-            ]
-            offsets[partition] = min(left) if left else last + 1
-        if not offsets:
-            return
-        try:
-            await consumer.commit(offsets)
-        except CommitFailedError:
-            # The partitions belong to another consumer by now.
-            return
-        except (KafkaError, OSError) as exc:
-            await self._drop()
-            raise broker_error(exc) from exc
+        """Commit up to the first record that is still held, never past it."""
+        done = self._let_go(deliveries)
+        held = _offsets(self._held.values())
+        next_offsets = {
+            partition: min(held[partition]) if partition in held else max(offsets) + 1
+            for partition, offsets in done.items()
+        }
+        if self._consumer is not None and next_offsets:
+            async with self._leaving_on_trouble():
+                # The partitions may belong to another consumer by now, which reads them again.
+                with suppress(CommitFailedError):
+                    await self._consumer.commit(next_offsets)
 
     async def give_back(self, deliveries: Sequence[Delivery]) -> None:
-        consumer = self._require()
-        first: dict[TopicPartition, int] = {}
-        for delivery in deliveries:
-            record = self._held.pop(delivery, None)
-            if record is None:
-                continue
-            partition = TopicPartition(record.topic, record.partition)
-            first[partition] = min(first.get(partition, record.offset), record.offset)
-        for partition, offset in first.items():
-            if partition not in consumer.assignment():
-                continue
-            try:
-                consumer.seek(partition, offset)
-            except IllegalStateError:
-                continue
+        """Read again from the first record that was not stored."""
+        if self._consumer is not None:
+            async with self._leaving_on_trouble():
+                for partition, offsets in self._let_go(deliveries).items():
+                    self._consumer.seek(partition, min(offsets))
 
     async def close(self) -> None:
-        await self._drop()
-
-    async def _ready(self) -> AIOKafkaConsumer:
-        if self._consumer is None:
-            await self._connect()
-        return self._require()
-
-    def _require(self) -> AIOKafkaConsumer:
-        if self._consumer is None:
-            raise BrokerError(_UNREACHABLE)
-        return self._consumer
-
-    async def _connect(self) -> None:
-        consumer = AIOKafkaConsumer(
-            group_id=self._subscription.group,
-            enable_auto_commit=False,
-            auto_offset_reset="none",
-            max_poll_interval_ms=MAX_POLL_INTERVAL_MS,
-            fetch_max_bytes=FETCH_BYTES,
-            max_partition_fetch_bytes=PARTITION_FETCH_BYTES,
-            **client_options(self._subscription.cluster),
-        )
-        consumer.subscribe(list(self._subscription.topics), listener=self)
-        self._consumer = consumer
-        try:
-            await consumer.start()
-        except asyncio.CancelledError:
-            await self._stop()
-            raise
-        except (KafkaError, OSError) as exc:
-            await self._drop()
-            raise broker_error(exc) from exc
-
-    async def _batch(
-        self, consumer: AIOKafkaConsumer, room: int
-    ) -> dict[TopicPartition, list[_Record]]:
-        reset: set[TopicPartition] = set()
-        while True:
-            try:
-                batch: dict[TopicPartition, list[_Record]] = await consumer.getmany(
-                    timeout_ms=RECEIVE_WAIT_MS, max_records=room
-                )
-            except OffsetOutOfRangeError as exc:
-                offsets = exc.args[0]
-                partitions = tuple(offsets) if isinstance(offsets, dict) else ()
-                await self._beginning(consumer, partitions, reset, lost=True)
-            except NoOffsetForPartitionError as exc:
-                partition = exc.args[0]
-                if not isinstance(partition, TopicPartition):
-                    raise
-                await self._beginning(consumer, (partition,), reset, lost=False)
-            else:
-                return batch
-
-    async def _beginning(
-        self,
-        consumer: AIOKafkaConsumer,
-        partitions: Sequence[TopicPartition],
-        reset: set[TopicPartition],
-        *,
-        lost: bool,
-    ) -> None:
-        fresh = [partition for partition in partitions if partition not in reset]
-        if not fresh:
-            raise OffsetOutOfRangeError({}) if lost else NoOffsetForPartitionError(partitions[0])
-        if lost:
-            logger.warning(
-                "Kafka retention removed records before they were stored. "
-                "Reading continues at the earliest record that is left."
-            )
-        reset.update(fresh)
-        await consumer.seek_to_beginning(*fresh)
-
-    def _take_out(self, deliveries: Sequence[Delivery]) -> dict[TopicPartition, int]:
-        last: dict[TopicPartition, int] = {}
-        for delivery in deliveries:
-            record = self._held.pop(delivery, None)
-            if record is None:
-                continue
-            partition = TopicPartition(record.topic, record.partition)
-            last[partition] = max(last.get(partition, record.offset), record.offset)
-        return last
-
-    async def _drop(self) -> None:
-        try:
-            await self._stop()
-        except (KafkaError, OSError) as exc:
-            raise broker_error(exc) from exc
-
-    async def _stop(self) -> None:
-        consumer = self._consumer
-        self._consumer = None
+        """Leave the group. What was not confirmed comes again."""
+        consumer, self._consumer = self._consumer, None
         self._held.clear()
         if consumer is not None:
             await consumer.stop()
 
-    async def on_partitions_revoked(self, revoked: Sequence[TopicPartition]) -> None:
-        gone = set(revoked)
-        for delivery, record in list(self._held.items()):
-            if TopicPartition(record.topic, record.partition) in gone:
-                del self._held[delivery]
+    async def on_partitions_revoked(self, revoked: Collection[TopicPartition]) -> None:
+        """Forget records of partitions that another consumer may read now."""
+        self._held = {
+            delivery: record
+            for delivery, record in self._held.items()
+            if _partition(record) not in revoked
+        }
 
-    async def on_partitions_assigned(self, assigned: Sequence[TopicPartition]) -> None:
-        return
+    async def on_partitions_assigned(self, assigned: Collection[TopicPartition]) -> None:
+        """Do nothing: reading starts at the committed offsets."""
+
+    async def _connect(self) -> AIOKafkaConsumer:
+        self._consumer = consumer = AIOKafkaConsumer(
+            group_id=self._subscription.group,
+            enable_auto_commit=False,
+            auto_offset_reset="none",
+            max_poll_interval_ms=LONGEST_PAUSE_MILLISECONDS,
+            **client_options(self._subscription.cluster),
+        )
+        consumer.subscribe(list(self._subscription.topics), listener=self)
+        await consumer.start()
+        return consumer
+
+    def _let_go(self, deliveries: Sequence[Delivery]) -> Mapping[TopicPartition, list[int]]:
+        """Stop holding deliveries, and return their offsets."""
+        return _offsets(self._held.pop(each) for each in deliveries if each in self._held)
+
+    @asynccontextmanager
+    async def _leaving_on_trouble(self) -> AsyncIterator[None]:
+        """Leave the group after an error or a stop, so that nothing half taken is passed over."""
+        try:
+            yield
+        except (KafkaError, OSError) as exc:
+            await self.close()
+            raise kafka_error(exc, *self._subscription.topics) from exc
+        except asyncio.CancelledError:
+            await self.close()
+            raise
 
 
+# aiokafka tells only what it knows as a listener about partitions that go.
 ConsumerRebalanceListener.register(KafkaMessages)
+
+
+async def _next_records(
+    consumer: AIOKafkaConsumer, room: int
+) -> Mapping[TopicPartition, Sequence[_Record]]:
+    """Return the next records, or none when a partition first has to go to its beginning."""
+    try:
+        records: Mapping[TopicPartition, Sequence[_Record]] = await consumer.getmany(
+            timeout_ms=RECEIVE_MILLISECONDS, max_records=room
+        )
+    except NoOffsetForPartitionError as new:
+        await consumer.seek_to_beginning(*new.args)
+    except OffsetOutOfRangeError as gone:
+        (partitions,) = gone.args
+        logger.warning(
+            "Kafka deleted records before they were stored, because the topic does not keep them "
+            "longer. Reading goes on at the oldest record left in %s.",
+            ", ".join(f"{topic}/{number}" for topic, number in partitions),
+        )
+        await consumer.seek_to_beginning(*partitions)
+    else:
+        return records
+    return {}
+
+
+def _partition(record: _Record) -> TopicPartition:
+    return TopicPartition(record.topic, record.partition)
+
+
+def _offsets(records: Iterable[_Record]) -> dict[TopicPartition, list[int]]:
+    offsets: dict[TopicPartition, list[int]] = defaultdict(list)
+    for record in records:
+        offsets[_partition(record)].append(record.offset)
+    return offsets
 
 
 def _delivery(record: _Record) -> Delivery:
     return Delivery(
         body=record.value or b"",
         position=f"{record.topic}/{record.partition}/{record.offset}",
-        headers=_headers(record),
-        order=_order(record),
+        headers={
+            name: value.decode(errors="replace")
+            for name, value in record.headers
+            if value is not None
+        },
+        order=None if record.key is None else f"{record.topic}/{record.key.hex()}",
     )
-
-
-def _headers(record: _Record) -> dict[str, str]:
-    headers: dict[str, str] = {}
-    for name, value in record.headers:
-        if value is None:
-            continue
-        try:
-            headers[name] = value.decode()
-        except UnicodeDecodeError:
-            continue
-    return headers
-
-
-def _order(record: _Record) -> str | None:
-    if record.key is None:
-        return None
-    try:
-        key = record.key.decode()
-    except UnicodeDecodeError:
-        key = record.key.hex()
-    return f"{record.partition}:{key}"

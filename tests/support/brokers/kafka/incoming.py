@@ -1,27 +1,19 @@
-"""A topic of its own on the Kafka cluster set aside for these tests.
+"""A topic of its own on the Kafka cluster under test."""
 
-Kafka tells a consumer the address it advertises, which is not the proxy. Connections of the
-bridge to that address are sent through the proxy, so cutting the proxy cuts the bridge. The
-producer of the test talks to Kafka itself, so ``put`` still works while the bridge is cut off.
-"""
-
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import override
 from uuid import uuid4
 
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, TopicPartition
-from aiokafka.admin import AIOKafkaAdminClient, NewTopic
+from aiokafka.admin import AIOKafkaAdminClient
 from aiokafka.admin.records_to_delete import RecordsToDelete
-from aiokafka.conn import AIOKafkaConnection
 
 from fairlane.brokers import Kafka, KafkaSubscription
 from support.brokers import QueueUnderTest
-from support.proxy import Proxy, proxy_to
+from support.brokers.kafka.server import PARTITIONS, create_topic, delete_topic, proxied
+from support.proxy import Proxy
 from support.workers import until
-
-PARTITIONS = 3
-REPLICATION = 1
 
 
 class Queue(QueueUnderTest):
@@ -63,7 +55,8 @@ class Queue(QueueUnderTest):
         consumer.assign([topic_partition])
         await consumer.start()
         try:
-            return await consumer.committed(topic_partition)
+            offset = await consumer.committed(topic_partition)
+            return None if offset is None else int(offset)
         finally:
             await consumer.stop()
 
@@ -82,7 +75,7 @@ class Queue(QueueUnderTest):
             await consumer.start()
             try:
                 beginning = await consumer.beginning_offsets([topic_partition])
-                return beginning[topic_partition] >= offset
+                return int(beginning[topic_partition]) >= offset
             finally:
                 await consumer.stop()
 
@@ -139,69 +132,13 @@ class Queue(QueueUnderTest):
 
 @asynccontextmanager
 async def opened(url: str) -> AsyncIterator[QueueUnderTest]:
-    topic = f"fairlane-{uuid4().hex}"
-    group = f"fairlane-{uuid4().hex}"
-    host, port = _host_port(url)
-    await _create_topic(url, topic)
+    topic = f"fairlane-{uuid4()}"
+    await create_topic(url, topic)
     producer = AIOKafkaProducer(bootstrap_servers=url)
     await producer.start()
     try:
-        async with proxy_to(host, port) as proxy:
-            with _through_proxy(host, port, proxy.port):
-                yield Queue(url, topic, group, producer, proxy)
+        async with proxied(url) as (proxy, _):
+            yield Queue(url, topic, f"fairlane-{uuid4()}", producer, proxy)
     finally:
         await producer.stop()
-        await _delete_topic(url, topic)
-
-
-@contextmanager
-def _through_proxy(host: str, port: int, proxy_port: int) -> Iterator[None]:
-    original = AIOKafkaConnection.connect
-
-    async def connect(connection: AIOKafkaConnection) -> object:
-        if (
-            connection._client_id == "fairlane"
-            and connection.host == host
-            and connection.port == port
-        ):
-            connection._host = "127.0.0.1"
-            connection._port = proxy_port
-        return await original(connection)
-
-    AIOKafkaConnection.connect = connect
-    try:
-        yield
-    finally:
-        AIOKafkaConnection.connect = original
-
-
-def _host_port(url: str) -> tuple[str, int]:
-    host, _, port = url.rpartition(":")
-    return host, int(port)
-
-
-async def _create_topic(url: str, topic: str) -> None:
-    admin = AIOKafkaAdminClient(bootstrap_servers=url)
-    await admin.start()
-    try:
-        await admin.create_topics([NewTopic(topic, PARTITIONS, REPLICATION)])
-        await _topic_ready(admin, topic)
-    finally:
-        await admin.close()
-
-
-async def _delete_topic(url: str, topic: str) -> None:
-    admin = AIOKafkaAdminClient(bootstrap_servers=url)
-    await admin.start()
-    try:
-        await admin.delete_topics([topic])
-    finally:
-        await admin.close()
-
-
-async def _topic_ready(admin: AIOKafkaAdminClient, topic: str) -> None:
-    async def ready() -> bool:
-        described = await admin.describe_topics([topic])
-        return bool(described) and described[0].get("error_code", 1) == 0
-
-    await until(ready)
+        await delete_topic(url, topic)

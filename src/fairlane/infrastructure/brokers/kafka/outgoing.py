@@ -76,7 +76,7 @@ class KafkaPublisher:
         if answers.confirmed or answers.refused:
             return SendReport(confirmed=answers.confirmed, refused=answers.refused)
         if answers.lost is not None:
-            raise kafka_error(self._topic.name, answers.lost) from answers.lost
+            raise kafka_error(answers.lost, self._topic.name) from answers.lost
         raise BrokerError(
             f"Kafka did not confirm events on topic {self._topic.name!r} in time. "
             "Check that the cluster runs and that the topic has in-sync replicas."
@@ -136,7 +136,7 @@ class KafkaPublisher:
             await producer.start()
         except (KafkaError, OSError) as exc:
             await _stop(producer)
-            raise kafka_error(self._topic.name, exc) from exc
+            raise kafka_error(exc, self._topic.name) from exc
         except BaseException:
             await _stop(producer)
             raise

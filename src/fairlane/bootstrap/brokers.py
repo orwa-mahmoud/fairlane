@@ -1,6 +1,6 @@
 """Opens the adapter that belongs to a broker's settings."""
 
-from fairlane.bootstrap.backends import KAFKA_DRIVER
+from fairlane.bootstrap.backends import KAFKA_DRIVER, NATS_DRIVER, RABBITMQ_DRIVER, SQS_DRIVER
 from fairlane.domain.bridges.brokers import (
     Destination,
     EventPublisher,
@@ -8,7 +8,8 @@ from fairlane.domain.bridges.brokers import (
     Queue,
 )
 from fairlane.errors import ConfigurationError
-from fairlane.infrastructure.brokers.kafka.settings import KafkaSubscription
+from fairlane.infrastructure.brokers.jetstream.settings import JetStreamConsumer, JetStreamSubject
+from fairlane.infrastructure.brokers.kafka.settings import KafkaSubscription, KafkaTopic
 from fairlane.infrastructure.brokers.memory.settings import MemoryQueue, MemoryTopic
 from fairlane.infrastructure.brokers.rabbitmq.settings import RabbitExchange, RabbitQueue
 from fairlane.infrastructure.brokers.sqs.settings import SqsQueue
@@ -21,6 +22,16 @@ def open_queue(queue: Queue) -> IncomingMessages:
             from fairlane.infrastructure.brokers.memory.incoming import MemoryMessages
 
             return MemoryMessages(queue)
+        case JetStreamConsumer():
+            NATS_DRIVER.load()
+            from fairlane.infrastructure.brokers.jetstream.incoming import JetStreamMessages
+
+            return JetStreamMessages(queue)
+        case RabbitQueue():
+            RABBITMQ_DRIVER.load()
+            from fairlane.infrastructure.brokers.rabbitmq.incoming import RabbitMessages
+
+            return RabbitMessages(queue)
         case KafkaSubscription():
             KAFKA_DRIVER.load()
             from fairlane.infrastructure.brokers.kafka.incoming import KafkaMessages
