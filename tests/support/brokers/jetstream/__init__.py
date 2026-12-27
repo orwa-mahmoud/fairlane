@@ -1,1 +1,1 @@
-"""JetStream under test."""
+"""NATS JetStream under test."""
