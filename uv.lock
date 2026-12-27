@@ -811,7 +811,7 @@ wheels = [
 
 [[package]]
 name = "fairlane"
-version = "0.2.2"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "tzdata", marker = "sys_platform == 'win32'" },

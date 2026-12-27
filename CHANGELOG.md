@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0
+## 0.3.0 (2026-12-28)
 
 Fairlane connects to message brokers, helps to choose the size of a worker and sends traces. Run
 `fairlane migrate` before you start the new workers. It adds tables.
