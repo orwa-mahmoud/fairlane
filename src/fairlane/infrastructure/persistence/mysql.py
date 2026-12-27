@@ -113,6 +113,7 @@ class MysqlPool:
         self.gate = ConnectionGate(size if pool is None else pool.maxsize)
         self._opening = asyncio.Lock()
         self._loop = OneLoop()
+        self._closed = False
 
     @asynccontextmanager
     async def lend(self, *, urgent: bool = False) -> AsyncIterator[Connection]:
@@ -153,17 +154,22 @@ class MysqlPool:
         return in_pool and not self.gate.full
 
     async def close(self) -> None:
-        if self._given is None and self._pool is not None:
+        if self._given is not None:
+            return
+        self._closed = True
+        if self._pool is not None:
             self._loop.check()
             self._pool.close()
             await self._pool.wait_closed()
 
     async def _open(self) -> Pool:
         self._loop.check()
+        self._require_open()
         async with self._opening:
+            self._require_open()
             if self._pool is None:
                 lock_wait = max(1, int(self.wait_seconds))  # MySQL accepts whole seconds only.
-                self._pool = await asyncmy.create_pool(
+                pool = await asyncmy.create_pool(
                     minsize=0,
                     maxsize=self.gate.size,
                     autocommit=True,
@@ -172,7 +178,19 @@ class MysqlPool:
                     init_command=f"SET innodb_lock_wait_timeout = {lock_wait}",
                     **self._options,
                 )
-        return self._pool
+                if self._closed:
+                    pool.close()
+                    await pool.wait_closed()
+                    raise StoreError(CLOSED_POOL)
+                self._pool = pool
+        pool = self._pool
+        if pool is None:
+            raise StoreError(CLOSED_POOL)
+        return pool
+
+    def _require_open(self) -> None:
+        if self._closed:
+            raise StoreError(CLOSED_POOL)
 
 
 def connection_options(url: str) -> dict[str, Any]:

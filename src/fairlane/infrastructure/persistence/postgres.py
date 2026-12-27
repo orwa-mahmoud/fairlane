@@ -102,6 +102,7 @@ _FEW_TENANTS: Final = (
 
 The next entry is compared as a whole and its lane is checked afterwards. With a condition on the
 lane alone, PostgreSQL may walk through all jobs of the other lanes to learn that one is empty.
+The walk starts at waiting because that name is last among the job states.
 """
 _CLAIM: Final = "".join(
     (
@@ -177,6 +178,7 @@ class PostgresPool:
         self.gate = ConnectionGate(size if pool is None else pool.get_max_size())
         self._opening = asyncio.Lock()
         self._loop = OneLoop()
+        self._closed = False
         self._changed: set[int] = set()
         """Server processes whose session an application's own code has used."""
 
@@ -196,21 +198,28 @@ class PostgresPool:
                     raise
 
     async def close(self) -> None:
-        if self._given is None and self._pool is not None:
+        if self._given is not None:
+            return
+        self._closed = True
+        if self._pool is not None:
             self._loop.check()
             await self._pool.close()
 
     async def connect(self, on_end: Callable[[], None]) -> "asyncpg.Connection[Any]":
         """Open a connection outside the pool, for listening."""
+        self._loop.check()
+        self._require_open()
         connection = await asyncpg.connect(self._url, timeout=self._wait_seconds)
         connection.add_termination_listener(lambda _: on_end())
         return connection
 
     async def _open(self) -> "asyncpg.Pool[Any]":
         self._loop.check()
+        self._require_open()
         async with self._opening:
+            self._require_open()
             if self._pool is None:
-                self._pool = await asyncpg.create_pool(
+                pool = await asyncpg.create_pool(
                     self._url,
                     min_size=0,
                     max_size=self.gate.size,
@@ -219,9 +228,18 @@ class PostgresPool:
                     init=_limit_silence,
                     reset=self._reset,
                 )
-        if self._pool.is_closing():
+                if self._closed:
+                    await pool.close()
+                    raise StoreError(CLOSED_POOL)
+                self._pool = pool
+        pool = self._pool
+        if pool is None or pool.is_closing():
             raise StoreError(CLOSED_POOL)
-        return self._pool
+        return pool
+
+    def _require_open(self) -> None:
+        if self._closed:
+            raise StoreError(CLOSED_POOL)
 
     async def _reset(self, connection: "asyncpg.Connection[Any]") -> None:
         """Clean a session that application code may have changed.
