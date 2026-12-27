@@ -512,7 +512,8 @@ async def test_attempt_stopped_during_a_send_waits_for_an_operator(
 
         await context.step("send", send, repeatable=False)
 
-    task = define(jobs, handler, timeout=0.05 if stopped_by == "timeout" else None)
+    # Long enough for a slow server to note that the send begins, so the time ends during the send.
+    task = define(jobs, handler, timeout=1 if stopped_by == "timeout" else None)
     submitted = await client.enqueue(task, Message("a"), tenant="acme")
     async with running(client, jobs, drain_seconds=0.05):
         await sending.wait()

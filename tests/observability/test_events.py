@@ -83,7 +83,8 @@ async def test_job_that_fails_on_being_cancelled_counts_as_cancelled(client: Cli
         except asyncio.CancelledError:
             raise ConnectionError from None
 
-    async with running(client, jobs, observers=[metrics]):
+    ordinary = Settings().lease_seconds  # A lease that ends first would be counted instead.
+    async with running(client, jobs, observers=[metrics], lease_seconds=ordinary):
         submitted = await client.enqueue(send, Message("a"), tenant="acme")
         async with asyncio.timeout(10):
             await started.wait()
