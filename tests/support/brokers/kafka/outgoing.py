@@ -21,11 +21,13 @@ REQUEST_MILLISECONDS = 10_000
 
 
 class _Destination(DestinationUnderTest):
-    def __init__(self, servers: list[str], name: str, proxy: Proxy) -> None:
+    def __init__(self, url: str, servers: list[str], name: str, proxy: Proxy) -> None:
         self.destination = KafkaTopic(cluster=Kafka(servers=servers), name=name)
+        self._url = url
         self._servers = servers
         self._name = name
         self._proxy = proxy
+        self._extra: list[str] = []
 
     @override
     async def arrived(self) -> list[bytes]:
@@ -40,6 +42,21 @@ class _Destination(DestinationUnderTest):
         finally:
             self._proxy.restore()
 
+    async def make_topic(
+        self, name: str | None = None, *, max_message_bytes: int | None = None
+    ) -> KafkaTopic:
+        """Create another topic of this test, optionally with a smaller size limit."""
+        chosen = name or f"fairlane-{uuid4()}"
+        configs = {} if max_message_bytes is None else {"max.message.bytes": str(max_message_bytes)}
+        await _create(self._url, chosen, configs)
+        self._extra.append(chosen)
+        return KafkaTopic(cluster=self.destination.cluster, name=chosen)
+
+    async def remove_topic(self, name: str) -> None:
+        await _delete(self._url, name)
+        if name in self._extra:
+            self._extra.remove(name)
+
 
 @asynccontextmanager
 async def opened(url: str) -> AsyncIterator[_Destination]:
@@ -49,10 +66,13 @@ async def opened(url: str) -> AsyncIterator[_Destination]:
         servers = [f"127.0.0.1:{proxy.port}"]
         with patch("aiokafka.client.create_conn", _through(proxy, host, port)):
             await _create(url, name)
+            destination = _Destination(url, servers, name, proxy)
             try:
-                yield _Destination(servers, name, proxy)
+                yield destination
             finally:
                 await _delete(url, name)
+                for extra in destination._extra:
+                    await _delete(url, extra)
 
 
 async def read_records(servers: list[str], topic: str) -> list[Any]:
@@ -60,12 +80,13 @@ async def read_records(servers: list[str], topic: str) -> list[Any]:
     consumer = AIOKafkaConsumer(
         topic,
         bootstrap_servers=servers,
+        group_id=f"fairlane-{uuid4()}",
         enable_auto_commit=False,
         auto_offset_reset="earliest",
         request_timeout_ms=REQUEST_MILLISECONDS,
     )
-    await consumer.start()
     try:
+        await consumer.start()
         assigned = sorted(consumer.assignment(), key=lambda part: part.partition)
         if not assigned:
             return []
@@ -79,7 +100,7 @@ async def read_records(servers: list[str], topic: str) -> list[Any]:
         found.sort(key=lambda record: (record.partition, record.offset))
         return found
     finally:
-        await _stop_consumer(consumer)
+        await consumer.stop()
 
 
 def _address(url: str) -> tuple[str, int]:
@@ -98,11 +119,12 @@ def _through(proxy: Proxy, host: str, port: int) -> Callable[..., Coroutine[Any,
     return create_conn
 
 
-async def _create(url: str, name: str) -> None:
+async def _create(url: str, name: str, configs: dict[str, str] | None = None) -> None:
     admin = AIOKafkaAdminClient(bootstrap_servers=url, request_timeout_ms=REQUEST_MILLISECONDS)
     await admin.start()
     try:
-        response = await admin.create_topics([NewTopic(name, PARTITIONS, 1)])
+        topic = NewTopic(name, PARTITIONS, 1, topic_configs=configs or {})
+        response = await admin.create_topics([topic])
         _raise_topic_error(response)
         await _wait_for_topic(admin, name)
     finally:
@@ -139,15 +161,3 @@ async def _behind(consumer: AIOKafkaConsumer, assigned: list[Any], ends: dict[An
         if await consumer.position(part) < ends[part]:
             return True
     return False
-
-
-async def _stop_consumer(consumer: AIOKafkaConsumer) -> None:
-    """Close the consumer. aiokafka 0.15 raises CancelledError from a no-group stop."""
-    stopping = asyncio.create_task(consumer.stop())
-    await asyncio.wait((stopping,))
-    if stopping.cancelled() or isinstance(stopping.exception(), asyncio.CancelledError):
-        if consumer._fetcher is not None:
-            await consumer._fetcher.close()
-        await consumer._client.close()
-        return
-    stopping.result()

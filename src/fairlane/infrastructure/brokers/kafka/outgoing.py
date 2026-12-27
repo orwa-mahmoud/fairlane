@@ -25,13 +25,14 @@ from fairlane.infrastructure.brokers.kafka.connection import client_options
 from fairlane.infrastructure.brokers.kafka.settings import KafkaTopic
 
 PUBLISH_SECONDS: Final = 25.0
-"""Shorter than the bridge wait of 30 seconds, so this adapter reports the timeout itself."""
+"""Shorter than the bridge wait of 30 seconds, so confirmed events can still be stored."""
 CLOSE_SECONDS: Final = 5.0
 """How long a producer may take to leave when the cluster does not answer."""
 MAX_BATCH_BYTES: Final = 64 * 1024
 """The most one partition buffers. A larger event still goes, alone in its batch."""
-MAX_REQUEST_BYTES: Final = 1024 * 1024
-"""Kafka's default request cap, and the largest event this producer will send."""
+MAX_REQUEST_BYTES: Final = 100 * 1024 * 1024
+"""Kafka's default ``socket.request.max.bytes``. A larger request never reaches the broker, so
+below this the topic's ``max.message.bytes`` decides."""
 
 _REFUSED: Final = (
     MessageSizeTooLargeError,
@@ -49,6 +50,7 @@ _MISSING: Final = (
     InvalidTopicError,
     TopicAuthorizationFailedError,
 )
+_OPEN: Final = object()
 
 
 class KafkaPublisher:
@@ -62,72 +64,97 @@ class KafkaPublisher:
         if not events:
             return SendReport()
         try:
-            async with asyncio.timeout(PUBLISH_SECONDS):
-                return await self._send(events)
-        except TimeoutError as exc:
-            await self._drop()
-            raise BrokerError(
-                f"Kafka did not confirm events on topic {self._topic.name!r} in time. "
-                "Check that the cluster runs and that the topic has in-sync replicas."
-            ) from exc
-        except asyncio.CancelledError:
+            return await self._publish(events)
+        except BaseException:
             await self._drop()
             raise
 
     async def close(self) -> None:
         await self._drop()
 
-    async def _send(self, events: Sequence[OutgoingEvent]) -> SendReport:
-        producer = await self._ready()
+    async def _publish(self, events: Sequence[OutgoingEvent]) -> SendReport:
         waiting: list[tuple[OutgoingEvent, asyncio.Future[object]]] = []
         refused: dict[str, str] = {}
+        delayed: BaseException | None = None
         try:
-            for event in events:
-                try:
-                    waiting.append((event, await self._enqueue(producer, event)))
-                except _REFUSED as exc:
-                    refused[event.id] = _refusal(exc)
-            await producer.flush()
-        except _MISSING as exc:
-            await self._drop()
-            raise _unavailable(self._topic.name, exc) from exc
-        except (*_SPENT, KafkaError, OSError) as exc:
-            await self._drop()
-            raise _unavailable(self._topic.name, exc) from exc
-        return await self._report(waiting, refused)
+            async with asyncio.timeout(PUBLISH_SECONDS):
+                delayed = await self._enqueue(events, waiting, refused)
+                futures = [future for _, future in waiting]
+                if futures:
+                    await asyncio.wait(futures)
+        except TimeoutError:
+            pass
+        report = await self._answers(waiting, refused, delayed)
+        if len(events) == 1 or not report.refused:
+            return report
+        return await self._alone(events, report)
 
     async def _enqueue(
-        self, producer: AIOKafkaProducer, event: OutgoingEvent
-    ) -> asyncio.Future[object]:
-        future: asyncio.Future[object] = await producer.send(
-            self._topic.name,
-            value=event.body,
-            key=event.order.encode(),
-            headers=_headers(event),
-        )
-        return future
+        self,
+        events: Sequence[OutgoingEvent],
+        waiting: list[tuple[OutgoingEvent, asyncio.Future[object]]],
+        refused: dict[str, str],
+    ) -> BaseException | None:
+        producer = await self._ready()
+        for event in events:
+            try:
+                future: asyncio.Future[object] = await producer.send(
+                    self._topic.name,
+                    value=event.body,
+                    key=event.order.encode(),
+                    headers=_headers(event),
+                )
+                waiting.append((event, future))
+            except _REFUSED as exc:
+                refused[event.id] = _refusal(exc)
+            except _MISSING as exc:
+                await self._drop()
+                raise _unavailable(self._topic.name, exc) from exc
+            except (KafkaError, OSError) as exc:
+                return exc
+        return None
 
-    async def _report(
+    async def _answers(
         self,
         waiting: Sequence[tuple[OutgoingEvent, asyncio.Future[object]]],
         refused: dict[str, str],
+        delayed: BaseException | None,
     ) -> SendReport:
         confirmed: list[str] = []
-        delayed: BaseException | None = None
+        open_left = False
         for event, future in waiting:
-            try:
-                await future
-            except _REFUSED as exc:
-                refused[event.id] = _refusal(exc)
-            except (*_SPENT, KafkaError, OSError) as exc:
-                delayed = exc
+            answer = _answer(future)
+            if answer is _OPEN:
+                open_left = True
+            elif isinstance(answer, _REFUSED):
+                refused[event.id] = _refusal(answer)
+            elif isinstance(answer, (KafkaError, OSError)):
+                delayed = delayed or answer
+            elif isinstance(answer, BaseException):
+                raise answer
             else:
                 confirmed.append(event.id)
-        if delayed is not None and not confirmed:
+        if open_left or delayed is not None:
             await self._drop()
-            raise _unavailable(self._topic.name, delayed)
+        if confirmed or refused:
+            return SendReport(confirmed=confirmed, refused=refused)
         if delayed is not None:
-            await self._drop()
+            raise _unavailable(self._topic.name, delayed) from delayed
+        raise BrokerError(
+            f"Kafka did not confirm events on topic {self._topic.name!r} in time. "
+            "Check that the cluster runs and that the topic has in-sync replicas."
+        )
+
+    async def _alone(self, events: Sequence[OutgoingEvent], report: SendReport) -> SendReport:
+        """Send each refused event alone. Kafka fails a whole batch when one record is too large."""
+        confirmed = list(report.confirmed)
+        refused: dict[str, str] = {}
+        for event in events:
+            if event.id not in report.refused:
+                continue
+            one = await self._publish([event])
+            confirmed.extend(one.confirmed)
+            refused.update(one.refused)
         return SendReport(confirmed=confirmed, refused=refused)
 
     async def _ready(self) -> AIOKafkaProducer:
@@ -160,17 +187,24 @@ class KafkaPublisher:
 
 
 def _headers(event: OutgoingEvent) -> list[tuple[str, bytes]]:
-    headers = dict(event.headers)
-    headers["fairlane-id"] = event.id
-    return [(name, value.encode()) for name, value in headers.items()]
+    return [(name, value.encode()) for name, value in event.headers.items()]
+
+
+def _answer(future: asyncio.Future[object]) -> object:
+    if not future.done():
+        return _OPEN
+    if future.cancelled():
+        raise asyncio.CancelledError
+    error = future.exception()
+    return future.result() if error is None else error
 
 
 def _refusal(error: BaseException) -> str:
     too_large = (MessageSizeTooLargeError, RecordTooLargeError, RecordListTooLargeError)
     if isinstance(error, too_large):
         return (
-            "Kafka refused the event because it is larger than the topic or the producer allows. "
-            "Send a smaller event, or raise the topic limit."
+            "Kafka refused the event because it is larger than the topic allows. "
+            "Send a smaller event, or raise the topic's max.message.bytes."
         )
     return "Kafka refused the event because the topic does not accept it as it is."
 
@@ -198,18 +232,17 @@ def _unavailable(topic: str, error: BaseException) -> BrokerError:
 
 async def _stop(producer: AIOKafkaProducer) -> None:
     stopping = asyncio.create_task(producer.stop())
+    cancelled = False
     try:
-        async with asyncio.timeout(CLOSE_SECONDS):
-            await asyncio.shield(stopping)
-    except TimeoutError:
-        stopping.cancel()
-        await producer.client.close()
-        await asyncio.wait((stopping,))
+        await asyncio.wait({stopping}, timeout=CLOSE_SECONDS)
     except asyncio.CancelledError:
-        stopping.cancel()
-        await producer.client.close()
-        await asyncio.wait((stopping,))
-        raise
-    except (KafkaError, OSError):
-        await producer.client.close()
-        await asyncio.wait((stopping,))
+        cancelled = True
+    if stopping.done() and not stopping.cancelled() and stopping.exception() is None:
+        if cancelled:
+            raise asyncio.CancelledError
+        return
+    stopping.cancel()
+    await producer.client.close()
+    await asyncio.wait((stopping,))
+    if cancelled:
+        raise asyncio.CancelledError

@@ -1,21 +1,26 @@
 """What only Kafka has to get right when it is told what happened to jobs."""
 
 import asyncio
+from typing import Any
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from aiokafka import AIOKafkaProducer
 
 from fairlane import ALL, Bridge, Client, Envelope, Intake, RefusalReason, Route
-from fairlane.brokers import Kafka, KafkaTopic, MemoryBroker, MemoryQueue
+from fairlane.brokers import KafkaTopic, MemoryBroker, MemoryQueue
 from fairlane.domain.bridges.brokers import OutgoingEvent
 from fairlane.errors import BrokerError
-from fairlane.infrastructure.brokers.kafka.outgoing import MAX_REQUEST_BYTES, KafkaPublisher
+from fairlane.infrastructure.brokers.kafka.outgoing import KafkaPublisher
 from support.bridges import carrying, stored
 from support.brokers import DestinationUnderTest, open_destination
 from support.brokers.kafka.outgoing import read_records
 from support.jobs import reply
 from support.workers import until
+
+_HOLD = "acme/hold"
+_SMALL_TOPIC_BYTES = 4096
 
 
 def _event(number: int, *, order: str = "acme/account-1", schema: int = 1) -> OutgoingEvent:
@@ -36,10 +41,27 @@ def _event(number: int, *, order: str = "acme/account-1", schema: int = 1) -> Ou
         headers={
             "fairlane-source": envelope.source,
             "fairlane-event": envelope.event,
+            "fairlane-id": envelope.id,
             "correlation-id": envelope.correlation_id or "",
         },
         body=envelope.to_json(),
     )
+
+
+class _HoldOneOrder:
+    """A producer whose records for one ordering key never receive an answer."""
+
+    def __init__(self, **options: Any) -> None:
+        self._producer = AIOKafkaProducer(**options)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._producer, name)
+
+    async def send(self, topic: str, **options: Any) -> asyncio.Future[object]:
+        future: asyncio.Future[object] = await self._producer.send(topic, **options)
+        if options.get("key") == _HOLD.encode():
+            return asyncio.get_running_loop().create_future()
+        return future
 
 
 @pytest_asyncio.fixture
@@ -72,6 +94,27 @@ async def test_produce_timeout_retries_with_the_same_id_and_keeps_order(
     assert [dict(record.headers)["correlation-id"] for record in records] == [
         f"r-{number}".encode() for number in range(3)
     ]
+
+
+async def test_one_silent_partition_still_confirms_the_others(
+    topic: DestinationUnderTest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("fairlane.infrastructure.brokers.kafka.outgoing.PUBLISH_SECONDS", 1.0)
+    monkeypatch.setattr(
+        "fairlane.infrastructure.brokers.kafka.outgoing.AIOKafkaProducer", _HoldOneOrder
+    )
+    held = _event(1, order=_HOLD)
+    kept = [_event(2, order="acme/account-2"), _event(3, order="acme/account-3")]
+    publisher = KafkaPublisher(topic.destination)
+    try:
+        report = await publisher.publish([held, *kept])
+    finally:
+        await publisher.close()
+    assert held.id not in report.confirmed
+    assert held.id not in report.refused
+    assert set(report.confirmed) == {event.id for event in kept}
+    arrived = [Envelope.from_json(body) for body in await topic.arrived()]
+    assert {event.id for event in arrived} >= {event.id for event in kept}
 
 
 async def test_old_schema_with_a_route_becomes_a_job_and_one_without_is_kept(
@@ -115,47 +158,57 @@ async def test_old_schema_with_a_route_becomes_a_job_and_one_without_is_kept(
     assert refused.body == old.body
 
 
-async def test_event_too_large_for_kafka_is_refused_and_the_next_one_is_sent(
+async def test_event_too_large_for_the_topic_is_refused_and_neighbours_arrive(
     topic: DestinationUnderTest,
 ) -> None:
-    publisher = KafkaPublisher(topic.destination)
+    small = await topic.make_topic(max_message_bytes=_SMALL_TOPIC_BYTES)
+    publisher = KafkaPublisher(small)
     huge = OutgoingEvent(
         id="too-big",
         name="invoice.succeeded",
         order="acme/account-1",
-        headers={},
-        body=b"x" * (MAX_REQUEST_BYTES + 1),
+        headers={"fairlane-id": "too-big"},
+        body=b"x" * (_SMALL_TOPIC_BYTES + 1),
     )
-    kept = _event(1)
+    neighbour = _event(1)
+    other = _event(2, order="acme/other-3")
     try:
-        report = await publisher.publish([huge, kept])
+        report = await publisher.publish([huge, neighbour, other])
+        arrived = [
+            Envelope.from_json(record.value)
+            for record in await read_records(list(small.cluster.servers), small.name)
+        ]
     finally:
         await publisher.close()
-    assert list(report.confirmed) == [kept.id]
+        await topic.remove_topic(small.name)
     assert huge.id in report.refused
-    arrived = [Envelope.from_json(body) for body in await topic.arrived()]
-    assert [event.id for event in arrived] == [kept.id]
+    assert set(report.confirmed) == {neighbour.id, other.id}
+    assert {event.id for event in arrived} == {neighbour.id, other.id}
 
 
-async def test_missing_topic_is_named_and_the_next_send_connects_again(
+async def test_missing_topic_is_named_and_the_same_publisher_goes_on(
     topic: DestinationUnderTest,
 ) -> None:
     missing = KafkaTopic(
-        cluster=Kafka(servers=list(topic.destination.cluster.servers)),
+        cluster=topic.destination.cluster,
         name=f"fairlane-missing-{uuid4()}",
     )
     publisher = KafkaPublisher(missing)
+    event = _event(1)
     try:
         with pytest.raises(BrokerError, match=missing.name):
-            await publisher.publish([_event(1)])
+            await publisher.publish([event])
+        created = await topic.make_topic(missing.name)
+        report = await publisher.publish([event])
+        arrived = [
+            Envelope.from_json(record.value)
+            for record in await read_records(list(created.cluster.servers), created.name)
+        ]
     finally:
         await publisher.close()
-    ready = KafkaPublisher(topic.destination)
-    try:
-        report = await ready.publish([_event(2)])
-    finally:
-        await ready.close()
-    assert list(report.confirmed) == ["event-2"]
+        await topic.remove_topic(missing.name)
+    assert list(report.confirmed) == [event.id]
+    assert [item.id for item in arrived] == [event.id]
 
 
 async def test_close_returns_when_the_cluster_does_not_answer(
