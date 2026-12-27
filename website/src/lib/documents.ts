@@ -56,6 +56,38 @@ export const DOCUMENTS: DocumentPage[] = [
       "Turn messages from RabbitMQ, Kafka, Amazon SQS or NATS into jobs and tell others how jobs ended: routes, repeated and refused messages, events.",
   },
   {
+    id: "rabbitmq",
+    file: "docs/rabbitmq.md",
+    label: "RabbitMQ",
+    title: "RabbitMQ: queues in, exchange out",
+    description:
+      "Connect Fairlane to RabbitMQ: exchanges, queues and bindings, the rights a user needs, refused messages, outages and the settings that matter.",
+  },
+  {
+    id: "kafka",
+    file: "docs/kafka.md",
+    label: "Apache Kafka",
+    title: "Apache Kafka: records in, events out",
+    description:
+      "Connect Fairlane to Apache Kafka: groups, partitions and order, the rights a user needs, lag, retention, replay from an offset and outages.",
+  },
+  {
+    id: "sqs",
+    file: "docs/sqs.md",
+    label: "Amazon SQS",
+    title: "Amazon SQS: standard and FIFO queues",
+    description:
+      "Connect Fairlane to Amazon SQS: standard and FIFO queues, the smallest IAM policy, credentials, dead-letter queues, redrive and requests per job.",
+  },
+  {
+    id: "nats",
+    file: "docs/nats.md",
+    label: "NATS JetStream",
+    title: "NATS JetStream: streams and consumers",
+    description:
+      "Connect Fairlane to NATS JetStream: create streams and a consumer, the rights a user needs, expiry and replay, order, outages and what to watch.",
+  },
+  {
     id: "databases",
     file: "docs/databases.md",
     label: "Databases and Redis",
@@ -102,10 +134,14 @@ export const EXAMPLES: ExampleProgram[] = [
   { file: "examples/without_tenants.py", title: "Mix jobs of the system with jobs of companies" },
   { file: "examples/reports.py", title: "Keep replies fast while reports run" },
   { file: "examples/recovery.py", title: "Repair failed and uncertain jobs" },
+  { file: "examples/rabbitmq.py", title: "Take orders from RabbitMQ" },
+  { file: "examples/kafka.py", title: "Take orders from Apache Kafka" },
+  { file: "examples/sqs.py", title: "Take orders from Amazon SQS" },
+  { file: "examples/jetstream.py", title: "Take orders from NATS JetStream" },
 ];
 
 export const EXAMPLES_INTRO =
-  "Each program is complete. Install Fairlane, save the file and run it. It uses SQLite, so it needs no server.";
+  "Each program is complete. Install Fairlane, save the file and run it. It uses SQLite, so it needs no server. The four for a message broker need that broker.";
 
 /** An example program, introduced by its own docstring so that the text exists once. */
 export interface Program {
