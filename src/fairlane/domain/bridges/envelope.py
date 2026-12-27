@@ -83,7 +83,7 @@ class Envelope:
             raise InvalidJobError("The message is not valid JSON.") from exc
         if not isinstance(found, dict) or "fairlane" not in found:
             raise InvalidJobError("The message is not an envelope of Fairlane.")
-        if found["fairlane"] != FORMAT:
+        if type(found["fairlane"]) is not int or found["fairlane"] != FORMAT:
             raise InvalidJobError(
                 f"The envelope has another format than {FORMAT}, the one this release reads."
             )

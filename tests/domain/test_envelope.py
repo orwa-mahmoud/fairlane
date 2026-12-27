@@ -41,6 +41,8 @@ def test_field_of_a_later_sender_does_not_stop_an_older_reader() -> None:
             json.dumps(GIVEN | wrong).encode()
             for wrong in (
                 {"fairlane": 2},
+                {"fairlane": True},
+                {"fairlane": 1.0},
                 {"source": None},
                 {"id": "x" * 500},
                 {"schema": True},
