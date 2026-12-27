@@ -167,14 +167,125 @@ such record, because the history goes too.
 
 ## Upgrade
 
+Take a [backup](#back-up) first.
+
+`fairlane check` tells whether this release can work with the tables. Workers only need to read and
+write rows. [Compatibility and releases](releasing.md#tables) says when old workers may keep running
+on newer tables.
+
+When the new tables still work with the release you run:
+
+1. Run `fairlane migrate` with a database user that may change tables. It is safe to run twice.
+2. Start the new workers beside the old ones.
+3. Stop the old workers.
+
+When they do not, or the changelog says to stop the workers:
+
 1. Stop the workers.
-2. Run `fairlane migrate` with a database user that may change tables. It is safe to run twice.
+2. Run `fairlane migrate`.
 3. Start the new workers.
 
-When the new tables still work with the release you run, the old workers may go on during the upgrade
-and beside the new ones. [Compatibility and releases](releasing.md#tables) says when that is so.
+## Go back to an earlier release
 
-`fairlane check` tells whether the release can work with the tables. Workers only need to read and write rows.
+1. Run `fairlane check` with the earlier release.
+2. If it succeeds, install that release and restart the workers. The tables stay as they are.
+3. If it does not, [restore](#restore) the backup taken before `migrate`, then
+   [settle the work that ran after the backup](#after-a-restore). Jobs submitted after the backup
+   are lost with it.
+
+## Back up
+
+Take a backup before `migrate`, and on a schedule. Each tool below copies a consistent snapshot
+while the database is in use. Do not run `migrate` during the backup.
+
+Redis holds no jobs. Losing it does not lose the queue.
+
+**SQLite.** Copy with the backup command, or with `VACUUM INTO`. `VACUUM INTO` needs a file that
+does not exist yet. Do not copy the file while it is open: write-ahead logging keeps recent writes
+beside it.
+
+```sh
+sqlite3 jobs.db ".backup jobs.backup.db"
+sqlite3 jobs.db "VACUUM INTO 'jobs.backup.db'"
+```
+
+**PostgreSQL.**
+
+```sh
+pg_dump --format=custom --file=fairlane.dump "$PGDATABASE"
+```
+
+**MySQL.** Fairlane's tables are InnoDB, so this dump is one consistent snapshot.
+
+```sh
+mysqldump --single-transaction --databases "$MYSQL_DATABASE" > fairlane.sql
+```
+
+**SQL Server.** The path is on the machine that runs SQL Server.
+
+```sql
+BACKUP DATABASE [app] TO DISK = N'/var/opt/mssql/backup/fairlane.bak' WITH INIT;
+```
+
+## Restore
+
+1. Stop the workers, and stop anything else that writes jobs.
+2. Restore with the tool of that database, as below.
+3. Leave the workers stopped. Run `fairlane check`.
+4. [Settle the work that ran after the backup](#after-a-restore).
+5. Start the workers.
+6. [Resolve](#resolve-uncertain-work) every job that is `uncertain`.
+
+**SQLite.** Delete `jobs.db-wal` and `jobs.db-shm` if they are still there, then put the backup in
+place of `jobs.db`.
+
+**PostgreSQL.**
+
+```sh
+pg_restore --clean --if-exists --dbname="$PGDATABASE" fairlane.dump
+```
+
+**MySQL.**
+
+```sh
+mysql "$MYSQL_DATABASE" < fairlane.sql
+```
+
+**SQL Server.** Close every other connection to that database first. It stays offline until the
+restore ends.
+
+```sql
+RESTORE DATABASE [app] FROM DISK = N'/var/opt/mssql/backup/fairlane.bak' WITH REPLACE;
+```
+
+## After a restore
+
+The restored queue is the queue as it was at the backup. A job that ran after the backup is waiting
+or running again. A mail that already went out would go out a second time if a worker started now.
+
+Fairlane does not know what happened after the backup. A job that was waiting then is waiting now,
+even if it later sent the mail. A job that was in a step that must not repeat becomes `uncertain`
+only after a worker takes it over, and only if that step was already recorded at the backup.
+
+Keep the workers stopped until this is done:
+
+1. List every job that has not finished:
+   `fairlane list --all-tenants --limit 500 --state waiting --state running --state retrying --state scheduled --state uncertain`.
+   If the list says there is more, pass `--before` with the number it prints.
+2. For each job, look at the other systems: mail logs, payment records, and anything else the job
+   writes. The restored history stops at the backup.
+3. If the work already happened, cancel the job:
+   `fairlane cancel JOB_ID --tenant acme --actor orla --reason "already done after the backup"`.
+   A waiting job ends as `cancelled`. A running job stays `running` until its lease ends, at most
+   `FAIRLANE_LEASE_SECONDS`. Then cancel it: it ends as `cancelled`, or as `uncertain` if it was in
+   a step that must not repeat. Then [say what happened](#resolve-uncertain-work).
+4. If the work did not happen, leave the job. A worker will run it.
+5. If you cannot tell whether a send happened, cancel the job so it cannot run twice. Submit a new
+   job later if the other system shows that the send never happened.
+6. Jobs submitted after the backup are not in the restored queue. Submit them again from your own
+   records.
+
+Then start the workers.
 
 ## Exit codes
 
