@@ -14,6 +14,7 @@ class Sqs:
     """
 
     region: str
+    """Such as ``eu-west-1``."""
     endpoint: str | None = None
     """The URL of a private endpoint or of a simulator."""
 
@@ -23,9 +24,11 @@ class SqsQueue(Queue, Destination):
     """A standard or FIFO queue, to take messages from or to send events to."""
 
     service: Sqs
+    """The region the queue is in."""
     url: str
     """The URL of the queue. That of a FIFO queue ends in ``.fifo``."""
 
     @property
     def is_fifo(self) -> bool:
+        """Tell whether the queue keeps an order."""
         return self.url.endswith(".fifo")

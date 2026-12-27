@@ -45,6 +45,7 @@ class RefusedMessage:
     sequence: int
     """Its place in the order in which messages were refused."""
     id: str
+    """Names the message in the commands and methods that act on it."""
     intake: str
     """The intake that refused it."""
     position: str
@@ -52,12 +53,15 @@ class RefusedMessage:
     tenant: str | None
     """The tenant, if the route allowed it. Otherwise None, whatever the message claims."""
     reason: RefusalReason
+    """Why it did not become a job."""
     detail: str
     """The reason in words."""
     body: bytes | None = field(repr=False)
     """The message, or None when it was too large to keep."""
     headers: Mapping[str, str] = field(repr=False)
+    """What the broker carried beside the message."""
     refused_at: datetime
+    """When it was refused last."""
     try_again: bool
     """An operator asked the intake to look at it again."""
 

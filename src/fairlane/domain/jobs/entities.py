@@ -30,6 +30,7 @@ class All(Enum):
     """The type of ``ALL``."""
 
     ALL = "all"
+    """Every tenant, and the jobs without one."""
 
 
 ALL: Final = All.ALL

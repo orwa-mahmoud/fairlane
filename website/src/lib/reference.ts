@@ -69,7 +69,7 @@ export const PARTS: Part[] = [
     description:
       "Every method of the Fairlane client: connect, enqueue, wait, explain, cancel, retry, resolve, schedule and clean up, with arguments and defaults.",
     lead: "The client submits jobs, reads them back and acts on them. One client serves a whole process.",
-    names: ["Client", "Submitted", "RunNow", "Retention", "Cleanup", "TenantDeletion", "TenantGuard"],
+    names: ["Client", "All", "Submitted", "RunNow", "Retention", "Cleanup", "TenantDeletion", "TenantGuard"],
   },
   {
     id: "jobs",
@@ -96,7 +96,25 @@ export const PARTS: Part[] = [
     description:
       "Every option of a Fairlane worker: its settings, your own order, the limits and weight of each tenant, priority aging, metrics and what it reports.",
     lead: "What a worker may use, which lanes it serves and how it shares its room.",
-    names: ["Worker", "SchedulingPolicy", "TenantRule", "WaitingJob", "Capacity", "Mode", "Deployment", "Metrics", "StoredWorker", "WorkerReport", "WorkerHealth"],
+    names: ["Worker", "SchedulingPolicy", "TenantRule", "WaitingJob", "Capacity", "Mode", "Deployment", "Metrics", "OpenTelemetry", "StoredWorker", "WorkerReport", "WorkerHealth"],
+  },
+  {
+    id: "capacity",
+    label: "Size of a worker",
+    title: "Capacity reference: demand and suggested size",
+    description:
+      "What Client.capacity returns: what each kind of job did, how full the workers are, what holds the queue back and the size that would fit.",
+    lead: "What the client returns when you ask which size fits the work that was seen.",
+    names: ["CapacityReport", "Demand", "KindSeen", "TimeSeen", "WaitingSeen", "WorkerSeen", "QueueLimit", "LimitReason", "Suggestion", "AskedSize"],
+  },
+  {
+    id: "brokers",
+    label: "Brokers",
+    title: "Bridge reference: brokers, routes and events",
+    description:
+      "How to connect a message broker to Fairlane: the bridge, intakes, routes and envelopes, and the settings for RabbitMQ, Kafka, Amazon SQS and NATS.",
+    lead: "A bridge turns messages into jobs and tells others how jobs ended. Import the settings of a broker from fairlane.brokers.",
+    names: ["Bridge", "Intake", "Route", "Envelope", "Delivery", "RefusedMessage", "RefusalReason", "Publish", "StoredEvent", "EventState", "RabbitMQ", "RabbitQueue", "RabbitBinding", "RabbitExchange", "Kafka", "KafkaSubscription", "KafkaTopic", "Sqs", "SqsQueue", "Nats", "JetStreamConsumer", "JetStreamSubject", "MemoryBroker", "MemoryQueue", "MemoryTopic"],
   },
   {
     id: "schedules",

@@ -18,10 +18,15 @@ class CapacityReport:
     """What an operator needs to choose the size of a worker."""
 
     demand: Demand
+    """What was seen."""
     workers: tuple[WorkerSeen, ...]
+    """The workers, with the size that was asked for if there was one."""
     limit: QueueLimit
+    """What holds the queue back now."""
     suggestion: Suggestion
+    """A size for the workers."""
     asked: AskedSize
+    """The size that was asked for."""
 
 
 def report_of(demand: Demand, *, asked: AskedSize | None = None) -> CapacityReport:

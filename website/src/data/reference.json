@@ -25,6 +25,46 @@
    "methods": []
   },
   {
+   "name": "All",
+   "text": [
+    "The type of ``ALL``."
+   ],
+   "members": [
+    {
+     "name": "ALL",
+     "value": "all",
+     "text": "Every tenant, and the jobs without one."
+    }
+   ]
+  },
+  {
+   "name": "Bridge",
+   "text": [
+    "Turns messages of brokers into jobs, and tells a broker what happened to jobs.",
+    "It runs no jobs. Run it beside a worker or in a process of its own, and as many of them as you like. While a broker is down, workers go on, and events wait in the database.",
+    "``intakes`` are the queues to take messages from. ``publish_to`` is where events go about jobs whose kind has ``publish``. ``source`` names your application in these events."
+   ],
+   "attributes": [],
+   "signature": "Bridge(\n    *,\n    intakes: Sequence[Intake] = (),\n    publish_to: Destination | None = None,\n    source: str = \"fairlane\",\n)",
+   "methods": [
+    {
+     "name": "run",
+     "text": [
+      "Carry messages and events until ``stop`` is called.",
+      "Cancelling it loses nothing either: what was not finished comes again."
+     ],
+     "signature": "await run(client: Client) -> None"
+    },
+    {
+     "name": "stop",
+     "text": [
+      "Take no more messages. ``run`` returns once those in hand are stored."
+     ],
+     "signature": "stop() -> None"
+    }
+   ]
+  },
+  {
    "name": "Capacity",
    "text": [
     "What a worker may run at once.",
@@ -113,6 +153,40 @@
    ]
   },
   {
+   "name": "CapacityReport",
+   "text": [
+    "What an operator needs to choose the size of a worker."
+   ],
+   "fields": [
+    {
+     "name": "demand",
+     "type": "Demand",
+     "text": "What was seen."
+    },
+    {
+     "name": "workers",
+     "type": "tuple[WorkerSeen, ...]",
+     "text": "The workers, with the size that was asked for if there was one."
+    },
+    {
+     "name": "limit",
+     "type": "QueueLimit",
+     "text": "What holds the queue back now."
+    },
+    {
+     "name": "suggestion",
+     "type": "Suggestion",
+     "text": "A size for the workers."
+    },
+    {
+     "name": "asked",
+     "type": "AskedSize",
+     "text": "The size that was asked for."
+    }
+   ],
+   "methods": []
+  },
+  {
    "name": "Cleanup",
    "text": [
     "How many rows a cleanup deleted, or would delete."
@@ -141,6 +215,18 @@
      "type": "int",
      "text": "Idempotency keys.",
      "default": "0"
+    },
+    {
+     "name": "events",
+     "type": "int",
+     "text": "Events that a broker has.",
+     "default": "0"
+    },
+    {
+     "name": "refused",
+     "type": "int",
+     "text": "Messages that became no job, and events that a broker did not take.",
+     "default": "0"
     }
    ],
    "methods": []
@@ -150,7 +236,7 @@
    "text": [
     "A producer's connection to the queue. Use it as an async context manager.",
     "A ``tenant`` keeps the jobs, schedules and keys of one company or workspace apart. Leave it out for work that belongs to none, such as a job of the system itself. When reading or changing something, leaving it out means the work without a tenant, never that of any tenant.",
-    "A client that was closed opens again when it is entered again, also in another event loop, as the tests of a web application do that start it several times."
+    "Using a client whose connections are closed raises ``StoreError``. Entering it again opens it, also in another event loop, as the tests of a web application do that start it several times."
    ],
    "attributes": [
     {
@@ -298,6 +384,14 @@
       "List every worker with its load, including ones that stopped reporting."
      ],
      "signature": "await workers() -> Sequence[StoredWorker]"
+    },
+    {
+     "name": "capacity",
+     "text": [
+      "Report observed demand and a size for a worker. Nothing on a worker is changed.",
+      "``jobs_at_once``, or ``cpu_millicores`` with ``memory_mib``, asks what that size would do. A size in which a seen job can never fit is refused and names the job."
+     ],
+     "signature": "await capacity(\n    *,\n    window_seconds: float = 3600.0,\n    jobs_at_once: int | None = None,\n    cpu_millicores: int | None = None,\n    memory_mib: int | None = None,\n) -> CapacityReport"
     },
     {
      "name": "check_schema",
@@ -453,6 +547,45 @@
      "signature": "await delete_schedule(name: str, *, tenant: str | None = None) -> None"
     },
     {
+     "name": "events",
+     "text": [
+      "List what a ``Bridge`` tells a broker about the jobs of a tenant, newest first.",
+      "Pass the last event's ``sequence`` as ``before`` to read the next page."
+     ],
+     "signature": "await events(\n    *,\n    tenant: str | All | None = None,\n    state: EventState | None = None,\n    before: int | None = None,\n    limit: int = 50,\n) -> Sequence[StoredEvent]"
+    },
+    {
+     "name": "send_again",
+     "text": [
+      "Send an event once more that was set aside, or that a receiver has lost.",
+      "It keeps its id. Raises ``EventNotFoundError`` when there is none, or when it waits."
+     ],
+     "signature": "await send_again(event_id: str, *, tenant: str | None = None) -> None"
+    },
+    {
+     "name": "refused_messages",
+     "text": [
+      "List the messages that did not become a job, newest first.",
+      "A message whose tenant its route did not allow, or that could not be read, has no tenant here. Pass the last one's ``sequence`` as ``before`` to read the next page."
+     ],
+     "signature": "await refused_messages(\n    *,\n    tenant: str | All | None = None,\n    intake: str | None = None,\n    before: int | None = None,\n    limit: int = 50,\n) -> Sequence[RefusedMessage]"
+    },
+    {
+     "name": "try_message_again",
+     "text": [
+      "Let the intake look at a refused message again, for example after a new route.",
+      "The running ``Bridge`` with this intake does so within some seconds. The message leaves the list when it has become a job."
+     ],
+     "signature": "await try_message_again(\n    message_id: str,\n    *,\n    tenant: str | None = None,\n) -> None"
+    },
+    {
+     "name": "forget_message",
+     "text": [
+      "Delete a refused message that nobody needs."
+     ],
+     "signature": "await forget_message(\n    message_id: str,\n    *,\n    tenant: str | None = None,\n) -> None"
+    },
+    {
      "name": "preview_cleanup",
      "text": [
       "Count the rows ``clean_up`` would delete."
@@ -571,6 +704,37 @@
    ]
   },
   {
+   "name": "Delivery",
+   "text": [
+    "One message, as a broker handed it over. It comes again until it is confirmed."
+   ],
+   "fields": [
+    {
+     "name": "body",
+     "type": "bytes",
+     "text": "The message itself."
+    },
+    {
+     "name": "position",
+     "type": "str",
+     "text": "Where the broker keeps the message, in words an operator can look up. If the broker can, it is the same when the message comes again."
+    },
+    {
+     "name": "headers",
+     "type": "Mapping[str, str]",
+     "text": "What the broker carries beside the body, as text.",
+     "default": "{}"
+    },
+    {
+     "name": "order",
+     "type": "str | None",
+     "text": "Messages with the same value are stored one after another, in the order they came.",
+     "default": "None"
+    }
+   ],
+   "methods": []
+  },
+  {
    "name": "Deployment",
    "text": [
     "The workers that share one host, and how many run with each capacity.",
@@ -600,6 +764,83 @@
    ]
   },
   {
+   "name": "Envelope",
+   "text": [
+    "One event as it travels through a broker."
+   ],
+   "fields": [
+    {
+     "name": "source",
+     "type": "str",
+     "text": "The application or service the event comes from, such as ``shop``. It has no slash."
+    },
+    {
+     "name": "id",
+     "type": "str",
+     "text": "Names the event within its source. A repeated message has the same one."
+    },
+    {
+     "name": "event",
+     "type": "str",
+     "text": "What happened, such as ``order.paid``."
+    },
+    {
+     "name": "schema",
+     "type": "int",
+     "text": "The version of the shape of ``data``.",
+     "default": "1"
+    },
+    {
+     "name": "tenant",
+     "type": "str | None",
+     "text": "The company or workspace it is about, or None.",
+     "default": "None"
+    },
+    {
+     "name": "ordering_key",
+     "type": "str | None",
+     "text": "Events of one tenant with the same key belong in their order.",
+     "default": "None"
+    },
+    {
+     "name": "correlation_id",
+     "type": "str | None",
+     "text": "Ties the event to the request or trace it came from.",
+     "default": "None"
+    },
+    {
+     "name": "data",
+     "type": "Mapping[str, JsonValue]",
+     "text": "The content, which a route turns into the payload of a job.",
+     "default": "{}"
+    }
+   ],
+   "methods": [
+    {
+     "name": "key",
+     "text": [
+      "Names the event among those of all sources. It becomes the job's idempotency key."
+     ],
+     "type": "str"
+    },
+    {
+     "name": "to_json",
+     "text": [
+      "Write the envelope as other programs read it. Fields without a value are left out."
+     ],
+     "signature": "to_json() -> bytes"
+    },
+    {
+     "name": "from_json",
+     "text": [
+      "Read an envelope, and say what is wrong with one that cannot be read.",
+      "Fields it does not know are passed over, so that a sender may add some."
+     ],
+     "signature": "Envelope.from_json(body: bytes) -> Self"
+    }
+   ]
+  },
+  {
    "name": "ErrorCode",
    "text": [
     "The codes of the errors that Fairlane itself gives a job."
@@ -624,6 +865,29 @@
      "name": "UNKNOWN_OUTCOME",
      "value": "UNKNOWN_OUTCOME",
      "text": "The attempt was interrupted in a step that must not repeat, or its handler said that the outcome is unknown. Every uncertain job has this code, whatever interrupted it."
+    }
+   ]
+  },
+  {
+   "name": "EventState",
+   "text": [
+    "Where an event is on its way out."
+   ],
+   "members": [
+    {
+     "name": "WAITING",
+     "value": "waiting",
+     "text": "It is to be sent, or is being sent now."
+    },
+    {
+     "name": "SENT",
+     "value": "sent",
+     "text": "The broker confirmed that it has the event."
+    },
+    {
+     "name": "SET_ASIDE",
+     "value": "set_aside",
+     "text": "The broker does not take it. It is sent again only when an operator says so."
     }
    ]
   },
@@ -720,6 +984,50 @@
     }
    ],
    "methods": []
+  },
+  {
+   "name": "Intake",
+   "text": [
+    "Turns the messages of one queue into jobs."
+   ],
+   "fields": [
+    {
+     "name": "name",
+     "type": "str",
+     "text": "What the list of refused messages calls it. Keep it when the queue moves."
+    },
+    {
+     "name": "queue",
+     "type": "Queue",
+     "text": "Where the messages are, with the settings of its broker."
+    },
+    {
+     "name": "routes",
+     "type": "Sequence[Route]",
+     "text": "The events it takes. Every other message is refused and kept for you to look at."
+    },
+    {
+     "name": "read",
+     "type": "Callable[[Delivery], Envelope]",
+     "text": "Reads messages in a format of your own. Raise any error for one that cannot be read.",
+     "default": "read_envelope"
+    },
+    {
+     "name": "most_waiting_jobs",
+     "type": "int",
+     "text": "It takes no messages while this many jobs of the database wait to start.",
+     "default": "10000"
+    }
+   ],
+   "methods": [
+    {
+     "name": "submission",
+     "text": [
+      "Return the job that a message asks for, or raise ``MessageRefusedError``."
+     ],
+     "signature": "submission(delivery: Delivery, *, max_bytes: int) -> JobSubmission"
+    }
+   ]
   },
   {
    "name": "Job",
@@ -950,6 +1258,7 @@
      "name": "step",
      "text": [
       "Run ``action`` and remember its result, so later attempts skip it.",
+      "Each name is used once in an attempt. A second call with the same name raises ``ConfigurationError``. Give each step its own name, for example ``f\"mail-{number}\"`` in a loop. A later attempt still receives the stored result of a finished step.",
       "With ``repeatable=False`` the step is recorded before it acts. If it stops half way, by an error, a timeout or a crash, nobody knows whether the effect happened: the job becomes uncertain and is not run again until an operator resolves it. Raise ``EffectNotAppliedError`` in the action when the effect certainly did not happen."
      ],
      "signature": "await step(\n    name: str,\n    action: Callable[[], Awaitable[ResultT]],\n    *,\n    repeatable: bool = True,\n) -> ResultT"
@@ -1069,7 +1378,7 @@
       "Register the decorated handler for ``kind`` and ``version``.",
       "An I/O handler is ``async def handler(context, payload)``. A compute handler is ``def handler(context, payload)`` and runs in a child process. Define compute jobs at the top level of an importable module, where the child can find them."
      ],
-     "signature": "job(\n    kind: str,\n    payload: type[PayloadT],\n    *,\n    version: int = 1,\n    profile: Profile = Profile.IO,\n    lane: str = \"standard\",\n    priority: int = 0,\n    cpu_millicores: int | None = None,\n    memory_mib: int | None = None,\n    max_attempts: int = 3,\n    retry: RetryPolicy = RetryPolicy(),\n    timeout_seconds: float | None = None,\n) -> Registration[PayloadT]",
+     "signature": "job(\n    kind: str,\n    payload: type[PayloadT],\n    *,\n    version: int = 1,\n    profile: Profile = Profile.IO,\n    lane: str = \"standard\",\n    priority: int = 0,\n    cpu_millicores: int | None = None,\n    memory_mib: int | None = None,\n    max_attempts: int = 3,\n    retry: RetryPolicy = RetryPolicy(),\n    timeout_seconds: float | None = None,\n    publish: Publish | None = None,\n) -> Registration[PayloadT]",
      "arguments": [
       {
        "name": "kind",
@@ -1110,6 +1419,10 @@
       {
        "name": "timeout_seconds",
        "text": "The longest a handler may take in one attempt. None sets no limit. The start of a child process is not part of it."
+      },
+      {
+       "name": "publish",
+       "text": "What a ``Bridge`` tells a broker when the job has ended. None tells nothing."
       }
      ]
     },
@@ -1119,7 +1432,7 @@
       "Describe a kind of job without its handler.",
       "A process can submit the result without loading the code that runs it. The worker adds its handler with ``handles``, so what the job needs is written once. A worker that has no handler for a described kind leaves its jobs to others."
      ],
-     "signature": "describe(\n    kind: str,\n    payload: type[PayloadT],\n    *,\n    version: int = 1,\n    profile: Profile = Profile.IO,\n    lane: str = \"standard\",\n    priority: int = 0,\n    cpu_millicores: int | None = None,\n    memory_mib: int | None = None,\n    max_attempts: int = 3,\n    retry: RetryPolicy = RetryPolicy(),\n    timeout_seconds: float | None = None,\n) -> JobKind[PayloadT]",
+     "signature": "describe(\n    kind: str,\n    payload: type[PayloadT],\n    *,\n    version: int = 1,\n    profile: Profile = Profile.IO,\n    lane: str = \"standard\",\n    priority: int = 0,\n    cpu_millicores: int | None = None,\n    memory_mib: int | None = None,\n    max_attempts: int = 3,\n    retry: RetryPolicy = RetryPolicy(),\n    timeout_seconds: float | None = None,\n    publish: Publish | None = None,\n) -> JobKind[PayloadT]",
      "arguments": [
       {
        "name": "kind",
@@ -1160,6 +1473,10 @@
       {
        "name": "timeout_seconds",
        "text": "The longest a handler may take in one attempt. None sets no limit. The start of a child process is not part of it."
+      },
+      {
+       "name": "publish",
+       "text": "What a ``Bridge`` tells a broker when the job has ended. None tells nothing."
       }
      ]
     },
@@ -1431,6 +1748,17 @@
    ]
   },
   {
+   "name": "OpenTelemetry",
+   "text": [
+    "Pass an instance to a worker's ``observers``. Needs ``fairlane[opentelemetry]``.",
+    "Spans and metrics go to the tracer and meter of this process. Set those up with the OpenTelemetry SDK of your application, which also chooses the exporter, the endpoint and the sampling. ``tracer_provider`` and ``meter_provider`` name others when the process has more than one.",
+    "A ``correlation_id`` that is a W3C ``traceparent`` joins that trace. Any other value is an attribute of the span. Tenant and owner stay off the span unless ``include_tenant`` or ``include_owner`` is true, because they can be private. Payloads, results and error texts are never recorded."
+   ],
+   "attributes": [],
+   "signature": "OpenTelemetry(\n    *,\n    include_tenant: bool = False,\n    include_owner: bool = False,\n    tracer_provider: TracerProvider | None = None,\n    meter_provider: MeterProvider | None = None,\n)",
+   "methods": []
+  },
+  {
    "name": "Profile",
    "text": [
     "How a handler spends its time, which decides where it runs."
@@ -1474,6 +1802,24 @@
       "Check what a handler reported."
      ],
      "signature": "Progress.reported(percent: float | None, text: str | None) -> Self"
+    }
+   ]
+  },
+  {
+   "name": "Publish",
+   "text": [
+    "What others are told through a broker when a job has ended."
+   ],
+   "members": [
+    {
+     "name": "OUTCOME",
+     "value": "outcome",
+     "text": "How it ended, with its id, kind, tenant and error code."
+    },
+    {
+     "name": "RESULT",
+     "value": "result",
+     "text": "The same with its result and the note of its error, which can hold private data."
     }
    ]
   },
@@ -1522,6 +1868,116 @@
       "Yield every run at or before ``instant``, latest first and in UTC."
      ],
      "signature": "before(instant: datetime) -> Iterator[datetime]"
+    }
+   ]
+  },
+  {
+   "name": "RefusalReason",
+   "text": [
+    "Why a message did not become a job."
+   ],
+   "members": [
+    {
+     "name": "TOO_LARGE",
+     "value": "too_large",
+     "text": "It is larger than ``Settings.max_payload_bytes`` allows."
+    },
+    {
+     "name": "UNREADABLE",
+     "value": "unreadable",
+     "text": "It is no envelope, or not one that this release reads."
+    },
+    {
+     "name": "NO_ROUTE",
+     "value": "no_route",
+     "text": "No route takes this event from this source in this version."
+    },
+    {
+     "name": "TENANT_NOT_ALLOWED",
+     "value": "tenant_not_allowed",
+     "text": "The route does not let its source speak for this tenant."
+    },
+    {
+     "name": "INVALID_DATA",
+     "value": "invalid_data",
+     "text": "Its data does not fit the payload of the job."
+    },
+    {
+     "name": "CONFLICT",
+     "value": "conflict",
+     "text": "An earlier message with the same id had other content."
+    }
+   ]
+  },
+  {
+   "name": "RefusedMessage",
+   "text": [
+    "A message that did not become a job, kept for an operator."
+   ],
+   "fields": [
+    {
+     "name": "sequence",
+     "type": "int",
+     "text": "Its place in the order in which messages were refused."
+    },
+    {
+     "name": "id",
+     "type": "str",
+     "text": "Names the message in the commands and methods that act on it."
+    },
+    {
+     "name": "intake",
+     "type": "str",
+     "text": "The intake that refused it."
+    },
+    {
+     "name": "position",
+     "type": "str",
+     "text": "Where the broker kept the message."
+    },
+    {
+     "name": "tenant",
+     "type": "str | None",
+     "text": "The tenant, if the route allowed it. Otherwise None, whatever the message claims."
+    },
+    {
+     "name": "reason",
+     "type": "RefusalReason",
+     "text": "Why it did not become a job."
+    },
+    {
+     "name": "detail",
+     "type": "str",
+     "text": "The reason in words."
+    },
+    {
+     "name": "body",
+     "type": "bytes | None",
+     "text": "The message, or None when it was too large to keep."
+    },
+    {
+     "name": "headers",
+     "type": "Mapping[str, str]",
+     "text": "What the broker carried beside the message."
+    },
+    {
+     "name": "refused_at",
+     "type": "datetime",
+     "text": "When it was refused last."
+    },
+    {
+     "name": "try_again",
+     "type": "bool",
+     "text": "An operator asked the intake to look at it again."
+    }
+   ],
+   "methods": [
+    {
+     "name": "delivery",
+     "text": [
+      "The message as the broker handed it over."
+     ],
+     "type": "Delivery"
     }
    ]
   },
@@ -1601,6 +2057,13 @@
      "signature": "least(other: Resources) -> Resources"
     },
     {
+     "name": "most",
+     "text": [
+      "Return the larger amount in each dimension."
+     ],
+     "signature": "most(other: Resources) -> Resources"
+    },
+    {
      "name": "shortage",
      "text": [
       "Name every dimension in which ``available`` cannot cover this amount."
@@ -1620,7 +2083,7 @@
    "name": "Retention",
    "text": [
     "Ages in days after which stored rows may be deleted. None keeps them for ever.",
-    "Work that is unfinished or uncertain is never deleted, and neither is its history or its idempotency key, whatever their age."
+    "Work that is unfinished or uncertain is never deleted, and neither is its history or its idempotency key, whatever their age. An event that no broker has yet stays too."
    ],
    "fields": [
     {
@@ -1645,6 +2108,18 @@
      "name": "key_days",
      "type": "float | None",
      "text": "Idempotency keys, counted from the submission. They may outlive their job, and the key of a failed job lasts at least as long as the job, which can still be retried.",
+     "default": "30"
+    },
+    {
+     "name": "event_days",
+     "type": "float | None",
+     "text": "Events that a broker has, counted from when it confirmed them.",
+     "default": "7"
+    },
+    {
+     "name": "refused_days",
+     "type": "float | None",
+     "text": "Messages that became no job, and events that a broker did not take.",
      "default": "30"
     }
    ],
@@ -1683,6 +2158,49 @@
       "``spread`` from 0 to 1 shortens the wait by up to half, so that jobs which failed together do not all come back together."
      ],
      "signature": "delay(attempt: int, *, spread: float) -> float"
+    }
+   ]
+  },
+  {
+   "name": "Route",
+   "text": [
+    "Lets one kind of event become one kind of job."
+   ],
+   "fields": [
+    {
+     "name": "source",
+     "type": "str",
+     "text": "Who may send the event: the ``source`` of its envelope."
+    },
+    {
+     "name": "event",
+     "type": "str",
+     "text": "The event to take."
+    },
+    {
+     "name": "job",
+     "type": "JobKind[Any]",
+     "text": "The job it becomes. The data of the event is its payload."
+    },
+    {
+     "name": "tenants",
+     "type": "Collection[str | None] | All",
+     "text": "The tenants this source may speak for. ``ALL`` trusts it with every tenant, and ``{None}`` is for events without one."
+    },
+    {
+     "name": "schema",
+     "type": "int",
+     "text": "The version of the event's data. Add a route for each version that can still arrive.",
+     "default": "1"
+    }
+   ],
+   "methods": [
+    {
+     "name": "allows",
+     "text": [
+      "Tell whether the source may speak for a tenant."
+     ],
+     "signature": "allows(tenant: str | None) -> bool"
     }
    ]
   },
@@ -1916,7 +2434,7 @@
     {
      "name": "keep_error_messages",
      "type": "bool",
-     "text": "Whether workers store the text of every error, up to 1,000 characters for each attempt. It may hold private data, so it is shown like payloads and results: with ``--content``, and on the admin page to those who may ``view_data``. Without it only the type of an error is stored, and the text of the errors that are meant for operators, such as ``JobFailedError``. ",
+     "text": "Whether workers store the text of every error, up to 1,000 characters for each attempt. It may hold private data, so it is shown like payloads and results: with ``--content``, and on the admin page to those who may ``view_data``. Without it only the type of an error is stored, and the text of the errors that are meant for operators, such as ``JobFailedError``. Those texts are hidden on the admin page together with the other data of a job. ",
      "default": "False",
      "variable": "FAIRLANE_KEEP_ERROR_MESSAGES"
     }
@@ -1958,6 +2476,100 @@
       "Build settings from the environment and explicit overrides."
      ],
      "signature": "Settings.load(\n    environment: Mapping[str, str] | None = None,\n    **overrides: Any,\n) -> Self"
+    }
+   ]
+  },
+  {
+   "name": "StoredEvent",
+   "text": [
+    "What became of a job, kept until a broker has it."
+   ],
+   "fields": [
+    {
+     "name": "sequence",
+     "type": "int",
+     "text": "Its place in the order in which events were stored."
+    },
+    {
+     "name": "id",
+     "type": "str",
+     "text": "Names the event. It stays the same however often the event is sent."
+    },
+    {
+     "name": "tenant",
+     "type": "str | None",
+     "text": "The tenant of the job."
+    },
+    {
+     "name": "job_id",
+     "type": "str",
+     "text": "The job that ended."
+    },
+    {
+     "name": "kind",
+     "type": "str",
+     "text": "The kind of the job."
+    },
+    {
+     "name": "outcome",
+     "type": "JobState",
+     "text": "How the job ended."
+    },
+    {
+     "name": "ordering_key",
+     "type": "str | None",
+     "text": "The ordering key of the job. Its events are sent in the order in which its jobs ended."
+    },
+    {
+     "name": "correlation_id",
+     "type": "str | None",
+     "text": "The correlation id of the job."
+    },
+    {
+     "name": "data",
+     "type": "Mapping[str, JsonValue]",
+     "text": "What the event tells about the job."
+    },
+    {
+     "name": "state",
+     "type": "EventState",
+     "text": "Where it is on its way out."
+    },
+    {
+     "name": "created_at",
+     "type": "datetime",
+     "text": "When the job ended."
+    },
+    {
+     "name": "settled_at",
+     "type": "datetime | None",
+     "text": "When the broker confirmed the event, or when it was set aside."
+    },
+    {
+     "name": "tries",
+     "type": "int",
+     "text": "How often a broker that could be reached did not confirm it."
+    },
+    {
+     "name": "detail",
+     "type": "str | None",
+     "text": "Why it was set aside."
+    }
+   ],
+   "methods": [
+    {
+     "name": "name",
+     "text": [
+      "The kind of the job and how it ended, such as ``export.succeeded``."
+     ],
+     "type": "str"
+    },
+    {
+     "name": "outgoing",
+     "text": [
+      "Write the event as it goes to a broker, in the name of ``source``."
+     ],
+     "signature": "outgoing(source: str) -> OutgoingEvent"
     }
    ]
   },
@@ -2074,6 +2686,18 @@
      "name": "schedules",
      "type": "int",
      "text": "Schedules.",
+     "default": "0"
+    },
+    {
+     "name": "events",
+     "type": "int",
+     "text": "Events about its jobs, also those that no broker has yet.",
+     "default": "0"
+    },
+    {
+     "name": "refused",
+     "type": "int",
+     "text": "Messages for it that became no job.",
      "default": "0"
     },
     {
@@ -2414,7 +3038,7 @@
     {
      "name": "VIEW_DATA",
      "value": "view_data",
-     "text": "See what a job was given, what it returned and the kept messages of its errors. The text of a ``JobFailedError`` and of the progress is for everybody who may ``view``. "
+     "text": "See what a job was given, what it returned, the kept messages of its errors, and the texts a handler wrote in the progress and in a ``JobFailedError``. "
     },
     {
      "name": "RETRY",
@@ -2528,6 +3152,398 @@
    ]
   },
   {
+   "name": "JetStreamConsumer",
+   "text": [
+    "A durable pull consumer. Bridges with the same one share its messages."
+   ],
+   "fields": [
+    {
+     "name": "server",
+     "type": "Nats",
+     "text": "Where NATS is."
+    },
+    {
+     "name": "stream",
+     "type": "str",
+     "text": "The stream that holds the messages."
+    },
+    {
+     "name": "name",
+     "type": "str",
+     "text": "The durable name of the consumer."
+    },
+    {
+     "name": "create_for",
+     "type": "Sequence[str]",
+     "text": "The subjects of the consumer to make when it is missing, such as ``[\"orders.>\"]``. Without it the consumer has to exist. The stream always has to.",
+     "default": "()"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "JetStreamSubject",
+   "text": [
+    "Subjects that take events. A stream has to cover them."
+   ],
+   "fields": [
+    {
+     "name": "server",
+     "type": "Nats",
+     "text": "Where NATS is."
+    },
+    {
+     "name": "prefix",
+     "type": "str",
+     "text": "The subject is this and the name of the event, such as ``jobs.export.succeeded``."
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "Kafka",
+   "text": [
+    "A Kafka cluster and how to sign in to it."
+   ],
+   "fields": [
+    {
+     "name": "servers",
+     "type": "Sequence[str]",
+     "text": "Some brokers of the cluster, such as ``[\"kafka-1:9092\", \"kafka-2:9092\"]``."
+    },
+    {
+     "name": "tls",
+     "type": "SSLContext | bool",
+     "text": "``True`` encrypts and checks certificates as Python does. Give a context for a certificate authority or a client certificate of your own.",
+     "default": "False"
+    },
+    {
+     "name": "user",
+     "type": "str | None",
+     "text": "The user, when the cluster asks for one.",
+     "default": "None"
+    },
+    {
+     "name": "password",
+     "type": "str | None",
+     "text": "The password of the user.",
+     "default": "None"
+    },
+    {
+     "name": "mechanism",
+     "type": "Literal[PLAIN, SCRAM-SHA-256, SCRAM-SHA-512]",
+     "text": "How the user signs in.",
+     "default": "\"SCRAM-SHA-512\""
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "KafkaSubscription",
+   "text": [
+    "Topics to take records from. Bridges with the same group share the partitions."
+   ],
+   "fields": [
+    {
+     "name": "cluster",
+     "type": "Kafka",
+     "text": "Where Kafka is."
+    },
+    {
+     "name": "topics",
+     "type": "Sequence[str]",
+     "text": "The topics to read."
+    },
+    {
+     "name": "group",
+     "type": "str",
+     "text": "Kafka remembers for each group how far it has read."
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "KafkaTopic",
+   "text": [
+    "A topic that takes events. Events that belong in order go to the same partition."
+   ],
+   "fields": [
+    {
+     "name": "cluster",
+     "type": "Kafka",
+     "text": "Where Kafka is."
+    },
+    {
+     "name": "name",
+     "type": "str",
+     "text": "The name of the topic. It has to exist."
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "MemoryBroker",
+   "text": [
+    "Holds messages in memory. They are gone when the process ends."
+   ],
+   "fields": [
+    {
+     "name": "events",
+     "type": "list[OutgoingEvent]",
+     "text": "Everything that was published, in the order in which it came.",
+     "default": "[]"
+    },
+    {
+     "name": "reachable",
+     "type": "bool",
+     "text": "Set it to False to see what happens while the broker is down.",
+     "default": "True"
+    },
+    {
+     "name": "waiting",
+     "type": "dict[str, list[Delivery]]",
+     "text": "The messages of each queue that nobody has.",
+     "default": "defaultdict(<class 'list'>, {})"
+    },
+    {
+     "name": "lent",
+     "type": "dict[str, list[Delivery]]",
+     "text": "The messages of each queue that a consumer has and did not confirm.",
+     "default": "defaultdict(<class 'list'>, {})"
+    }
+   ],
+   "methods": [
+    {
+     "name": "put",
+     "text": [
+      "Add a message to a queue, as another application would."
+     ],
+     "signature": "put(\n    queue: str,\n    body: bytes,\n    *,\n    headers: Mapping[str, str] | None = None,\n    order: str | None = None,\n) -> None"
+    },
+    {
+     "name": "kept",
+     "text": [
+      "Return how many messages of a queue are not confirmed yet."
+     ],
+     "signature": "kept(queue: str) -> int"
+    }
+   ]
+  },
+  {
+   "name": "MemoryQueue",
+   "text": [
+    "A queue of a ``MemoryBroker``."
+   ],
+   "fields": [
+    {
+     "name": "broker",
+     "type": "MemoryBroker",
+     "text": "The broker that holds it."
+    },
+    {
+     "name": "name",
+     "type": "str",
+     "text": "The name that was given to ``put``."
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "MemoryTopic",
+   "text": [
+    "Where a ``MemoryBroker`` keeps published events."
+   ],
+   "fields": [
+    {
+     "name": "broker",
+     "type": "MemoryBroker",
+     "text": "The broker whose ``events`` get what is published."
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "Nats",
+   "text": [
+    "NATS servers with JetStream and how to sign in to them."
+   ],
+   "fields": [
+    {
+     "name": "servers",
+     "type": "Sequence[str]",
+     "text": "Such as ``[\"tls://nats-1:4222\", \"tls://nats-2:4222\"]``."
+    },
+    {
+     "name": "credentials",
+     "type": "str | PathLike[str] | None",
+     "text": "The path of a ``.creds`` file. Reading it needs the package ``nats-py[nkeys]``.",
+     "default": "None"
+    },
+    {
+     "name": "user",
+     "type": "str | None",
+     "text": "The user, when the servers ask for one.",
+     "default": "None"
+    },
+    {
+     "name": "password",
+     "type": "str | None",
+     "text": "The password of the user.",
+     "default": "None"
+    },
+    {
+     "name": "token",
+     "type": "str | None",
+     "text": "A token, when the servers ask for that instead.",
+     "default": "None"
+    },
+    {
+     "name": "tls",
+     "type": "SSLContext | None",
+     "text": "For a certificate authority or a client certificate of your own.",
+     "default": "None"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "RabbitBinding",
+   "text": [
+    "How messages get from an exchange into a queue."
+   ],
+   "fields": [
+    {
+     "name": "exchange",
+     "type": "str",
+     "text": "A topic exchange."
+    },
+    {
+     "name": "routing_keys",
+     "type": "Sequence[str]",
+     "text": "Such as ``order.paid`` or ``order.*``."
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "RabbitExchange",
+   "text": [
+    "An exchange that takes events. The routing key is the name of the event."
+   ],
+   "fields": [
+    {
+     "name": "server",
+     "type": "RabbitMQ",
+     "text": "Where RabbitMQ is."
+    },
+    {
+     "name": "name",
+     "type": "str",
+     "text": "The name of the exchange."
+    },
+    {
+     "name": "create",
+     "type": "bool",
+     "text": "Make a durable topic exchange when it is missing.",
+     "default": "False"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "RabbitMQ",
+   "text": [
+    "A RabbitMQ server and how to sign in to it."
+   ],
+   "fields": [
+    {
+     "name": "url",
+     "type": "str",
+     "text": "Such as ``amqps://user:password@host/vhost``. Use ``amqps`` outside your own network."
+    },
+    {
+     "name": "tls",
+     "type": "SSLContext | None",
+     "text": "For a certificate authority or a client certificate of your own.",
+     "default": "None"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "RabbitQueue",
+   "text": [
+    "A durable queue to take messages from."
+   ],
+   "fields": [
+    {
+     "name": "server",
+     "type": "RabbitMQ",
+     "text": "Where RabbitMQ is."
+    },
+    {
+     "name": "name",
+     "type": "str",
+     "text": "The name of the queue."
+    },
+    {
+     "name": "create",
+     "type": "RabbitBinding | None",
+     "text": "Give it to have the queue, its exchange and the binding made when they are missing. Without it the queue has to exist, and the user needs no right to change anything.",
+     "default": "None"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "Sqs",
+   "text": [
+    "A region of Amazon SQS.",
+    "Credentials are found as the AWS tools find them: in the environment, in the shared files or from the role of the machine."
+   ],
+   "fields": [
+    {
+     "name": "region",
+     "type": "str",
+     "text": "Such as ``eu-west-1``."
+    },
+    {
+     "name": "endpoint",
+     "type": "str | None",
+     "text": "The URL of a private endpoint or of a simulator.",
+     "default": "None"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "SqsQueue",
+   "text": [
+    "A standard or FIFO queue, to take messages from or to send events to."
+   ],
+   "fields": [
+    {
+     "name": "service",
+     "type": "Sqs",
+     "text": "The region the queue is in."
+    },
+    {
+     "name": "url",
+     "type": "str",
+     "text": "The URL of the queue. That of a FIFO queue ends in ``.fifo``."
+    }
+   ],
+   "methods": [
+    {
+     "name": "is_fifo",
+     "text": [
+      "Tell whether the queue keeps an order."
+     ],
+     "type": "bool"
+    }
+   ]
+  },
+  {
    "name": "JobSubmission",
    "text": [
     "Everything a caller decides about a job. It never changes after submission."
@@ -2607,6 +3623,12 @@
      "name": "correlation_id",
      "type": "str | None",
      "text": "Ties the job to the request or trace it came from. It has no effect on the job.",
+     "default": "None"
+    },
+    {
+     "name": "publish",
+     "type": "Publish | None",
+     "text": "What a broker is told when the job has ended. None tells nothing.",
      "default": "None"
     }
    ],
@@ -2726,6 +3748,36 @@
      "type": "MemoryInUse | None",
      "text": "The memory really in use. None when ``pause_above_memory`` is not set.",
      "default": "None"
+    },
+    {
+     "name": "connections",
+     "type": "ConnectionUse | None",
+     "text": "The worker's database connections. None in a report of an older worker.",
+     "default": "None"
+    },
+    {
+     "name": "process_cpu_seconds",
+     "type": "float | None",
+     "text": "CPU time of the worker process. None in a report of an older worker.",
+     "default": "None"
+    },
+    {
+     "name": "process_memory_mib",
+     "type": "int | None",
+     "text": "Peak memory of the worker process. None in a report of an older worker.",
+     "default": "None"
+    },
+    {
+     "name": "peak_used",
+     "type": "Resources | None",
+     "text": "The most its jobs held at once since it started. None in a report of an older worker.",
+     "default": "None"
+    },
+    {
+     "name": "compute",
+     "type": "Mapping[str, ComputeUse]",
+     "text": "CPU time and memory peak of calculation jobs, by kind. Empty when none were measured.",
+     "default": "{}"
     }
    ],
    "methods": [
@@ -2742,6 +3794,463 @@
       "What its jobs hold together."
      ],
      "type": "Resources"
+    }
+   ]
+  },
+  {
+   "name": "Demand",
+   "text": [
+    "The sums a report is made from. A record file holds the same, without tenants or ids."
+   ],
+   "fields": [
+    {
+     "name": "window_starts_at",
+     "type": "datetime",
+     "text": "When the window starts. It is later than asked when the history had more attempts than were read."
+    },
+    {
+     "name": "window_ends_at",
+     "type": "datetime",
+     "text": "When the window ends: the time of the report."
+    },
+    {
+     "name": "history_rows",
+     "type": "int",
+     "text": "How many ended attempts were read, at most 10,000."
+    },
+    {
+     "name": "history_cut",
+     "type": "bool",
+     "text": "Whether there were more."
+    },
+    {
+     "name": "waiting_cut",
+     "type": "bool",
+     "text": "Whether more than 10,000 jobs wait, of which the first were read."
+    },
+    {
+     "name": "kinds",
+     "type": "tuple[KindSeen, ...]",
+     "text": "What each kind of job did."
+    },
+    {
+     "name": "workers",
+     "type": "tuple[WorkerSeen, ...]",
+     "text": "The workers and their load."
+    },
+    {
+     "name": "waiting",
+     "type": "tuple[WaitingSeen, ...]",
+     "text": "The jobs that could start and have not."
+    }
+   ],
+   "methods": [
+    {
+     "name": "attempts",
+     "text": [
+      "How many attempts ended in the window."
+     ],
+     "type": "int"
+    },
+    {
+     "name": "waiting_jobs",
+     "text": [
+      "How many jobs could start and have not."
+     ],
+     "type": "int"
+    },
+    {
+     "name": "window_seconds",
+     "text": [
+      "How long the window is."
+     ],
+     "type": "float"
+    }
+   ]
+  },
+  {
+   "name": "KindSeen",
+   "text": [
+    "What one kind did in one lane during the window."
+   ],
+   "fields": [
+    {
+     "name": "kind",
+     "type": "str",
+     "text": "The kind of job. The least seen kinds stand together as ``other``."
+    },
+    {
+     "name": "lane",
+     "type": "str",
+     "text": "The lane its jobs waited in."
+    },
+    {
+     "name": "attempts",
+     "type": "int",
+     "text": "How many attempts ended in the window."
+    },
+    {
+     "name": "per_minute",
+     "type": "float",
+     "text": "How many ended in one minute."
+    },
+    {
+     "name": "running",
+     "type": "TimeSeen",
+     "text": "How long an attempt ran."
+    },
+    {
+     "name": "waiting",
+     "type": "TimeSeen | None",
+     "text": "How long jobs were due before they started, or None when that was not seen."
+    },
+    {
+     "name": "reserved",
+     "type": "Resources",
+     "text": "The most that one of its jobs reserves."
+    },
+    {
+     "name": "compute",
+     "type": "bool",
+     "text": "Whether it is a calculation job, which runs in a child process."
+    },
+    {
+     "name": "child_cpu",
+     "type": "TimeSeen | None",
+     "text": "CPU time in the child process since the workers started, or None for other jobs."
+    },
+    {
+     "name": "child_memory_mib",
+     "type": "int | None",
+     "text": "The most memory a child process had needed by the end of such a job. A child runs one job after another, so an earlier job may have caused it."
+    },
+    {
+     "name": "too_few",
+     "type": "bool",
+     "text": "Whether fewer than 20 attempts were seen, too few for a typical time."
+    }
+   ],
+   "methods": [
+    {
+     "name": "places",
+     "text": [
+      "How many places this kind holds if its arrival rate and average run continue."
+     ],
+     "signature": "places(window_seconds: float) -> float"
+    }
+   ]
+  },
+  {
+   "name": "TimeSeen",
+   "text": [
+    "A time that was observed. ``typical`` is None when too few attempts were seen."
+   ],
+   "fields": [
+    {
+     "name": "attempts",
+     "type": "int",
+     "text": "How many attempts were measured."
+    },
+    {
+     "name": "shortest",
+     "type": "float",
+     "text": "The shortest time in seconds."
+    },
+    {
+     "name": "longest",
+     "type": "float",
+     "text": "The longest time in seconds."
+    },
+    {
+     "name": "average",
+     "type": "float | None",
+     "text": "The average in seconds, or None without attempts."
+    },
+    {
+     "name": "typical",
+     "type": "float | None",
+     "text": "The middle one of all times in seconds, or None when fewer than 20 attempts were seen."
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "WaitingSeen",
+   "text": [
+    "Jobs of one kind and lane whose time has come and that no worker has started."
+   ],
+   "fields": [
+    {
+     "name": "kind",
+     "type": "str",
+     "text": "The kind of job."
+    },
+    {
+     "name": "lane",
+     "type": "str",
+     "text": "The lane they wait in."
+    },
+    {
+     "name": "jobs",
+     "type": "int",
+     "text": "How many wait."
+    },
+    {
+     "name": "oldest_due_at",
+     "type": "datetime",
+     "text": "When the oldest of them could have started."
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "WorkerSeen",
+   "text": [
+    "One worker as its latest report describes it, with what is left."
+   ],
+   "fields": [
+    {
+     "name": "name",
+     "type": "str",
+     "text": "The name of the worker."
+    },
+    {
+     "name": "health",
+     "type": "str",
+     "text": "Whether it reports, is stopping or was lost."
+    },
+    {
+     "name": "mode",
+     "type": "Mode",
+     "text": "Whether it counts jobs, or CPU and memory."
+    },
+    {
+     "name": "running",
+     "type": "int",
+     "text": "How many jobs it runs."
+    },
+    {
+     "name": "used",
+     "type": "Resources",
+     "text": "What its running jobs reserve."
+    },
+    {
+     "name": "total",
+     "type": "Resources",
+     "text": "What its jobs may reserve together."
+    },
+    {
+     "name": "peak_used",
+     "type": "Resources | None",
+     "text": "The most that was reserved at once since it started."
+    },
+    {
+     "name": "process_cpu_seconds",
+     "type": "float | None",
+     "text": "CPU time of the worker's own process since it started."
+    },
+    {
+     "name": "process_memory_mib",
+     "type": "int | None",
+     "text": "The most memory the worker's own process has needed."
+    },
+    {
+     "name": "connections",
+     "type": "ConnectionUse | None",
+     "text": "How busy its database connections are."
+    },
+    {
+     "name": "paused",
+     "type": "bool",
+     "text": "Whether it starts nothing new because too much memory is really in use."
+    }
+   ],
+   "methods": [
+    {
+     "name": "left",
+     "text": [
+      "What this worker still has free."
+     ],
+     "type": "Resources"
+    }
+   ]
+  },
+  {
+   "name": "QueueLimit",
+   "text": [
+    "What limits the queue, with the worker, kind and lane it is about."
+   ],
+   "fields": [
+    {
+     "name": "reason",
+     "type": "LimitReason",
+     "text": "What it is."
+    },
+    {
+     "name": "worker",
+     "type": "str | None",
+     "text": "The worker it is about.",
+     "default": "None"
+    },
+    {
+     "name": "kind",
+     "type": "str | None",
+     "text": "The kind of job that waits.",
+     "default": "None"
+    },
+    {
+     "name": "lane",
+     "type": "str | None",
+     "text": "The lane in which it waits.",
+     "default": "None"
+    },
+    {
+     "name": "asked",
+     "type": "AskedSize | None",
+     "text": "The size that was asked for, when it is the reason.",
+     "default": "None"
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "LimitReason",
+   "text": [
+    "Why the queue is held, or that nothing holds it."
+   ],
+   "members": [
+    {
+     "name": "NO_WORKER",
+     "value": "no_worker",
+     "text": "No worker reports."
+    },
+    {
+     "name": "MEMORY_PAUSE",
+     "value": "memory_pause",
+     "text": "Workers start nothing new, because too much memory is really in use."
+    },
+    {
+     "name": "CONNECTIONS",
+     "value": "connections",
+     "text": "Every database connection of a worker is borrowed."
+    },
+    {
+     "name": "OTHER_MODE",
+     "value": "other_mode",
+     "text": "The size that was asked for is for the other way to set up a worker, so what runs now says nothing about it."
+    },
+    {
+     "name": "FULL_JOBS",
+     "value": "full_jobs",
+     "text": "As many jobs run as the workers may."
+    },
+    {
+     "name": "FULL_RESOURCES",
+     "value": "full_resources",
+     "text": "The CPU or the memory of the workers is reserved."
+    },
+    {
+     "name": "WAITING",
+     "value": "waiting",
+     "text": "Jobs wait although the workers have room."
+    },
+    {
+     "name": "IDLE",
+     "value": "idle",
+     "text": "Nothing waits."
+    }
+   ]
+  },
+  {
+   "name": "Suggestion",
+   "text": [
+    "A size for each way to set up a worker, with the assumptions that produced it."
+   ],
+   "fields": [
+    {
+     "name": "jobs_at_once",
+     "type": "int | None",
+     "text": "Jobs at once for all workers together, or None when too little was seen."
+    },
+    {
+     "name": "cpu_millicores",
+     "type": "int | None",
+     "text": "CPU for all workers together, or None when the jobs reserve none."
+    },
+    {
+     "name": "memory_mib",
+     "type": "int | None",
+     "text": "Memory for all workers together, with that of a worker's own process."
+    },
+    {
+     "name": "role_split",
+     "type": "str | None",
+     "text": "Advice to keep room for a lane, when another one waited much longer."
+    },
+    {
+     "name": "assumptions",
+     "type": "tuple[str, ...]",
+     "text": "What the numbers rest on, in words."
+    },
+    {
+     "name": "too_few",
+     "type": "bool",
+     "text": "Whether too little was seen to suggest a size."
+    },
+    {
+     "name": "lower_limit",
+     "type": "bool",
+     "text": "True when jobs wait, so the size is the least that would have finished what ended."
+    }
+   ],
+   "methods": []
+  },
+  {
+   "name": "AskedSize",
+   "text": [
+    "A size an operator wants the report to try. Empty keeps the workers as they are."
+   ],
+   "fields": [
+    {
+     "name": "jobs_at_once",
+     "type": "int | None",
+     "text": "Jobs that run at once, for a worker that counts jobs.",
+     "default": "None"
+    },
+    {
+     "name": "cpu_millicores",
+     "type": "int | None",
+     "text": "Thousandths of a CPU core, together with ``memory_mib``.",
+     "default": "None"
+    },
+    {
+     "name": "memory_mib",
+     "type": "int | None",
+     "text": "Memory for the jobs in MiB.",
+     "default": "None"
+    }
+   ],
+   "methods": [
+    {
+     "name": "given",
+     "text": [
+      "Tell whether the operator named a size to try."
+     ],
+     "type": "bool"
+    },
+    {
+     "name": "mode",
+     "text": [
+      "The way that size sets up a worker, or None when none was named."
+     ],
+     "type": "Mode | None"
+    },
+    {
+     "name": "total",
+     "text": [
+      "The room that size gives one worker, or None when none was named."
+     ],
+     "type": "Resources | None"
     }
    ]
   }
@@ -2860,6 +4369,20 @@
    ]
   },
   {
+   "name": "EventNotFoundError",
+   "base": "FairlaneError",
+   "text": [
+    "No event for this tenant has this id, or it is on its way already."
+   ]
+  },
+  {
+   "name": "MessageNotFoundError",
+   "base": "FairlaneError",
+   "text": [
+    "No refused message for this tenant has this id."
+   ]
+  },
+  {
    "name": "ScheduleConflictError",
    "base": "FairlaneError",
    "text": [
@@ -2944,6 +4467,13 @@
    "base": "FairlaneError",
    "text": [
     "A running job cannot be cancelled inside the caller's own transaction."
+   ]
+  },
+  {
+   "name": "BrokerError",
+   "base": "FairlaneError",
+   "text": [
+    "A message broker could not be reached or did not answer in time."
    ]
   },
   {
@@ -3712,6 +5242,221 @@
    "options": []
   },
   {
+   "name": "fairlane bridge",
+   "text": [
+    "connect brokers until stopped"
+   ],
+   "options": [
+    {
+     "name": "MODULE:BRIDGE",
+     "text": "the Bridge of your application, such as app:bridge",
+     "required": true
+    }
+   ]
+  },
+  {
+   "name": "fairlane events",
+   "text": [
+    "see what brokers are told about jobs"
+   ],
+   "options": []
+  },
+  {
+   "name": "fairlane events list",
+   "text": [
+    "list events, newest first"
+   ],
+   "options": [
+    {
+     "name": "--state",
+     "text": "only events in this state",
+     "required": false,
+     "choices": [
+      "waiting",
+      "sent",
+      "set_aside"
+     ],
+     "value": "STATE"
+    },
+    {
+     "name": "--before",
+     "text": "only events stored before this one",
+     "required": false,
+     "value": "SEQUENCE"
+    },
+    {
+     "name": "--limit",
+     "text": "at most 500",
+     "required": false,
+     "value": "LIMIT",
+     "default": "50"
+    },
+    {
+     "name": "--tenant",
+     "text": "the events of this tenant, or those without one if left out",
+     "required": false,
+     "value": "TENANT"
+    },
+    {
+     "name": "--all-tenants",
+     "text": "the events of every tenant",
+     "required": false
+    }
+   ]
+  },
+  {
+   "name": "fairlane events send-again",
+   "text": [
+    "send an event once more"
+   ],
+   "options": [
+    {
+     "name": "EVENT_ID",
+     "text": "the id that the list shows",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
+     "value": "TENANT"
+    }
+   ]
+  },
+  {
+   "name": "fairlane messages",
+   "text": [
+    "handle messages that did not become a job"
+   ],
+   "options": []
+  },
+  {
+   "name": "fairlane messages list",
+   "text": [
+    "list refused messages"
+   ],
+   "options": [
+    {
+     "name": "--intake",
+     "text": "only messages that this intake refused",
+     "required": false,
+     "value": "INTAKE"
+    },
+    {
+     "name": "--content",
+     "text": "include the messages themselves",
+     "required": false
+    },
+    {
+     "name": "--before",
+     "text": "only messages stored before this one",
+     "required": false,
+     "value": "SEQUENCE"
+    },
+    {
+     "name": "--limit",
+     "text": "at most 500",
+     "required": false,
+     "value": "LIMIT",
+     "default": "50"
+    },
+    {
+     "name": "--tenant",
+     "text": "the messages of this tenant, or those without one if left out",
+     "required": false,
+     "value": "TENANT"
+    },
+    {
+     "name": "--all-tenants",
+     "text": "the messages of every tenant",
+     "required": false
+    }
+   ]
+  },
+  {
+   "name": "fairlane messages try-again",
+   "text": [
+    "let the intake look at a message again"
+   ],
+   "options": [
+    {
+     "name": "MESSAGE_ID",
+     "text": "the id that the list shows",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
+     "value": "TENANT"
+    }
+   ]
+  },
+  {
+   "name": "fairlane messages delete",
+   "text": [
+    "delete a message that nobody needs"
+   ],
+   "options": [
+    {
+     "name": "MESSAGE_ID",
+     "text": "the id that the list shows",
+     "required": true
+    },
+    {
+     "name": "--tenant",
+     "text": "the company or workspace it belongs to, if it belongs to one",
+     "required": false,
+     "value": "TENANT"
+    }
+   ]
+  },
+  {
+   "name": "fairlane capacity",
+   "text": [
+    "report observed demand and a size for a worker"
+   ],
+   "options": [
+    {
+     "name": "--hours",
+     "text": "how far back to read ended attempts",
+     "required": false,
+     "value": "HOURS",
+     "default": "1.0"
+    },
+    {
+     "name": "--record",
+     "text": "write the observed sums to this file",
+     "required": false,
+     "value": "FILE"
+    },
+    {
+     "name": "--replay",
+     "text": "answer from a record file, without the database",
+     "required": false,
+     "value": "FILE"
+    },
+    {
+     "name": "--jobs-at-once",
+     "text": "try this many jobs at once",
+     "required": false,
+     "value": "JOBS_AT_ONCE"
+    },
+    {
+     "name": "--cpu-millicores",
+     "text": "try this CPU, with --memory-mib",
+     "required": false,
+     "value": "CPU_MILLICORES"
+    },
+    {
+     "name": "--memory-mib",
+     "text": "try this memory, with --cpu-millicores",
+     "required": false,
+     "value": "MEMORY_MIB"
+    }
+   ]
+  },
+  {
    "name": "fairlane cleanup",
    "text": [
     "count or delete expired rows"
@@ -3746,6 +5491,20 @@
     {
      "name": "--key-days",
      "text": "keep idempotency keys this long",
+     "required": false,
+     "value": "DAYS",
+     "default": "30"
+    },
+    {
+     "name": "--event-days",
+     "text": "keep events that a broker has this long",
+     "required": false,
+     "value": "DAYS",
+     "default": "7"
+    },
+    {
+     "name": "--refused-days",
+     "text": "keep refused messages and events that a broker did not take this long",
      "required": false,
      "value": "DAYS",
      "default": "30"
@@ -3821,7 +5580,7 @@
     },
     {
      "name": "--hide-data",
-     "text": "never send the payload, the result or the kept error messages of a job",
+     "text": "never send a job's payload, result, kept error messages or handler texts",
      "required": false
     },
     {

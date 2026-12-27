@@ -32,7 +32,9 @@ class RabbitQueue(Queue):
     """A durable queue to take messages from."""
 
     server: RabbitMQ
+    """Where RabbitMQ is."""
     name: str
+    """The name of the queue."""
     create: RabbitBinding | None = None
     """Give it to have the queue, its exchange and the binding made when they are missing. Without
     it the queue has to exist, and the user needs no right to change anything."""
@@ -43,6 +45,8 @@ class RabbitExchange(Destination):
     """An exchange that takes events. The routing key is the name of the event."""
 
     server: RabbitMQ
+    """Where RabbitMQ is."""
     name: str
+    """The name of the exchange."""
     create: bool = False
     """Make a durable topic exchange when it is missing."""

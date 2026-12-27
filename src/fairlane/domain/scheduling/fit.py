@@ -31,8 +31,11 @@ class AskedSize:
     """A size an operator wants the report to try. Empty keeps the workers as they are."""
 
     jobs_at_once: int | None = None
+    """Jobs that run at once, for a worker that counts jobs."""
     cpu_millicores: int | None = None
+    """Thousandths of a CPU core, together with ``memory_mib``."""
     memory_mib: int | None = None
+    """Memory for the jobs in MiB."""
 
     def __post_init__(self) -> None:
         mixed = self.cpu_millicores is not None or self.memory_mib is not None
@@ -74,11 +77,17 @@ class Suggestion:
     """A size for each way to set up a worker, with the assumptions that produced it."""
 
     jobs_at_once: int | None
+    """Jobs at once for all workers together, or None when too little was seen."""
     cpu_millicores: int | None
+    """CPU for all workers together, or None when the jobs reserve none."""
     memory_mib: int | None
+    """Memory for all workers together, with that of a worker's own process."""
     role_split: str | None
+    """Advice to keep room for a lane, when another one waited much longer."""
     assumptions: tuple[str, ...]
+    """What the numbers rest on, in words."""
     too_few: bool
+    """Whether too little was seen to suggest a size."""
     lower_limit: bool
     """True when jobs wait, so the size is the least that would have finished what ended."""
 

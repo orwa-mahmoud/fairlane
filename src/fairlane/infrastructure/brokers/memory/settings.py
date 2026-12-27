@@ -46,7 +46,9 @@ class MemoryQueue(Queue):
     """A queue of a ``MemoryBroker``."""
 
     broker: MemoryBroker
+    """The broker that holds it."""
     name: str
+    """The name that was given to ``put``."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -54,3 +56,4 @@ class MemoryTopic(Destination):
     """Where a ``MemoryBroker`` keeps published events."""
 
     broker: MemoryBroker
+    """The broker whose ``events`` get what is published."""

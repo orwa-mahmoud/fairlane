@@ -13,13 +13,22 @@ class LimitReason(StrEnum):
     """Why the queue is held, or that nothing holds it."""
 
     NO_WORKER = "no_worker"
+    """No worker reports."""
     MEMORY_PAUSE = "memory_pause"
+    """Workers start nothing new, because too much memory is really in use."""
     CONNECTIONS = "connections"
+    """Every database connection of a worker is borrowed."""
     OTHER_MODE = "other_mode"
+    """The size that was asked for is for the other way to set up a worker, so what runs now says
+    nothing about it."""
     FULL_JOBS = "full_jobs"
+    """As many jobs run as the workers may."""
     FULL_RESOURCES = "full_resources"
+    """The CPU or the memory of the workers is reserved."""
     WAITING = "waiting"
+    """Jobs wait although the workers have room."""
     IDLE = "idle"
+    """Nothing waits."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -27,10 +36,15 @@ class QueueLimit:
     """What limits the queue, with the worker, kind and lane it is about."""
 
     reason: LimitReason
+    """What it is."""
     worker: str | None = None
+    """The worker it is about."""
     kind: str | None = None
+    """The kind of job that waits."""
     lane: str | None = None
+    """The lane in which it waits."""
     asked: AskedSize | None = None
+    """The size that was asked for, when it is the reason."""
 
 
 def limit_of(demand: Demand, workers: Sequence[WorkerSeen], asked: AskedSize) -> QueueLimit:

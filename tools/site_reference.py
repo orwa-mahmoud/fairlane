@@ -20,16 +20,35 @@ from pathlib import Path
 from typing import Any
 
 import fairlane
-from fairlane import errors, ui
+from fairlane import brokers, errors, ui
 from fairlane.cli.main import command_parser
 from fairlane.configuration.settings import ENVIRONMENT_PREFIX, Settings
 from fairlane.domain.jobs.entities import JobSubmission, Lease, Outcome
 from fairlane.domain.jobs.registration import JobOptions
 from fairlane.domain.schedules.entities import Schedule
 from fairlane.domain.schedules.recurrence import Recurrence
+from fairlane.domain.scheduling.fit import AskedSize, Suggestion
+from fairlane.domain.scheduling.queue_limit import LimitReason, QueueLimit
+from fairlane.domain.scheduling.seen import Demand, KindSeen, TimeSeen, WaitingSeen, WorkerSeen
 from fairlane.domain.workers import WorkerReport
 
-REACHED = (JobSubmission, Outcome, Lease, WorkerReport)
+MODULES = (fairlane, ui, brokers)
+"""Where users import from."""
+REACHED = (
+    JobSubmission,
+    Outcome,
+    Lease,
+    WorkerReport,
+    Demand,
+    KindSeen,
+    TimeSeen,
+    WaitingSeen,
+    WorkerSeen,
+    QueueLimit,
+    LimitReason,
+    Suggestion,
+    AskedSize,
+)
 """Types that are not imported by users and that they meet as parts of the public ones."""
 HANDED_OUT = ("Client", "JobContext", "ComputeContext")
 """Classes that Fairlane creates, so their constructors are not for callers."""
@@ -48,7 +67,7 @@ type Entry = dict[str, Any]
 
 
 def document() -> Entry:
-    public = [getattr(module, name) for module in (fairlane, ui) for name in module.__all__]
+    public = [getattr(module, name) for module in MODULES for name in module.__all__]
     return {
         "types": [_type(item) for item in (*public, *REACHED) if isinstance(item, type)],
         "functions": [_function(_tree(item), item) for item in public if inspect.isfunction(item)],
@@ -173,6 +192,8 @@ def _shown(value: Any) -> str:
     """Write a default the way a caller would."""
     if isinstance(value, StrEnum):
         return f"{type(value).__name__}.{value.name}"
+    if inspect.isfunction(value):
+        return value.__name__
     if is_dataclass(value) and not isinstance(value, type):
         chosen = [
             f"{field.name}={_shown(getattr(value, field.name))}"

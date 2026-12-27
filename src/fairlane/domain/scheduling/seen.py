@@ -31,10 +31,15 @@ class TimeSeen:
     """A time that was observed. ``typical`` is None when too few attempts were seen."""
 
     attempts: int
+    """How many attempts were measured."""
     shortest: float
+    """The shortest time in seconds."""
     longest: float
+    """The longest time in seconds."""
     average: float | None
+    """The average in seconds, or None without attempts."""
     typical: float | None
+    """The middle one of all times in seconds, or None when fewer than 20 attempts were seen."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -42,16 +47,28 @@ class KindSeen:
     """What one kind did in one lane during the window."""
 
     kind: str
+    """The kind of job. The least seen kinds stand together as ``other``."""
     lane: str
+    """The lane its jobs waited in."""
     attempts: int
+    """How many attempts ended in the window."""
     per_minute: float
+    """How many ended in one minute."""
     running: TimeSeen
+    """How long an attempt ran."""
     waiting: TimeSeen | None
+    """How long jobs were due before they started, or None when that was not seen."""
     reserved: Resources
+    """The most that one of its jobs reserves."""
     compute: bool
+    """Whether it is a calculation job, which runs in a child process."""
     child_cpu: TimeSeen | None
+    """CPU time in the child process since the workers started, or None for other jobs."""
     child_memory_mib: int | None
+    """The most memory a child process had needed by the end of such a job. A child runs one job
+    after another, so an earlier job may have caused it."""
     too_few: bool
+    """Whether fewer than 20 attempts were seen, too few for a typical time."""
 
     def places(self, window_seconds: float) -> float:
         """How many places this kind holds if its arrival rate and average run continue."""
@@ -65,16 +82,27 @@ class WorkerSeen:
     """One worker as its latest report describes it, with what is left."""
 
     name: str
+    """The name of the worker."""
     health: str
+    """Whether it reports, is stopping or was lost."""
     mode: Mode
+    """Whether it counts jobs, or CPU and memory."""
     running: int
+    """How many jobs it runs."""
     used: Resources
+    """What its running jobs reserve."""
     total: Resources
+    """What its jobs may reserve together."""
     peak_used: Resources | None
+    """The most that was reserved at once since it started."""
     process_cpu_seconds: float | None
+    """CPU time of the worker's own process since it started."""
     process_memory_mib: int | None
+    """The most memory the worker's own process has needed."""
     connections: ConnectionUse | None
+    """How busy its database connections are."""
     paused: bool
+    """Whether it starts nothing new because too much memory is really in use."""
 
     @property
     def left(self) -> Resources:
@@ -87,9 +115,13 @@ class WaitingSeen:
     """Jobs of one kind and lane whose time has come and that no worker has started."""
 
     kind: str
+    """The kind of job."""
     lane: str
+    """The lane they wait in."""
     jobs: int
+    """How many wait."""
     oldest_due_at: datetime
+    """When the oldest of them could have started."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -97,24 +129,36 @@ class Demand:
     """The sums a report is made from. A record file holds the same, without tenants or ids."""
 
     window_starts_at: datetime
+    """When the window starts. It is later than asked when the history had more attempts than
+    were read."""
     window_ends_at: datetime
+    """When the window ends: the time of the report."""
     history_rows: int
+    """How many ended attempts were read, at most 10,000."""
     history_cut: bool
+    """Whether there were more."""
     waiting_cut: bool
+    """Whether more than 10,000 jobs wait, of which the first were read."""
     kinds: tuple[KindSeen, ...]
+    """What each kind of job did."""
     workers: tuple[WorkerSeen, ...]
+    """The workers and their load."""
     waiting: tuple[WaitingSeen, ...]
+    """The jobs that could start and have not."""
 
     @property
     def attempts(self) -> int:
+        """How many attempts ended in the window."""
         return sum(kind.attempts for kind in self.kinds)
 
     @property
     def waiting_jobs(self) -> int:
+        """How many jobs could start and have not."""
         return sum(item.jobs for item in self.waiting)
 
     @property
     def window_seconds(self) -> float:
+        """How long the window is."""
         return max((self.window_ends_at - self.window_starts_at).total_seconds(), 1.0)
 
 

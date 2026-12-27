@@ -33,7 +33,9 @@ class StoredEvent:
     id: str
     """Names the event. It stays the same however often the event is sent."""
     tenant: str | None
+    """The tenant of the job."""
     job_id: str
+    """The job that ended."""
     kind: str
     """The kind of the job."""
     outcome: JobState
@@ -41,9 +43,11 @@ class StoredEvent:
     ordering_key: str | None
     """The ordering key of the job. Its events are sent in the order in which its jobs ended."""
     correlation_id: str | None
+    """The correlation id of the job."""
     data: Mapping[str, JsonValue] = field(repr=False)
     """What the event tells about the job."""
     state: EventState
+    """Where it is on its way out."""
     created_at: datetime
     """When the job ended."""
     settled_at: datetime | None
