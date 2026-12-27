@@ -128,6 +128,15 @@ async def fail(
     return failed
 
 
+async def failed_with(client: Client, error: str) -> str:
+    """Store a failed job whose latest error is this text, and return its id."""
+    submitted = await client.enqueue(reply, Message("a"))
+    job = await claim_one(client.store, submitted.job_id, owner="worker", lease_seconds=60)
+    assert job is not None
+    await settle_one(client.store, job, Settlement(state=JobState.FAILED, error=error))
+    return submitted.job_id
+
+
 async def test_retry_is_recorded_under_the_name_the_guard_returned(client: Client) -> None:
     job = await failed_job(client, tenant="acme")
     browser = Browser(client, Rules(everything), mounted_at="/admin/jobs")
@@ -415,6 +424,42 @@ async def test_message_of_an_error_cannot_be_guessed_through_the_search(client: 
     browser = Browser(client, Rules(lambda action, *_: action is not Action.VIEW_DATA))
     assert len((await browser.get("/api/jobs", error="Broken")).document["jobs"]) == 1
     assert (await browser.get("/api/jobs", error=PRIVATE)).document["jobs"] == []
+
+
+async def test_hidden_error_text_cannot_be_told_apart_by_a_search(client: Client) -> None:
+    real = "the card of this person expired"
+    wanted = await failed_with(client, f"JobFailedError: {real}")
+    others = [
+        await failed_with(client, "JobFailedError: the courier is closed"),
+        await failed_with(client, "JobFailedError: the printer is empty"),
+    ]
+    hidden = Browser(client, Rules(lambda action, *_: action is not Action.VIEW_DATA))
+    seen = Browser(client, Rules(everything))
+    real_start = f"JobFailedError: {real[:8]}"
+    guessed = "JobFailedError: something else"
+
+    async def found(browser: Browser, error: str, **query: Any) -> tuple[list[str], int, bool]:
+        listed = (await browser.get("/api/jobs", error=error, **query)).document["jobs"]
+        page = (await browser.get("/api/jobs/page", error=error, **query)).document
+        ids = [job["id"] for job in listed]
+        assert [job["id"] for job in page["jobs"]] == ids
+        return ids, page["total"], page["more"]
+
+    hidden_real = await found(hidden, real_start, limit=2)
+    hidden_guess = await found(hidden, guessed, limit=2)
+    assert hidden_real == hidden_guess
+    ids, total, more = hidden_real
+    stored = await client.page(error="JobFailedError", limit=2)
+    assert (len(ids), total, more) == (2, stored.total, stored.more)
+    assert total == 3
+    assert set(ids) <= {wanted, *others}
+    rest = (await hidden.get("/api/jobs/page", error=real_start, page=2, limit=2)).document
+    stored_rest = await client.page(2, error="JobFailedError", limit=2)
+    assert [job["id"] for job in rest["jobs"]] == [job.id for job in stored_rest.jobs]
+    assert (len(rest["jobs"]), rest["total"], rest["more"]) == (1, 3, False)
+
+    assert await found(seen, real_start) == ([wanted], 1, False)
+    assert await found(seen, guessed) == ([], 0, False)
 
 
 async def test_hidden_data_leaves_handler_texts_out_of_every_answer(client: Client) -> None:

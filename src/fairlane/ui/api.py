@@ -12,7 +12,7 @@ from typing import Final
 
 from fairlane.domain.jobs.entities import ALL, Job, JobState, Resolution
 from fairlane.domain.jobs.policies import SETTLED
-from fairlane.domain.jobs.ports import JOBS_ORDERED, LARGEST_PAGE, JobSort
+from fairlane.domain.jobs.ports import JobSort
 from fairlane.domain.jobs.retention import Retention
 from fairlane.domain.schedules.entities import StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence, preview
@@ -144,14 +144,13 @@ async def show_page(call: Call) -> Document:
     """Send one numbered page of the list, in the order that the user chose."""
     whose, query = call.query.whose(), call.query
     await call.access.require(Action.VIEW, whose)
-    error = query.text("error")
     page = await call.client.page(
         query.number("page") or 1,
         tenant=whose.tenant,
         owner=query.owner(),
         states=query.members("state", JobState),
         kind=query.text("kind"),
-        error=error,
+        error=await _searchable_error(call, whose),
         error_code=query.text("error_code"),
         job_id=query.text("id"),
         since=query.moment("since"),
@@ -160,17 +159,10 @@ async def show_page(call: Call) -> Document:
         descending=query.member("order", Direction.DESC) is Direction.DESC,
         limit=query.number("limit") or JOBS_ON_A_PAGE,
     )
-    jobs = list(page.jobs)
-    total, more = page.total, page.more
-    if error is not None:
-        shown = [job for job in jobs if await _shown_error_starts(call, job, error)]
-        if len(shown) != len(jobs) or await call.access.user(Action.VIEW_DATA, whose) is None:
-            total, more = await _count_shown_errors(call, error)
-        jobs = shown
     return {
-        "jobs": await _shown_jobs(call, jobs),
-        "total": total,
-        "more": more,
+        "jobs": await _shown_jobs(call, page.jobs),
+        "total": page.total,
+        "more": page.more,
         "searched_to": page.searched_to and page.searched_to.isoformat(),
     }
 
@@ -438,8 +430,10 @@ async def _wanted_jobs(call: Call, limit: int) -> tuple[Sequence[Job], int | Non
     """
     whose, before = call.query.whose(), call.query.number("before")
     texts = ("kind", "error", "error_code", "id")
-    kind, error, error_code, job_id = (call.query.text(name) for name in texts)
+    kind, _, error_code, job_id = (call.query.text(name) for name in texts)
     since, until = call.query.moment("since"), call.query.moment("until")
+    await call.access.require(Action.VIEW, whose)
+    error = await _searchable_error(call, whose)
     search = partial(
         call.client.jobs,
         tenant=whose.tenant,
@@ -452,7 +446,6 @@ async def _wanted_jobs(call: Call, limit: int) -> tuple[Sequence[Job], int | Non
         since=since,
         until=until,
     )
-    await call.access.require(Action.VIEW, whose)
     if job_id is not None or (kind is None and error is None and error_code is None):
         jobs = await search(before=before, limit=limit)
         return jobs, jobs[-1].sequence if len(jobs) == limit else None
@@ -462,16 +455,21 @@ async def _wanted_jobs(call: Call, limit: int) -> tuple[Sequence[Job], int | Non
     found: list[Job] = []
     while before - 1 > first:
         after = max(first, before - 1 - JOBS_SEARCHED_AT_ONCE)
-        batch = await search(before=before, after=after, limit=limit - len(found))
-        if error is not None:
-            batch = [job for job in batch if await _shown_error_starts(call, job, error)]
-        found += batch
+        found += await search(before=before, after=after, limit=limit - len(found))
         if len(found) == limit:
             return found, found[-1].sequence
         before = after + 1
         if time.monotonic() >= ends_at:
             break
     return found, before if before - 1 > first else None
+
+
+async def _searchable_error(call: Call, whose: Whose) -> str | None:
+    """The error this request may search for. Without ``view_data`` only the type is searched."""
+    error = call.query.text("error")
+    if error is None or await call.access.user(Action.VIEW_DATA, whose) is not None:
+        return error
+    return shown_error(error, texts=False)
 
 
 async def _shows_texts(call: Call, job: Job) -> bool:
@@ -493,44 +491,6 @@ async def _job_as_shown(call: Call, job: Job) -> Job:
     if error == job.outcome.error:
         return job
     return replace(job, outcome=replace(job.outcome, error=error))
-
-
-async def _shown_error_starts(call: Call, job: Job, wanted: str) -> bool:
-    error = shown_error(job.outcome.error, texts=await _shows_texts(call, job))
-    return error is not None and error.startswith(wanted)
-
-
-async def _count_shown_errors(call: Call, error: str) -> tuple[int, bool]:
-    """Count the jobs whose visible error starts with this text, up to the list's limit."""
-    whose, query = call.query.whose(), call.query
-    counted = 0
-    before: int | None = None
-    while counted <= JOBS_ORDERED:
-        wanted = min(LARGEST_PAGE, JOBS_ORDERED + 1 - counted)
-        batch = await call.client.jobs(
-            tenant=whose.tenant,
-            owner=query.owner(),
-            states=query.members("state", JobState),
-            kind=query.text("kind"),
-            error=error,
-            error_code=query.text("error_code"),
-            job_id=query.text("id"),
-            since=query.moment("since"),
-            until=query.moment("until"),
-            before=before,
-            limit=wanted,
-        )
-        if not batch:
-            break
-        for job in batch:
-            if await _shown_error_starts(call, job, error):
-                counted += 1
-                if counted > JOBS_ORDERED:
-                    return JOBS_ORDERED, True
-        before = batch[-1].sequence
-        if len(batch) < wanted:
-            break
-    return counted, False
 
 
 async def _visible_job(call: Call) -> Job:
