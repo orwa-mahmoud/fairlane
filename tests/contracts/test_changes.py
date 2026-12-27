@@ -78,26 +78,22 @@ async def test_delayed_job_is_found_when_it_starts_to_wait(
     assert await found(finder) == [(job_id, JobState.WAITING)]
 
 
-async def test_every_delayed_job_is_found_when_more_become_due_than_a_look_watches(
-    store: JobStore, other_store: JobStore, clock: ManualClock
+@pytest.mark.parametrize("looks_between", [True, False])
+async def test_every_delayed_job_is_found_once_when_too_many_are_due_to_watch(
+    store: JobStore, other_store: JobStore, clock: ManualClock, looks_between: bool
 ) -> None:
     due_at = clock.now + timedelta(seconds=5)
     job_ids = [(await store.enqueue(submission(due_at=due_at))).job_id for _ in range(501)]
     finder = other_store.change_finder()
     await finder.find()
     clock.advance(6)
-    work = WorkFilter(lanes=[Lane.STANDARD], kinds=[[("reply", 1)]])
-    await store.ready(work)
-    await store.ready(work)
-    seen: set[str] = set()
-    for _ in range(5):
-        changes = await finder.find()
-        found_ids = [change.job_id for change in changes]
-        assert len(found_ids) == len(set(found_ids))
-        seen.update(found_ids)
-        if seen >= set(job_ids):
-            break
-    assert seen >= set(job_ids)
+    seen: list[str] = []
+    for _ in range(2):  # One round lets 500 delayed jobs wait.
+        await store.ready(WorkFilter(lanes=[Lane.STANDARD], kinds=[[("reply", 1)]]))
+        if looks_between:
+            seen += [change.job_id for change in await finder.find()]
+    seen += [change.job_id for change in await finder.find()]
+    assert sorted(seen) == sorted(job_ids)
     assert await found(finder) == []
 
 

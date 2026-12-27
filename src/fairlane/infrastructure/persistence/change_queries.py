@@ -9,7 +9,6 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from itertools import batched
 from typing import Final
 
 from fairlane.domain.jobs.changes import ChangeFinder, JobChange
@@ -22,15 +21,12 @@ NUMBERS_WATCHED: Final = 500
 MISSING_SECONDS: Final = 300.0
 """How long a missing number is looked for. One that was rolled back never appears."""
 DUE_SOON_SECONDS: Final = 10.0
-"""Far longer than the time between two looks, so a watched job is seen when it becomes due."""
+"""Far longer than the time between two looks, so that no job becomes due unseen."""
 DUE_SOON: Final = 500
-"""Delayed jobs one look watches, and jobs one look catches up after a full watch."""
-_DELAYED: Final = ("scheduled", "retrying")
-_CATCH_UP: Final = ("scheduled", "retrying", "waiting")
+"""How many of them are watched, the first ones to become due."""
 
 _FIELDS: Final = "j.id, j.kind, j.state, j.tenant, j.owner"
 _SELECT_FIELDS: Final = "".join(("SELECT ", _FIELDS))
-_CATCH_UP_FIELDS: Final = "".join(("SELECT ", _FIELDS, ", j.due_at, j.sequence"))
 
 
 class ChangeQueries(SqlBase):
@@ -57,24 +53,21 @@ class _Finder:
         )
         self._running: dict[str, tuple[int, str | None, bool]] = {}
         self._due_soon: set[str] = set()
-        self._watched_until: int | None = None
-        """Jobs that are due later than this were in no look at what is due soon."""
-        self._after: tuple[int, int] | None = None
-        """The last delayed or waiting job a full watch or a catch-up has reached."""
-        self._from_due: int | None = None
-        """When set, the last watch saw every delayed job, and later due times were not watched."""
+        self._watched_to: tuple[int, int] | None = None
+        """The due time and number up to which the last look watched. Jobs become ready in this
+        order, so one behind it that is ready was in no look."""
 
     async def find(self) -> Sequence[JobChange]:
         jobs, history = self._jobs.place, self._history.place
         running, due_soon = self._running, self._due_soon
-        watched_until, after, from_due = self._watched_until, self._after, self._from_due
+        watched_to = self._watched_to
         try:
             return await self._find()
         except BaseException:
             # What was read is not told, so the next call has to read it again.
             self._jobs.place, self._history.place = jobs, history
             self._running, self._due_soon = running, due_soon
-            self._watched_until, self._after, self._from_due = watched_until, after, from_due
+            self._watched_to = watched_to
             raise
 
     async def _find(self) -> Sequence[JobChange]:
@@ -114,8 +107,6 @@ class _Finder:
         return [row for row in rows if before.get(row["id"]) != self._running[row["id"]]]
 
     async def _became_ready(self, session: Session, now: int) -> list[Row]:
-        caught = await self._catch_up(session, now)
-        catching = self._after is not None or self._from_due is not None
         horizon = now + micros(DUE_SOON_SECONDS)
         soon = await session.rows(
             "SELECT id, due_at, sequence FROM fairlane_jobs"
@@ -124,94 +115,47 @@ class _Finder:
             horizon,
             DUE_SOON,
         )
-        soon_ids = {row["id"] for row in soon}
-        caught_delayed = {row["id"] for row in caught if row["state"] in _DELAYED}
-        before = self._due_soon
-        left = before - soon_ids - caught_delayed
-        still: set[str] = set()
-        changed: list[Row] = []
-        if left:
-            for row in await self._rows_of(session, tuple(left)):
-                if row["state"] in _DELAYED:
-                    still.add(row["id"])
-                else:
-                    changed.append(row)
-        self._due_soon = soon_ids | caught_delayed | still
-        started = [
-            row for row in caught if row["state"] not in _DELAYED and row["id"] not in before
-        ]
-        self._remember_watch(soon, caught, catching, horizon)
-        return [*changed, *started]
+        gone = self._due_soon - {row["id"] for row in soon}
+        # After the look at what is due soon, or a job that becomes ready now would be in neither.
+        ready = await self._ready_unwatched(session)
+        self._due_soon = {row["id"] for row in soon}
+        if len(soon) < DUE_SOON:
+            self._watched_to = (horizon + 1, 0)
+        else:
+            self._watched_to = (soon[-1]["due_at"], soon[-1]["sequence"])
+        if not gone:
+            return ready
+        return ready + await session.rows(
+            "".join(
+                (
+                    _SELECT_FIELDS,
+                    " FROM fairlane_jobs j WHERE j.id IN (?)"
+                    " AND j.state NOT IN ('scheduled', 'retrying')",
+                )
+            ),
+            tuple(gone),
+        )
 
-    async def _catch_up(self, session: Session, now: int) -> list[Row]:
-        """Find the next jobs the last look could not watch, without reading every delayed job."""
-        if self._watched_until is None:
+    async def _ready_unwatched(self, session: Session) -> list[Row]:
+        """Find delayed jobs that are ready, though the last look did not reach them.
+
+        Too many were due at once, or that look was too long ago.
+        """
+        if self._watched_to is None:
             return []
-        if self._after is None and self._from_due is None and now > self._watched_until:
-            self._from_due = self._watched_until
-        if self._after is None and self._from_due is None:
-            return []
-        horizon = max(self._watched_until, now)
-        source = "".join((_CATCH_UP_FIELDS, " FROM fairlane_jobs j WHERE j.state IN (?)"))
-        if self._after is not None:
-            due_at, sequence = self._after
-            return await session.rows(
-                "".join(
-                    (
-                        source,
-                        " AND j.due_at <= ?"
-                        " AND (j.due_at > ? OR (j.due_at = ? AND j.sequence > ?))"
-                        " ORDER BY j.due_at, j.sequence LIMIT ?",
-                    )
-                ),
-                _CATCH_UP,
-                horizon,
-                due_at,
-                due_at,
-                sequence,
-                DUE_SOON,
-            )
+        due_at, sequence = self._watched_to
         return await session.rows(
             "".join(
                 (
-                    source,
-                    " AND j.due_at > ? AND j.due_at <= ? ORDER BY j.due_at, j.sequence LIMIT ?",
+                    _SELECT_FIELDS,
+                    " FROM fairlane_jobs j WHERE j.state = 'waiting' AND j.due_at >= ?"
+                    " AND (j.due_at > ? OR j.sequence > ?) AND j.due_at > j.created_at",
                 )
             ),
-            _CATCH_UP,
-            self._from_due,
-            horizon,
-            DUE_SOON,
+            due_at,
+            due_at,
+            sequence,
         )
-
-    def _remember_watch(
-        self,
-        soon: Sequence[Row],
-        caught: Sequence[Row],
-        catching: bool,
-        horizon: int,
-    ) -> None:
-        if catching:
-            if caught:
-                last = caught[-1]
-                self._after = (last["due_at"], last["sequence"])
-                self._from_due = None
-            if len(caught) < DUE_SOON:
-                self._after = None
-                self._from_due = None
-        self._watched_until = horizon
-        if self._after is None and self._from_due is None and len(soon) == DUE_SOON:
-            last = soon[-1]
-            self._after = (last["due_at"], last["sequence"])
-
-    async def _rows_of(self, session: Session, job_ids: Sequence[str]) -> list[Row]:
-        rows: list[Row] = []
-        for group in batched(job_ids, DUE_SOON):
-            rows += await session.rows(
-                "".join((_SELECT_FIELDS, " FROM fairlane_jobs j WHERE j.id IN (?)")),
-                tuple(group),
-            )
-        return rows
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
