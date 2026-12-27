@@ -14,7 +14,7 @@ from fairlane.application.own_order import Pick
 from fairlane.application.wakeup import WakeSignal
 from fairlane.application.worker import WorkerOptions, WorkerRunner
 from fairlane.bootstrap.server import fit_to_server, watch_memory
-from fairlane.configuration.settings import Settings
+from fairlane.configuration.settings import Settings, unknown_variables_warning
 from fairlane.domain.events import Observer
 from fairlane.domain.jobs.entities import MAX_KEY_LENGTH, Profile
 from fairlane.domain.jobs.registration import JobRegistry
@@ -171,6 +171,8 @@ class Worker:
             _WHOLE_SERVER.release()
 
     async def _run(self) -> None:
+        if warning := unknown_variables_warning():
+            logger.warning("%s", warning)
         if self._takes_server:
             logger.info(
                 "Worker %s found the size of its server and may use %d millicores and %d MiB.",

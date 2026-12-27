@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Final
 
 from fairlane.cli import output
-from fairlane.configuration.settings import Settings
+from fairlane.configuration.settings import ADMIN_VARIABLES, DISABLED_VARIABLE, Settings
 from fairlane.domain.jobs.entities import ALL, All, Job, JobState, Resolution
 from fairlane.domain.jobs.registration import JobRegistry
 from fairlane.domain.jobs.retention import Retention, TenantDeletion
@@ -35,11 +35,7 @@ from fairlane.sdk.worker import Worker
 from fairlane.ui.alone import Admin, address_of, open_socket, protected_page, web_server
 from fairlane.ui.live import Live
 
-ADMIN_VARIABLES: Final = ("FAIRLANE_UI_USER", "FAIRLANE_UI_PASSWORD")
-"""The environment variables with the name and the password for the admin page."""
 DEFAULT_USER: Final = "admin"
-DISABLED_VARIABLE: Final = "FAIRLANE_UI_DISABLED"
-"""The environment variable that names what nobody may do on the admin page, with commas."""
 
 JOB_COLUMNS = ("id", "kind", "state", "lane", "attempts", "due_at", "error_code", "error")
 SCHEDULE_COLUMNS = ("name", "kind", "rule", "zone", "paused", "next_run_at")

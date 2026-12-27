@@ -16,7 +16,13 @@ from fairlane.bootstrap.backends import BACKEND_DRIVERS, REDIS_DRIVER, WEB_SERVE
 from fairlane.bootstrap.stores import file_of
 from fairlane.cli import commands
 from fairlane.cli.output import as_json, writable
-from fairlane.configuration.settings import AUTO
+from fairlane.configuration.settings import (
+    ADMIN_VARIABLES,
+    AUTO,
+    DATABASE_VARIABLE,
+    DISABLED_VARIABLE,
+    REDIS_VARIABLE,
+)
 from fairlane.domain.jobs.entities import JobState, Resolution
 from fairlane.domain.jobs.ports import LARGEST_PAGE
 from fairlane.domain.jobs.retention import Retention
@@ -36,9 +42,6 @@ from fairlane.errors import (
 )
 from fairlane.sdk.client import Client
 from fairlane.ui.live import Live
-
-DATABASE_VARIABLE: Final = "FAIRLANE_DATABASE_URL"
-REDIS_VARIABLE: Final = "FAIRLANE_REDIS_URL"
 
 REGISTRY_HELP: Final = "where the job registry is, for example myapp.jobs:jobs"
 
@@ -428,10 +431,10 @@ def _add_delete_tenant(group: "Group") -> None:
 def _add_ui(group: "Group") -> None:
     summary = "show the jobs in a browser until stopped"
     page = _add(group, "ui", commands.serve_ui, summary)
-    name, password = commands.ADMIN_VARIABLES
+    name, password = ADMIN_VARIABLES
     page.description = (
         f"{summary}. Set a password in {password}, and a name in {name} if it is not to be "
-        f"{commands.DEFAULT_USER}. Name what nobody may do in {commands.DISABLED_VARIABLE}, for "
+        f"{commands.DEFAULT_USER}. Name what nobody may do in {DISABLED_VARIABLE}, for "
         "example change_schedule,add_schedule."
     )
     page.add_argument(

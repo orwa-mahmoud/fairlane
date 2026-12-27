@@ -1,11 +1,16 @@
 """What a worker may run is read from one place, and settings that contradict are refused."""
 
+import logging
+import os
+
 import pytest
 
-from fairlane import Settings
+from fairlane import Client, JobRegistry, Settings
+from fairlane.configuration.settings import known_variables, unknown_variables
 from fairlane.domain.scheduling.capacity import Mode
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import ConfigurationError
+from support.workers import running, until
 
 
 def test_a_worker_runs_fifty_jobs_first_in_first_out_when_nothing_is_set() -> None:
@@ -114,3 +119,59 @@ def test_refused_variable_is_shown_with_the_quotes_it_came_with(name: str) -> No
     """Docker passes on the quotes of an environment file as a part of the value."""
     with pytest.raises(ConfigurationError, match=f'{name}.*"10"'):
         Settings.load({name: '"10"'})
+
+
+def _without_fairlane_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in [key for key in os.environ if key.upper().startswith("FAIRLANE_")]:
+        monkeypatch.delenv(name)
+
+
+async def test_misspelled_variable_warns_once_without_its_value(
+    client: Client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A worker that starts with a misspelled FAIRLANE_ name still runs, and says so once."""
+    _without_fairlane_variables(monkeypatch)
+    hidden = "hidden-value-4711"
+    monkeypatch.setenv("FAIRLANE_JOB_AT_ONCE", hidden)
+    monkeypatch.setenv("FAIRLANE_NOT_A_SETTING", "another-hidden-value")
+    with caplog.at_level(logging.WARNING, "fairlane.worker"):
+        async with running(client, JobRegistry()) as worker:
+            await until(lambda: _worker_is_listed(client, worker.name))
+    named = [
+        message
+        for message in caplog.messages
+        if "FAIRLANE_JOB_AT_ONCE" in message or "FAIRLANE_NOT_A_SETTING" in message
+    ]
+    assert len(named) == 1
+    assert "FAIRLANE_JOB_AT_ONCE" in named[0]
+    assert "FAIRLANE_NOT_A_SETTING" in named[0]
+    assert hidden not in caplog.text
+    assert "another-hidden-value" not in caplog.text
+    assert "FAIRLANE_JOBS_AT_ONCE" in named[0]
+
+
+async def test_every_known_variable_gives_no_warning_when_a_worker_starts(
+    client: Client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Each name Fairlane reads is silent when a worker starts, including those of the command."""
+    _without_fairlane_variables(monkeypatch)
+    for name in known_variables():
+        monkeypatch.setenv(name, "kept-secret-9")
+    with caplog.at_level(logging.WARNING, "fairlane.worker"):
+        async with running(client, JobRegistry()) as worker:
+            await until(lambda: _worker_is_listed(client, worker.name))
+    assert "kept-secret-9" not in caplog.text
+    assert not any("FAIRLANE_" in message for message in caplog.messages)
+
+
+def test_unread_fairlane_name_is_unknown_and_a_known_name_in_another_case_is_not() -> None:
+    """A test variable is unknown, and case does not make a real setting look unknown."""
+    assert unknown_variables({"FAIRLANE_TEST_POSTGRES_URL": "hidden"}) == (
+        "FAIRLANE_TEST_POSTGRES_URL",
+    )
+    assert unknown_variables({"fairlane_jobs_at_once": "5"}) == ()
+    assert unknown_variables(dict.fromkeys(known_variables(), "1")) == ()
+
+
+async def _worker_is_listed(client: Client, name: str) -> bool:
+    return any(worker.report.name == name for worker in await client.workers())

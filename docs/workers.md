@@ -362,6 +362,10 @@ Windows has no SIGTERM. Send Ctrl-Break to a worker's process group instead.
 Each can be passed to `Settings(...)` or set as a variable. A value in code wins, and an empty
 variable counts as not set.
 
+When a worker starts, it warns about each `FAIRLANE_` variable that Fairlane does not know, and
+says that the variable has no effect. The warning names the variable and never shows its value.
+The worker still starts. A name close to a real one is suggested.
+
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `FAIRLANE_JOBS_AT_ONCE` | 50 | How many jobs run at once, [first in, first out](#count-jobs) |

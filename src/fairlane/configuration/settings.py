@@ -2,9 +2,12 @@
 
 A value passed in code wins over its environment variable, which wins over the default. Each
 variable is the field name in capitals after ``FAIRLANE_``. An empty variable is not set.
+The command line and the admin page read their own ``FAIRLANE_`` names from this module too.
 """
 
+import difflib
 import os
+from collections.abc import Mapping
 from dataclasses import Field, dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, Final, Literal, Self
 
@@ -14,11 +17,25 @@ from fairlane.domain.scheduling.resources import Resources
 from fairlane.errors import ConfigurationError
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from fairlane.domain.scheduling.capacity import Capacity
 
 ENVIRONMENT_PREFIX = "FAIRLANE_"
+
+DATABASE_VARIABLE: Final = "FAIRLANE_DATABASE_URL"
+"""The database URL of the command line."""
+REDIS_VARIABLE: Final = "FAIRLANE_REDIS_URL"
+"""The Redis URL of the command line, for wake-ups."""
+ADMIN_VARIABLES: Final = ("FAIRLANE_UI_USER", "FAIRLANE_UI_PASSWORD")
+"""The name and the password of the admin page."""
+DISABLED_VARIABLE: Final = "FAIRLANE_UI_DISABLED"
+"""What nobody may do on the admin page, with commas between the names."""
+COMMAND_VARIABLES: Final = (
+    DATABASE_VARIABLE,
+    REDIS_VARIABLE,
+    *ADMIN_VARIABLES,
+    DISABLED_VARIABLE,
+)
+"""``FAIRLANE_`` names that the command line and the admin page read, beside the settings."""
 
 AUTO: Final = "auto"
 """Stands for the size of the server that a worker runs on."""
@@ -201,6 +218,40 @@ def _read(setting: Field[Any], text: str) -> str | float | bool:
 
 def _variable(setting: Field[Any]) -> str:
     return ENVIRONMENT_PREFIX + setting.name.upper()
+
+
+def known_variables() -> frozenset[str]:
+    """Every ``FAIRLANE_`` name that a setting, the command line or the admin page reads."""
+    return frozenset(_variable(each) for each in fields(Settings)) | frozenset(COMMAND_VARIABLES)
+
+
+def unknown_variables(environment: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """``FAIRLANE_`` names in the environment that nothing reads. Case does not count."""
+    source = os.environ if environment is None else environment
+    known = {name.upper() for name in known_variables()}
+    found = [
+        name
+        for name in source
+        if name.upper().startswith(ENVIRONMENT_PREFIX) and name.upper() not in known
+    ]
+    return tuple(sorted(found, key=str.upper))
+
+
+def unknown_variables_warning(environment: Mapping[str, str] | None = None) -> str | None:
+    """One warning that names unknown ``FAIRLANE_`` variables, without their values."""
+    unknown = unknown_variables(environment)
+    if not unknown:
+        return None
+    known = tuple(sorted(known_variables()))
+    named = ", ".join(_unknown_name(name, known) for name in unknown)
+    return f"These FAIRLANE_ variables have no effect: {named}."
+
+
+def _unknown_name(name: str, known: tuple[str, ...]) -> str:
+    close = difflib.get_close_matches(name.upper(), known, n=1)
+    if close:
+        return f"{name} (did you mean {close[0]}?)"
+    return name
 
 
 def _is_auto(setting: Field[Any], value: object) -> bool:

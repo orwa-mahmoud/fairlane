@@ -204,5 +204,5 @@ async def test_worker_without_any_handler_says_so(
     client: Client, caplog: pytest.LogCaptureFixture
 ) -> None:
     async with running(client, JobRegistry()) as worker:
-        await eventually(lambda: bool(caplog.records))
-    assert [worker.name in record.getMessage() for record in caplog.records] == [True]
+        await eventually(lambda: any(worker.name in message for message in caplog.messages))
+    assert any(worker.name in record.getMessage() for record in caplog.records)
