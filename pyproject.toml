@@ -30,6 +30,11 @@ mysql = ["asyncmy>=0.3"]
 sqlserver = ["mssql-python>=1.19"]
 redis = ["redis>=8.2"]
 ui = ["uvicorn>=0.51"]
+rabbitmq = ["aio-pika>=10.2"]
+kafka = ["aiokafka>=0.15"]
+sqs = ["aiobotocore>=3.10"]
+nats = ["nats-py>=2.17"]
+opentelemetry = ["opentelemetry-api>=1.46"]
 
 [project.urls]
 Homepage = "https://fairlane.orwamahmoud.com/"
