@@ -6,11 +6,10 @@ import time
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from datetime import datetime
-from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from fairlane.application.capacity import read_capacity, write_record
+from fairlane.application.capacity import read_capacity, read_demand
 from fairlane.application.changes import ChangeWatch
 from fairlane.application.wakeup import WakeSignal, WakeTransport
 from fairlane.bootstrap.stores import open_store
@@ -52,7 +51,9 @@ from fairlane.domain.jobs.retention import Cleanup, Retention, TenantDeletion
 from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
 from fairlane.domain.scheduling.explain import Explanation, explain
-from fairlane.domain.scheduling.sizing import WINDOW_SECONDS, AskedSize, CapacityReport
+from fairlane.domain.scheduling.fit import AskedSize
+from fairlane.domain.scheduling.seen import WINDOW_SECONDS, Demand
+from fairlane.domain.scheduling.sizing import CapacityReport
 from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.domain.workers import StoredWorker, WorkerHealth
 from fairlane.errors import (
@@ -387,15 +388,13 @@ class Client:
         jobs_at_once: int | None = None,
         cpu_millicores: int | None = None,
         memory_mib: int | None = None,
-        record: Path | None = None,
     ) -> CapacityReport:
         """Report observed demand and a size for a worker. Nothing on a worker is changed.
 
         ``jobs_at_once``, or ``cpu_millicores`` with ``memory_mib``, asks what that size would do.
         A size in which a seen job can never fit is refused and names the job.
-        ``record`` writes the observed sums to that file, without tenants, ids or payloads.
         """
-        report, observed = await read_capacity(
+        return await read_capacity(
             self.store,
             window_seconds=window_seconds,
             asked=AskedSize(
@@ -404,9 +403,10 @@ class Client:
                 memory_mib=memory_mib,
             ),
         )
-        if record is not None:
-            write_record(record, observed)
-        return report
+
+    async def demand(self, *, window_seconds: float = WINDOW_SECONDS) -> Demand:
+        """Read the sums a capacity report is made from. Nothing is written."""
+        return await read_demand(self.store, window_seconds=window_seconds)
 
     async def check_schema(self) -> None:
         """Raise ``SchemaError`` unless this release can work with the tables."""

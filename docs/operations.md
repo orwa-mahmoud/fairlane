@@ -71,6 +71,9 @@ fairlane explain JOB_ID --tenant acme
 `fairlane workers` lists workers with their mode, their load and the numbers of their lanes. The load is
 in jobs, or in CPU and memory, whichever the worker counts. `lost` means that a worker stopped reporting.
 
+The job of a lost worker counts as `running` until another worker takes it over. The admin page and
+`fairlane list` show it as "worker lost", and `worker_lost_at` in its JSON says since when.
+
 ## Choose the size of a worker
 
 ```sh
@@ -84,16 +87,20 @@ fairlane capacity --replay demand.json
 The command is read-only. It never changes a worker. For each kind of job, at most 100 of them and
 the rest as `other`, and for each lane, it shows the window, how many attempts it saw, running time,
 waiting time and attempts a minute. What was observed stands beside what a job reserves. The two are
-never mixed.
+never mixed. Jobs in `retrying` whose time has come wait too, and the report counts them.
 
-A calculation job also shows the CPU time and the highest memory of its child process, since the
-worker started. An async job runs on the worker, so the CPU of one such job is not measured. The
-worker process itself is measured.
+A calculation job also shows the CPU time of its child process. The memory shown is the highest that
+child process had needed so far. A child is reused, so a light kind may show the peak of a heavier
+job that ran earlier in the same child. An async job runs on the worker, so the CPU of one such job
+is not measured. The worker process itself is measured.
 
 Each worker shows how full it is, what is left, its peak, its process CPU and memory, and its database
 connections. Then the report names what limits the queue now, and suggests both ways to set up a
-worker: a number of jobs, or CPU and memory. Each assumption is written out. When jobs reserved no
-CPU, the report does not invent a CPU size.
+worker: a number of jobs, or CPU and memory. The suggestion is for all workers of the queue together.
+Each kind needs its attempts a second times its average running time. Headroom is given once. The
+result is never smaller than the largest single job. Each assumption is written out. When jobs
+reserved no CPU, the report does not invent a CPU size. When jobs wait, more arrives than the workers
+finish, and the size is the least.
 
 Fewer than 20 attempts of a kind are too little seen: the report gives a range, not a typical time
 and not a single size from those attempts. `--jobs-at-once`, or `--cpu-millicores` with
@@ -101,13 +108,62 @@ and not a single size from those attempts. `--jobs-at-once`, or `--cpu-millicore
 and names the job. Asking for the other way to set up a worker says that the workers now count a
 different resource.
 
-`--record` writes the kinds, lanes and times of ended attempts. `--replay` answers from that file
-with no database. The file holds no tenant, job id or payload.
+When the newest 10,000 attempts do not fill the hour, the window starts at the oldest attempt that
+was read, and the rates use that shorter window.
+
+`--record` writes the sums: kinds, workers, waiting by kind and lane, and the window. `--replay`
+answers from that file with no database. The file holds no tenant, job id or payload.
 
 In code, `await client.capacity()` returns the same report.
 
-The job of a lost worker counts as `running` until another worker takes it over. The admin page and
-`fairlane list` show it as "worker lost", and `worker_lost_at` in its JSON says since when.
+One queue in the last hour, with a worker that counts jobs:
+
+```text
+Window: 2026-12-27T15:00:42.216902+00:00 to 2026-12-27T16:00:42.216902+00:00. 64 attempts in 64 history rows.
+
+Kinds and lanes. Observed times first. What a job reserves stands beside them.
+  reply  lane interactive  40 attempts, 0.7 a minute
+          running 0.00 s typical, 0.00 s longest
+          waiting 0.00 s typical, 0.00 s longest
+          CPU of one job: not measured (the job runs on the worker)
+          reserved: 0 millicores, 0 MiB
+  invoice  lane standard  24 attempts, 0.4 a minute
+          running 0.05 s typical, 0.05 s longest
+          waiting 0.00 s typical, 0.00 s longest
+          CPU of one job: not measured (the job runs on the worker)
+          reserved: 0 millicores, 0 MiB
+
+Workers
+  jobs-1  running  2 of 2 jobs, 0 left
+          peak held: 2 jobs, 0 millicores, 0 MiB
+          process CPU 1.8 s, process memory peak 39 MiB
+          connections 0 of 5 in use, 0 waiting, 5 left
+
+Queue now: 2 jobs waiting. Oldest wait 8.0 s, lane standard, kind held-invoice.
+
+What limits the queue: Workers are full. held-invoice waits. Raise jobs_at_once, or add a worker.
+
+Suggested size for all workers of this queue together. Assumptions:
+  - The size is for all workers of this queue together.
+  - Each kind needs attempts a second times its average running time.
+  - A few slow runs still take places, so the average is used, not the median.
+  - 20% of the places, CPU and memory stay free. Headroom is given once.
+  - The result is never smaller than the largest single job.
+  - Nothing on any worker is changed.
+  - A kind with fewer than 20 attempts is too little seen for a typical time.
+  - CPU of an async job is not measured. A CPU size uses what jobs reserve.
+  - Child CPU is since each worker started, not only this window.
+  - Child memory is the highest a child process had needed so far. A reused child may still hold the peak of an earlier job of another kind.
+  Count jobs: jobs_at_once 1
+  CPU and memory: CPU not suggested. Memory 39 MiB from observed peaks.
+Jobs are waiting, so more arrives than the workers finish. This size is the least.
+  Role split: Keep room for interactive: standard waited longer. Give the faster lane a kept share in the lanes setting.
+Ask what if: --jobs-at-once N, or --cpu-millicores N --memory-mib N.
+Nothing on any worker is changed.
+```
+
+The JSON of `--json` carries `limit.reason`, such as `waiting` or `full_jobs`, so a program does not
+read the English sentence.
 
 ## Repair failed work
 

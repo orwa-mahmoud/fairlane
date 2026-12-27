@@ -19,7 +19,7 @@ _ENDED: str = (
 )
 _WAITING: str = (
     "SELECT kind, lane, due_at, cpu_millicores, memory_mib, processes"
-    " FROM fairlane_jobs WHERE state = 'waiting' AND due_at <= ?"
+    " FROM fairlane_jobs WHERE state IN ('waiting', 'retrying') AND due_at <= ?"
     " ORDER BY due_at, sequence LIMIT ?"
 )
 

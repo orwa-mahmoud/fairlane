@@ -2,16 +2,15 @@
 
 import asyncio
 import json
-import sqlite3
 from pathlib import Path
 
 import pytest
 
 from fairlane import Client, JobContext, JobRegistry, Worker
 from fairlane.cli.main import main
-from fairlane.domain.scheduling.sizing import FEW_ATTEMPTS
+from fairlane.domain.scheduling.seen import FEW_ATTEMPTS
 from fairlane.errors import ConfigurationError
-from fairlane.sdk.capacity import replay_capacity
+from fairlane.sdk.capacity import demand_document, replay_capacity
 from support.compute_jobs import Order, inspect
 from support.compute_jobs import jobs as compute_jobs
 from support.databases import Database
@@ -88,7 +87,12 @@ async def test_full_workers_are_named_as_the_limit(client: Client, database: Dat
         await hold.wait()
         return order.number
 
-    worker = Worker(client, held_jobs, settings=own(client, jobs_at_once=1), name="only")
+    worker = Worker(
+        client,
+        held_jobs,
+        settings=own(client, jobs_at_once=1, report_seconds=0.05),
+        name="only",
+    )
     task = asyncio.create_task(worker.run())
     try:
         await until(lambda: _has_worker(client))
@@ -104,6 +108,8 @@ async def test_full_workers_are_named_as_the_limit(client: Client, database: Dat
         await until(saturated)
         report = await client.capacity()
         assert report.waiting >= 2
+        assert report.limit.kind == "held-now"
+        assert report.limit.reason.value == "full_jobs"
         assert "held-now" in report.bottleneck
         assert "full" in report.bottleneck
         room = await client.capacity(jobs_at_once=4)
@@ -122,22 +128,32 @@ async def test_full_workers_are_named_as_the_limit(client: Client, database: Dat
 
 
 async def test_record_and_replay_keep_kinds_and_leave_out_private_data(
-    client: Client, tmp_path: Path
+    client: Client, database: Database, tmp_path: Path
 ) -> None:
     async with running(client, jobs, jobs_at_once=2):
         submitted = await client.enqueue(quick, Order(7), tenant="acme")
         await finished(client, submitted.job_id, tenant="acme")
         path = tmp_path / "demand.json"
-        live = await client.capacity(record=path)
+        assert (
+            await asyncio.to_thread(
+                main, ["--database", database.url, "capacity", "--record", str(path)]
+            )
+            == 0
+        )
+        live = await client.capacity()
+        demand = await client.demand()
     recorded = path.read_text()
     assert "acme" not in recorded
     assert submitted.job_id not in recorded
-    replayed = replay_capacity(path)
+    document = json.loads(recorded)
+    replayed = replay_capacity(document)
     assert replayed.attempts == live.attempts
     assert replayed.kinds[0].kind == "quick"
-    document = json.loads(recorded)
-    assert "tenant" not in json.dumps(document["attempts"])
+    assert "attempts" not in document
+    assert "tenant" not in recorded
     assert "payload" not in recorded
+    assert demand.kinds[0].kind == "quick"
+    assert demand_document(demand)["kinds"][0]["kind"] == "quick"
     assert main(["capacity", "--replay", str(path)]) == 0
 
 
@@ -146,18 +162,7 @@ async def test_an_older_worker_report_is_still_read(client: Client, database: Da
         await until(lambda: _has_worker(client))
         stored = (await client.workers())[0]
         assert stored.report.connections is not None
-        rows = await database.rows("SELECT report FROM fairlane_workers")
-        document = json.loads(rows[0][0])
-        for key in (
-            "connections",
-            "process_cpu_seconds",
-            "process_memory_mib",
-            "peak_used",
-            "compute",
-        ):
-            document.pop(key, None)
-        document["unknown_from_the_future"] = True
-        await _replace_worker_report(database, json.dumps(document))
+        await _replace_worker_report(database)
         report = await client.capacity()
         worker = report.workers[0]
         assert worker.connections is None
@@ -182,6 +187,23 @@ async def test_a_calculation_job_reports_child_cpu_and_memory(client: Client) ->
         assert stored.report.compute["inspect"].attempts >= 1
 
 
+async def test_a_retry_whose_time_has_come_counts_as_waiting(
+    client: Client, database: Database
+) -> None:
+    await client.enqueue(quick, Order(1))
+    stored = await database.begin()
+    try:
+        await stored.run(
+            "UPDATE fairlane_jobs SET state = 'retrying', due_at = 1 WHERE kind = 'quick'"
+        )
+        await stored.commit()
+    finally:
+        await stored.close()
+    report = await client.capacity()
+    assert report.waiting >= 1
+    assert report.oldest_wait_kind == "quick"
+
+
 async def _has_worker(client: Client) -> bool:
     return bool(await client.workers())
 
@@ -191,21 +213,23 @@ async def _compute_seen(client: Client) -> bool:
     return bool(workers and workers[0].report.compute)
 
 
-async def _replace_worker_report(database: Database, text: str) -> None:
-    transaction = await database.begin()
+async def _replace_worker_report(database: Database) -> None:
+    stored = await database.begin()
     try:
-        connection = transaction.connection
-        module = type(connection).__module__
-        if isinstance(connection, sqlite3.Connection):
-            connection.execute("UPDATE fairlane_workers SET report = ?", (text,))
-        elif "asyncpg" in module:
-            await connection.execute("UPDATE fairlane_workers SET report = $1", text)
-        elif "asyncmy" in module:
-            async with connection.cursor() as cursor:
-                await cursor.execute("UPDATE fairlane_workers SET report = %s", (text,))
-        else:
-            with connection.cursor() as cursor:
-                cursor.execute("UPDATE fairlane_workers SET report = ?", (text,))
-        await transaction.commit()
+        await stored.run(
+            "UPDATE fairlane_workers SET report = '"
+            '{"running":0,"stopping":false,"capacity":{"mode":"fifo",'
+            '"total":{"cpu_millicores":0,"memory_mib":0,"tasks":1,"processes":0},'
+            '"lanes":{"interactive":{"kept":{"cpu_millicores":0,"memory_mib":0,'
+            '"tasks":0,"processes":0},"most":null},"standard":{"kept":{'
+            '"cpu_millicores":0,"memory_mib":0,"tasks":0,"processes":0},"most":null},'
+            '"heavy":{"kept":{"cpu_millicores":0,"memory_mib":0,"tasks":0,'
+            '"processes":0},"most":null}},"compute_most":null},"used":{},'
+            '"used_by_compute":{"cpu_millicores":0,"memory_mib":0,"tasks":0,'
+            '"processes":0},"tenant_rule":{"weight":1,"jobs":null,"lanes":{},'
+            '"cpu_millicores":null,"memory_mib":null},"memory":null,"kinds":[],'
+            '"unknown_from_the_future":true}\''
+        )
+        await stored.commit()
     finally:
-        await transaction.close()
+        await stored.close()

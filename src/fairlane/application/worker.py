@@ -22,6 +22,7 @@ from fairlane.application.recover import RECLAIMED_PER_ROUND, LeaseKeeper
 from fairlane.application.settle import OutcomeWriter
 from fairlane.application.tenants import RuleBook
 from fairlane.application.wakeup import WakeSignal, WakeTransport
+from fairlane.application.worker_peaks import WorkerPeaks
 from fairlane.domain.events import (
     AttemptEnded,
     AttemptStarted,
@@ -42,8 +43,7 @@ from fairlane.domain.scheduling.order import order_for
 from fairlane.domain.scheduling.picker import Picker
 from fairlane.domain.scheduling.ports import SchedulingPolicy
 from fairlane.domain.scheduling.resources import Resources, least
-from fairlane.domain.scheduling.sizing import KINDS_SHOWN, OTHER
-from fairlane.domain.workers import ComputeUse, ConnectionUse, WorkerReport
+from fairlane.domain.workers import ConnectionUse, WorkerReport
 from fairlane.errors import ConfigurationError, StoreError
 
 logger = logging.getLogger("fairlane.worker")
@@ -108,8 +108,7 @@ class WorkerRunner:
         self._memory = memory
         self._read_process = read_process
         self._transport = transport
-        self._peak_used = Resources()
-        self._compute: dict[str, ComputeUse] = {}
+        self._peaks = WorkerPeaks()
         self._events = EventStream(observers)
         self._rules = RuleBook(policy.tenant_rule, mode=capacity.mode, worker=name)
         runnable = registry.runnable(capacity, executors)
@@ -240,12 +239,7 @@ class WorkerRunner:
         held = Resources()
         for amount in used.values():
             held += amount
-        self._peak_used = Resources(
-            cpu_millicores=max(self._peak_used.cpu_millicores, held.cpu_millicores),
-            memory_mib=max(self._peak_used.memory_mib, held.memory_mib),
-            tasks=max(self._peak_used.tasks, held.tasks),
-            processes=max(self._peak_used.processes, held.processes),
-        )
+        self._peaks.note_held(held)
         cpu, memory_mib = self._process_use()
         pool = self._store.pool_usage()
         return WorkerReport(
@@ -267,8 +261,8 @@ class WorkerRunner:
             ),
             process_cpu_seconds=cpu,
             process_memory_mib=memory_mib,
-            peak_used=self._peak_used,
-            compute=dict(self._compute),
+            peak_used=self._peaks.held,
+            compute=dict(self._peaks.compute),
         )
 
     def _process_use(self) -> tuple[float | None, int | None]:
@@ -287,25 +281,8 @@ class WorkerRunner:
         if seen is None:
             return
         cpu_seconds, memory_mib = seen
-        kind = job.submission.kind
-        if kind not in self._compute and len(self._compute) >= KINDS_SHOWN:
-            kind = OTHER
-        previous = self._compute.get(kind)
-        if previous is None:
-            self._compute[kind] = ComputeUse(
-                attempts=1,
-                cpu_seconds=cpu_seconds,
-                cpu_shortest_seconds=cpu_seconds,
-                cpu_peak_seconds=cpu_seconds,
-                memory_peak_mib=memory_mib,
-            )
-            return
-        self._compute[kind] = ComputeUse(
-            attempts=previous.attempts + 1,
-            cpu_seconds=previous.cpu_seconds + cpu_seconds,
-            cpu_shortest_seconds=min(previous.cpu_shortest_seconds, cpu_seconds),
-            cpu_peak_seconds=max(previous.cpu_peak_seconds, cpu_seconds),
-            memory_peak_mib=max(previous.memory_peak_mib, memory_mib),
+        self._peaks.note_child(
+            job.submission.kind, cpu_seconds=cpu_seconds, memory_peak_mib=memory_mib
         )
 
     def _sample(self, report: WorkerReport) -> None:

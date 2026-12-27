@@ -39,7 +39,41 @@ class ComputeUse:
     cpu_peak_seconds: float
     """The most CPU time one attempt used."""
     memory_peak_mib: int
-    """The highest memory a child of this kind needed."""
+    """The highest memory a child process had needed when an attempt of this kind ended.
+
+    A child is reused for later jobs, so this may include earlier jobs of other kinds.
+    """
+
+    @classmethod
+    def of_attempt(cls, *, cpu_seconds: float, memory_peak_mib: int) -> "ComputeUse":
+        """Return the use of the first measured attempt of a kind."""
+        return cls(
+            attempts=1,
+            cpu_seconds=cpu_seconds,
+            cpu_shortest_seconds=cpu_seconds,
+            cpu_peak_seconds=cpu_seconds,
+            memory_peak_mib=memory_peak_mib,
+        )
+
+    def with_attempt(self, *, cpu_seconds: float, memory_peak_mib: int) -> "ComputeUse":
+        """Add one measured attempt."""
+        return ComputeUse(
+            attempts=self.attempts + 1,
+            cpu_seconds=self.cpu_seconds + cpu_seconds,
+            cpu_shortest_seconds=min(self.cpu_shortest_seconds, cpu_seconds),
+            cpu_peak_seconds=max(self.cpu_peak_seconds, cpu_seconds),
+            memory_peak_mib=max(self.memory_peak_mib, memory_peak_mib),
+        )
+
+    def joined(self, other: "ComputeUse") -> "ComputeUse":
+        """Join the use of the same kind from another worker."""
+        return ComputeUse(
+            attempts=self.attempts + other.attempts,
+            cpu_seconds=self.cpu_seconds + other.cpu_seconds,
+            cpu_shortest_seconds=min(self.cpu_shortest_seconds, other.cpu_shortest_seconds),
+            cpu_peak_seconds=max(self.cpu_peak_seconds, other.cpu_peak_seconds),
+            memory_peak_mib=max(self.memory_peak_mib, other.memory_peak_mib),
+        )
 
 
 class WorkerHealth(StrEnum):

@@ -13,7 +13,8 @@ from fairlane.domain.schedules.entities import StoredSchedule
 from fairlane.domain.scheduling.capacity import Capacity
 from fairlane.domain.scheduling.explain import Explanation
 from fairlane.domain.scheduling.resources import Resources
-from fairlane.domain.scheduling.sizing import CapacityReport, KindSeen, TimeSeen, WorkerSeen
+from fairlane.domain.scheduling.seen import KindSeen, TimeSeen, WorkerSeen
+from fairlane.domain.scheduling.sizing import CapacityReport
 from fairlane.domain.workers import StoredWorker
 
 type Document = Mapping[str, Any]
@@ -164,6 +165,12 @@ def capacity_document(report: CapacityReport) -> Document:
         "oldest_wait_lane": report.oldest_wait_lane,
         "oldest_wait_kind": report.oldest_wait_kind,
         "bottleneck": report.bottleneck,
+        "limit": {
+            "reason": report.limit.reason.value,
+            "worker": report.limit.worker,
+            "kind": report.limit.kind,
+            "lane": report.limit.lane,
+        },
         "refused": report.refused,
         "suggestion": {
             "jobs_at_once": report.suggestion.jobs_at_once,
@@ -172,6 +179,7 @@ def capacity_document(report: CapacityReport) -> Document:
             "role_split": report.suggestion.role_split,
             "assumptions": list(report.suggestion.assumptions),
             "too_few": report.suggestion.too_few,
+            "lower_limit": report.suggestion.lower_limit,
         },
         "asked": asdict(report.asked),
     }
@@ -198,6 +206,7 @@ def _time_seen(seen: TimeSeen) -> Document:
         "attempts": seen.attempts,
         "shortest": seen.shortest,
         "longest": seen.longest,
+        "average": seen.average,
         "typical": seen.typical,
     }
 

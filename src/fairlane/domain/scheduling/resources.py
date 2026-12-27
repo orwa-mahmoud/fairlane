@@ -77,6 +77,15 @@ class Resources:
             processes=min(self.processes, other.processes),
         )
 
+    def most(self, other: "Resources") -> "Resources":
+        """Return the larger amount in each dimension."""
+        return Resources(
+            cpu_millicores=max(self.cpu_millicores, other.cpu_millicores),
+            memory_mib=max(self.memory_mib, other.memory_mib),
+            tasks=max(self.tasks, other.tasks),
+            processes=max(self.processes, other.processes),
+        )
+
     def shortage(self, available: "Resources") -> tuple[Dimension, ...]:
         """Name every dimension in which ``available`` cannot cover this amount."""
         if (
@@ -97,3 +106,9 @@ def least(amounts: Iterable[Resources]) -> Resources:
     """Return the smallest amount of each dimension, or nothing when there are no amounts."""
     found = list(amounts)
     return reduce(Resources.least, found) if found else Resources()
+
+
+def most(amounts: Iterable[Resources]) -> Resources:
+    """Return the largest amount of each dimension, or nothing when there are no amounts."""
+    found = list(amounts)
+    return reduce(Resources.most, found) if found else Resources()

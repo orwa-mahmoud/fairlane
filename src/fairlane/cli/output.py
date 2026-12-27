@@ -6,7 +6,8 @@ from typing import Final
 
 from fairlane.domain.scheduling.capacity import Capacity, LaneRoom, Mode
 from fairlane.domain.scheduling.resources import Dimension, Resources
-from fairlane.domain.scheduling.sizing import CapacityReport, KindSeen, TimeSeen, WorkerSeen
+from fairlane.domain.scheduling.seen import KindSeen, TimeSeen, WorkerSeen
+from fairlane.domain.scheduling.sizing import CapacityReport
 from fairlane.domain.workers import WorkerReport
 from fairlane.sdk.documents import Document
 
@@ -65,7 +66,8 @@ def capacity_text(report: CapacityReport) -> str:
     ]
     if report.history_cut:
         lines.append(
-            "The history was cut at the row limit. Older attempts in the window are left out."
+            "The history was cut at the row limit. The window really seen starts at "
+            f"{report.window_starts_at.isoformat()}."
         )
     if report.waiting_cut:
         lines.append("The waiting list was cut at the row limit. Later jobs are left out.")
@@ -102,7 +104,10 @@ def _kind_lines(kind: KindSeen) -> list[str]:
     if kind.compute:
         cpu = "not measured" if kind.child_cpu is None else _time_text(kind.child_cpu)
         memory = "not measured" if kind.child_memory_mib is None else f"{kind.child_memory_mib} MiB"
-        lines.append(f"          child CPU {cpu}. child memory peak {memory}")
+        lines.append(
+            f"          child CPU {cpu}. child process peak so far {memory} "
+            "(a reused child keeps the highest it has needed, including earlier jobs)"
+        )
     else:
         lines.append("          CPU of one job: not measured (the job runs on the worker)")
     reserved = kind.reserved
@@ -181,13 +186,17 @@ def _weighted_suggestion(cpu: int | None, memory: int | None) -> str:
 
 def _suggestion_lines(report: CapacityReport) -> list[str]:
     suggestion = report.suggestion
-    lines = ["Suggested size. Assumptions:"]
+    lines = ["Suggested size for all workers of this queue together. Assumptions:"]
     lines.extend(f"  - {assumption}" for assumption in suggestion.assumptions)
     if suggestion.too_few:
         lines.append("Too little seen for a single size. The ranges above are what was observed.")
     else:
         lines.append(f"  Count jobs: jobs_at_once {suggestion.jobs_at_once}")
         lines.append(_weighted_suggestion(suggestion.cpu_millicores, suggestion.memory_mib))
+        if suggestion.lower_limit:
+            lines.append(
+                "Jobs are waiting, so more arrives than the workers finish. This size is the least."
+            )
     if suggestion.role_split:
         lines.append(f"  Role split: {suggestion.role_split}")
     lines.append("Ask what if: --jobs-at-once N, or --cpu-millicores N --memory-mib N.")
