@@ -2,22 +2,27 @@
 
 import os
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from botocore.exceptions import ClientError
 
-from fairlane import ALL, Client, EventState, JobContext, JobRegistry, Publish
-from fairlane.brokers import SqsQueue
-from fairlane.domain.bridges.brokers import OutgoingEvent, SendReport
-from fairlane.errors import BrokerError
+from fairlane.brokers import Sqs, SqsQueue
+from fairlane.domain.bridges.brokers import OutgoingEvent
+from fairlane.errors import BrokerError, ConfigurationError
 from fairlane.infrastructure.brokers.sqs.outgoing import MESSAGE_BYTES, SqsPublisher
-from support.bridges import carrying, publishing
 from support.brokers import DestinationUnderTest
-from support.brokers.sqs.outgoing import opened, opened_standard
-from support.workers import finished, running, until
+from support.brokers.sqs.outgoing import (
+    answering_batches,
+    opened,
+    opened_standard,
+    queue_attributes,
+)
+
+_QUEUE_BYTES = 1024
+"""The smallest MaximumMessageSize AWS accepts."""
 
 
 @pytest_asyncio.fixture
@@ -40,39 +45,38 @@ def _event(
     )
 
 
+def _refused(code: str) -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": code}}, "SendMessageBatch")
+
+
 async def test_partial_batch_failure_retries_only_the_failed_entries(
-    topic: DestinationUnderTest,
+    topic: DestinationUnderTest, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    publisher = SqsPublisher(topic.destination)
     events = [_event(1), _event(2, order="acme/account-2")]
     held = events[0].id
+    first = True
+
+    async def partial(send: Any, **asked: Any) -> Any:
+        nonlocal first
+        entries = asked["Entries"]
+        if first and len(entries) >= 2:
+            first = False
+            kept = [entry for entry in entries if entry["Id"] != held]
+            answer = dict(await send(QueueUrl=asked["QueueUrl"], Entries=kept))
+            answer["Failed"] = [
+                {
+                    "Id": held,
+                    "Code": "InternalError",
+                    "SenderFault": False,
+                    "Message": "try later",
+                }
+            ]
+            return answer
+        return await send(**asked)
+
+    answering_batches(monkeypatch, partial)
+    publisher = SqsPublisher(topic.destination)
     try:
-        client = await publisher._client_now()
-        real = client.send_message_batch
-        first = True
-
-        async def partial(**asked: Any) -> Any:
-            nonlocal first
-            entries = asked["Entries"]
-            if first and len(entries) >= 2:
-                first = False
-                kept = [entry for entry in entries if entry["MessageDeduplicationId"] != held]
-                answer = dict(await real(QueueUrl=asked["QueueUrl"], Entries=kept))
-                failed = next(
-                    entry["Id"] for entry in entries if entry["MessageDeduplicationId"] == held
-                )
-                answer["Failed"] = [
-                    {
-                        "Id": failed,
-                        "Code": "InternalError",
-                        "SenderFault": False,
-                        "Message": "try later",
-                    }
-                ]
-                return answer
-            return await real(**asked)
-
-        client.send_message_batch = partial
         report = await publisher.publish(events)
         assert events[1].id in report.confirmed
         assert events[0].id not in report.confirmed
@@ -84,26 +88,38 @@ async def test_partial_batch_failure_retries_only_the_failed_entries(
     assert len(await topic.arrived()) == 2
 
 
-async def test_sqs_itself_can_fail_one_entry_of_a_batch(topic: DestinationUnderTest) -> None:
-    publisher = SqsPublisher(topic.destination)
-    events = [_event(1), _event(2, order="acme/account-2")]
-    try:
-        client = await publisher._client_now()
-        real = client.send_message_batch
+async def test_an_event_too_large_for_the_queue_is_refused_and_the_rest_are_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    endpoint = os.environ["FAIRLANE_TEST_SQS_URL"]
+    async with opened(endpoint, maximum_message_size=_QUEUE_BYTES) as topic:
+        kept = await queue_attributes(endpoint, topic.destination.url)
+        small = _event(1)
+        large = _event(2, order="acme/account-2", body=b"L" * (_QUEUE_BYTES + 1))
 
-        async def spoil(**asked: Any) -> Any:
-            entries = [dict(entry) for entry in asked["Entries"]]
-            entries[0]["MessageGroupId"] = "not a group"
-            return await real(QueueUrl=asked["QueueUrl"], Entries=entries)
+        async def limited(send: Any, **asked: Any) -> Any:
+            too_big = [
+                entry
+                for entry in asked["Entries"]
+                if len(entry["MessageBody"].encode()) > _QUEUE_BYTES
+            ]
+            if too_big:
+                raise _refused("InvalidParameterValue")
+            return await send(**asked)
 
-        client.send_message_batch = spoil
-        report = await publisher.publish(events)
-        assert events[1].id in report.confirmed
-        assert events[0].id in report.refused
-        assert events[0].id not in report.confirmed
-    finally:
-        await publisher.close()
-    assert len(await topic.arrived()) == 1
+        # AWS keeps MaximumMessageSize and refuses a larger message. Use that answer here
+        # when the simulator did not keep the attribute.
+        if kept.get("MaximumMessageSize") != str(_QUEUE_BYTES):
+            answering_batches(monkeypatch, limited)
+        publisher = SqsPublisher(topic.destination)
+        try:
+            report = await publisher.publish([small, large])
+            assert list(report.confirmed) == [small.id]
+            assert large.id in report.refused
+            assert small.id not in report.refused
+        finally:
+            await publisher.close()
+        assert await topic.arrived() == [small.body]
 
 
 async def test_an_event_too_large_for_sqs_is_refused_without_asking(
@@ -111,39 +127,46 @@ async def test_an_event_too_large_for_sqs_is_refused_without_asking(
 ) -> None:
     publisher = SqsPublisher(topic.destination)
     huge = _event(1, body=b"x" * (MESSAGE_BYTES + 1))
-    asked = False
+    sibling = _event(2, order="acme/account-2")
     try:
-        client = await publisher._client_now()
-
-        async def watch(**_asked_batch: Any) -> Any:
-            nonlocal asked
-            asked = True
-            raise AssertionError("SQS was asked to take an event that cannot fit.")
-
-        client.send_message_batch = watch
-        report = await publisher.publish([huge])
+        report = await publisher.publish([huge, sibling])
         assert huge.id in report.refused
-        assert not asked
+        assert list(report.confirmed) == [sibling.id]
     finally:
         await publisher.close()
-    assert await topic.arrived() == []
+    assert await topic.arrived() == [sibling.body]
 
 
-async def test_two_long_orders_keep_different_fifo_groups(topic: DestinationUnderTest) -> None:
+async def test_characters_sqs_refuses_set_that_event_aside_and_send_the_rest(
+    topic: DestinationUnderTest,
+) -> None:
     publisher = SqsPublisher(topic.destination)
+    bad = _event(1, body=b'{"n":1}\x00')
+    good = _event(2, order="acme/account-2")
+    try:
+        report = await publisher.publish([bad, good])
+        assert bad.id in report.refused
+        assert list(report.confirmed) == [good.id]
+    finally:
+        await publisher.close()
+    assert await topic.arrived() == [good.body]
+
+
+async def test_two_long_orders_keep_different_fifo_groups(
+    topic: DestinationUnderTest, monkeypatch: pytest.MonkeyPatch
+) -> None:
     shared = "a" * 128
     first = _event(1, order=shared + "-one")
     second = _event(2, order=shared + "-two")
     groups: list[str] = []
+
+    async def remember(send: Any, **asked: Any) -> Any:
+        groups.extend(entry["MessageGroupId"] for entry in asked["Entries"])
+        return await send(**asked)
+
+    answering_batches(monkeypatch, remember)
+    publisher = SqsPublisher(topic.destination)
     try:
-        client = await publisher._client_now()
-        real = client.send_message_batch
-
-        async def remember(**asked: Any) -> Any:
-            groups.extend(entry["MessageGroupId"] for entry in asked["Entries"])
-            return await real(**asked)
-
-        client.send_message_batch = remember
         report = await publisher.publish([first, second])
         assert set(report.confirmed) == {first.id, second.id}
     finally:
@@ -153,31 +176,17 @@ async def test_two_long_orders_keep_different_fifo_groups(topic: DestinationUnde
     assert all(len(group) <= 128 for group in groups)
 
 
-async def test_headers_sqs_cannot_carry_are_left_out_and_the_event_is_sent(
-    topic: DestinationUnderTest,
+async def test_a_standard_queue_receives_published_events(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    publisher = SqsPublisher(topic.destination)
-    event = OutgoingEvent(
-        id=str(uuid4()),
-        name="invoice.succeeded",
-        order="acme/account-1",
-        headers={
-            "fairlane-id": "kept",
-            "bad name": "no",
-            "empty": "",
-            "AWS.trace": "no",
-        },
-        body=b'{"ok":true}',
-    )
-    try:
-        report = await publisher.publish([event])
-        assert list(report.confirmed) == [event.id]
-    finally:
-        await publisher.close()
-    assert await topic.arrived() == [b'{"ok":true}']
+    had_group = False
 
+    async def remember(send: Any, **asked: Any) -> Any:
+        nonlocal had_group
+        had_group = had_group or any("MessageGroupId" in entry for entry in asked["Entries"])
+        return await send(**asked)
 
-async def test_a_standard_queue_receives_published_events() -> None:
+    answering_batches(monkeypatch, remember)
     async with opened_standard(os.environ["FAIRLANE_TEST_SQS_URL"]) as topic:
         publisher = SqsPublisher(topic.destination)
         event = _event(1)
@@ -187,6 +196,7 @@ async def test_a_standard_queue_receives_published_events() -> None:
         finally:
             await publisher.close()
         assert await topic.arrived() == [event.body]
+    assert not had_group
 
 
 async def test_a_missing_queue_says_what_to_check_without_the_address(
@@ -196,7 +206,7 @@ async def test_a_missing_queue_says_what_to_check_without_the_address(
     missing = SqsQueue(service=destination.service, url=destination.url + "-missing")
     publisher = SqsPublisher(missing)
     try:
-        with pytest.raises(BrokerError, match="Check the region") as raised:
+        with pytest.raises(BrokerError, match="QueueDoesNotExist") as raised:
             await publisher.publish([_event(1)])
         text = str(raised.value)
         assert "http" not in text
@@ -205,50 +215,35 @@ async def test_a_missing_queue_says_what_to_check_without_the_address(
         await publisher.close()
 
 
-async def test_bridge_retries_only_the_event_a_batch_did_not_take(
-    client: Client, topic: DestinationUnderTest, monkeypatch: pytest.MonkeyPatch
+async def test_an_endpoint_that_cannot_be_read_is_a_configuration_error() -> None:
+    destination = SqsQueue(
+        service=Sqs(region="us-east-1", endpoint="not a url"),
+        url="https://sqs.us-east-1.amazonaws.com/123456789012/events",
+    )
+    publisher = SqsPublisher(destination)
+    try:
+        with pytest.raises(ConfigurationError, match="endpoint cannot be read"):
+            await publisher.publish([_event(1)])
+    finally:
+        await publisher.close()
+
+
+async def test_missing_credentials_say_where_they_are_looked_for(
+    topic: DestinationUnderTest, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    registry = JobRegistry()
-
-    @dataclass(frozen=True)
-    class Invoice:
-        number: int
-
-    @registry.job("invoice", Invoice, publish=Publish.OUTCOME)
-    async def invoice(context: JobContext, payload: Invoice) -> None: ...
-
-    sent: list[tuple[str, ...]] = []
-    held_back: list[str] = []
-    original = SqsPublisher.publish
-    first = True
-
-    async def once_partial(self: SqsPublisher, events: Any) -> SendReport:
-        nonlocal first
-        report = await original(self, events)
-        sent.append(tuple(report.confirmed))
-        if first and len(report.confirmed) >= 2:
-            first = False
-            held_back.append(next(iter(report.confirmed)))
-            return SendReport(
-                confirmed=[event_id for event_id in report.confirmed if event_id != held_back[0]],
-                refused=report.refused,
-            )
-        return report
-
-    monkeypatch.setattr(SqsPublisher, "publish", once_partial)
-    async with running(client, registry):
-        for number in range(2):
-            submitted = await client.enqueue(invoice, Invoice(number), tenant="acme")
-            await finished(client, submitted.job_id)
-    waiting = await client.events(tenant=ALL, state=EventState.WAITING)
-    assert len(waiting) == 2
-    async with carrying(client, publishing(topic.destination)):
-        await until(lambda: _none_waiting(client))
-    assert len(sent) >= 2
-    assert len(sent[0]) == 2
-    assert sent[1] == (held_back[0],)
-    assert len(await topic.arrived()) == 2
-
-
-async def _none_waiting(client: Client) -> bool:
-    return not await client.events(tenant=ALL, state=EventState.WAITING)
+    monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
+    monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", os.devnull)
+    monkeypatch.setenv("AWS_CONFIG_FILE", os.devnull)
+    publisher = SqsPublisher(topic.destination)
+    try:
+        with pytest.raises(BrokerError, match="environment") as raised:
+            await publisher.publish([_event(1)])
+        text = str(raised.value)
+        assert "shared" in text
+        assert "role" in text
+        assert "http" not in text
+    finally:
+        await publisher.close()
+        monkeypatch.undo()

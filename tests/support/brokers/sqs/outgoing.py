@@ -1,13 +1,14 @@
 """The events that one SQS queue was sent."""
 
 import os
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any, override
 from urllib.parse import urlparse
 from uuid import uuid4
 
 from fairlane.brokers import Sqs, SqsQueue
+from fairlane.infrastructure.brokers.sqs import outgoing
 from fairlane.infrastructure.brokers.sqs.connection import connect
 from support.brokers import DestinationUnderTest
 from support.proxy import proxy_to
@@ -59,14 +60,16 @@ class _Destination(DestinationUnderTest):
 
 
 @asynccontextmanager
-async def opened(url: str) -> AsyncIterator[DestinationUnderTest]:
+async def opened(
+    url: str, *, fifo: bool = True, maximum_message_size: int | None = None
+) -> AsyncIterator[DestinationUnderTest]:
     parsed = urlparse(url)
     if parsed.hostname is None or parsed.port is None:
         raise RuntimeError("The SQS tests need an HTTP URL of the simulator.")
     with _credentials():
         async with proxy_to(parsed.hostname, parsed.port) as proxy:
             endpoint = f"http://127.0.0.1:{proxy.port}"
-            queue_url = await _queue(url, fifo=True)
+            queue_url = await _queue(url, fifo=fifo, maximum_message_size=maximum_message_size)
             try:
                 yield _Destination(endpoint, queue_url, url, proxy)
             finally:
@@ -82,6 +85,35 @@ async def opened_standard(url: str) -> AsyncIterator[DestinationUnderTest]:
             yield _Destination(url, queue_url, url, _Open())
         finally:
             await _delete(url, queue_url)
+
+
+def answering_batches(monkeypatch: Any, answer: Callable[..., Awaitable[Any]]) -> None:
+    """Give ``connect`` a client whose ``send_message_batch`` is ``answer(send, **asked)``."""
+    real = connect
+
+    class _Open:
+        def __init__(self, service: Sqs) -> None:
+            self._opened = real(service)
+
+        async def __aenter__(self) -> Any:
+            client = await self._opened.__aenter__()
+            send = client.send_message_batch
+
+            async def wrapped(**asked: Any) -> Any:
+                return await answer(send, **asked)
+
+            client.send_message_batch = wrapped
+            return client
+
+        async def __aexit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc: BaseException | None,
+            traceback: object,
+        ) -> None:
+            await self._opened.__aexit__(exc_type, exc, traceback)
+
+    monkeypatch.setattr(outgoing, "connect", _Open)
 
 
 class _Open:
@@ -104,16 +136,28 @@ def _credentials() -> Iterator[None]:
                 os.environ[name] = value
 
 
-async def _queue(endpoint: str, *, fifo: bool) -> str:
+async def _queue(endpoint: str, *, fifo: bool, maximum_message_size: int | None = None) -> str:
     name = f"fairlane-{uuid4().hex}"
-    attributes = {"FifoQueue": "true", "ContentBasedDeduplication": "false"} if fifo else {}
+    attributes: dict[str, str] = {}
     if fifo:
         name = f"{name}.fifo"
+        attributes = {"FifoQueue": "true", "ContentBasedDeduplication": "false"}
+    if maximum_message_size is not None:
+        attributes["MaximumMessageSize"] = str(maximum_message_size)
     async with connect(Sqs(region=_REGION, endpoint=endpoint)) as client:
         created = await client.create_queue(QueueName=name, Attributes=attributes)
         return str(created["QueueUrl"])
 
 
-async def _delete(endpoint: str, queue_url: str) -> None:
+async def queue_attributes(endpoint: str, queue_url: str) -> dict[str, str]:
+    """Read the attributes the simulator kept for this queue."""
     async with connect(Sqs(region=_REGION, endpoint=endpoint)) as client:
-        await client.delete_queue(QueueUrl=queue_url)
+        answer = await client.get_queue_attributes(QueueUrl=queue_url, AttributeNames=["All"])
+        found = answer.get("Attributes") or {}
+        return {str(name): str(value) for name, value in found.items()}
+
+
+async def _delete(endpoint: str, queue_url: str) -> None:
+    with _credentials():
+        async with connect(Sqs(region=_REGION, endpoint=endpoint)) as client:
+            await client.delete_queue(QueueUrl=queue_url)
