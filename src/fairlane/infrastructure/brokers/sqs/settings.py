@@ -29,6 +29,11 @@ class SqsQueue(Queue, Destination):
     """The URL of the queue. That of a FIFO queue ends in ``.fifo``."""
 
     @property
+    def name(self) -> str:
+        """The name at the end of the URL."""
+        return self.url.rstrip("/").rsplit("/", 1)[-1]
+
+    @property
     def is_fifo(self) -> bool:
         """Tell whether the queue keeps an order."""
         return self.url.endswith(".fifo")

@@ -11,13 +11,17 @@ from botocore.exceptions import ClientError
 
 from fairlane.domain.bridges.brokers import OutgoingEvent, SendReport
 from fairlane.errors import BrokerError
-from fairlane.infrastructure.brokers.sqs.connection import aws_errors, connect, queue_name
+from fairlane.infrastructure.brokers.sqs.connection import (
+    MESSAGES_PER_REQUEST,
+    SqsClient,
+    aws_errors,
+)
 from fairlane.infrastructure.brokers.sqs.settings import SqsQueue
 
-BATCH_ENTRIES: Final = 10
-"""The most messages SQS takes in one request."""
 MESSAGE_BYTES: Final = 1_048_576
 """The most one message, and one batch, may weigh, counting the body and the attributes."""
+PUBLISH_SECONDS: Final = 25.0
+"""Shorter than the bridge waits, so that events SQS has confirmed can still be noted."""
 BATCHES_AT_ONCE: Final = 4
 """How many requests one publish may have in flight."""
 _FORBIDDEN: Final = re.compile("[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
@@ -66,65 +70,68 @@ class SqsPublisher:
 
     def __init__(self, queue: SqsQueue) -> None:
         self._queue = queue
-        self._name = queue_name(queue.url)
-        self._opened: Any = None
-        self._client: Any = None
+        self._client = SqsClient(queue)
 
     async def publish(self, events: Sequence[OutgoingEvent]) -> SendReport:
         """Send events and wait until SQS has answered for each, or the time is up."""
-        if not events:
-            return SendReport()
+        answers = _Answers()
         ready: list[_Ready] = []
-        refused: dict[str, str] = {}
         for event in events:
             prepared = _ready(event, fifo=self._queue.is_fifo)
             if isinstance(prepared, str):
-                refused[event.id] = prepared
+                answers.refused[event.id] = prepared
             else:
                 ready.append(prepared)
-        if not ready:
-            return SendReport(refused=refused)
-        answers = await self._send(ready)
-        refused.update(answers.refused)
-        if answers.lost is not None and not answers.confirmed and not refused:
+        try:
+            async with asyncio.timeout(PUBLISH_SECONDS):
+                await self._send_all(ready, answers)
+        except TimeoutError:
+            answers.lost = answers.lost or BrokerError("Amazon SQS did not answer in time.")
+        if answers.lost is not None:
             await self.close()
-            raise answers.lost
-        return SendReport(confirmed=answers.confirmed, refused=refused)
+            if not answers.confirmed and not answers.refused:
+                raise answers.lost
+        return SendReport(confirmed=answers.confirmed, refused=answers.refused)
 
     async def close(self) -> None:
         """Leave SQS. A later publish opens a client again."""
-        opened, self._opened, self._client = self._opened, None, None
-        if opened is not None:
-            with aws_errors(queue=self._name):
-                await opened.__aexit__(None, None, None)
+        await self._client.close()
 
-    async def _send(self, ready: Sequence[_Ready]) -> _Answers:
-        client = await self._client_now()
-        answers = _Answers()
-        room = asyncio.Semaphore(BATCHES_AT_ONCE)
+    async def _send_all(self, ready: Sequence[_Ready], answers: _Answers) -> None:
+        client = await self._client.open()
+        at_once = asyncio.Semaphore(BATCHES_AT_ONCE)
 
-        async def one(batch: Sequence[_Ready]) -> None:
-            async with room:
-                try:
-                    report = await _send_batch(client, self._queue.url, batch)
-                except BrokerError as exc:
-                    answers.lost = exc
-                    return
-                answers.confirmed.extend(report.confirmed)
-                answers.refused.update(report.refused)
+        async def send(batch: Sequence[_Ready]) -> None:
+            async with at_once:
+                await self._send(client, batch, answers)
 
         async with asyncio.TaskGroup() as group:
             for batch in _batches(ready):
-                group.create_task(one(batch))
-        return answers
+                group.create_task(send(batch))
 
-    async def _client_now(self) -> Any:
-        if self._client is None:
-            opened = connect(self._queue.service)
-            with aws_errors(queue=self._name):
-                self._client = await opened.__aenter__()
-            self._opened = opened
-        return self._client
+    async def _send(self, client: Any, batch: Sequence[_Ready], answers: _Answers) -> None:
+        """Send one batch and note what became of each event."""
+        try:
+            with aws_errors(self._queue):
+                answer = await client.send_message_batch(
+                    QueueUrl=self._queue.url, Entries=[item.entry for item in batch]
+                )
+        except BrokerError as exc:
+            code = _code(exc.__cause__)
+            if code not in _WHOLE_CONTENT:
+                answers.lost = exc
+            elif len(batch) == 1:
+                answers.refused[batch[0].event.id] = _reason(code)
+            else:
+                for item in batch:
+                    await self._send(client, [item], answers)
+            return
+        answers.confirmed += [entry["Id"] for entry in answer.get("Successful", [])]
+        answers.refused |= {
+            entry["Id"]: _reason(entry["Code"])
+            for entry in answer.get("Failed", [])
+            if entry["Code"] in _NEVER
+        }
 
 
 def _ready(event: OutgoingEvent, *, fifo: bool) -> _Ready | str:
@@ -159,7 +166,7 @@ def _batches(ready: Sequence[_Ready]) -> list[list[_Ready]]:
     current: list[_Ready] = []
     size = 0
     for item in ready:
-        if current and (len(current) == BATCH_ENTRIES or size + item.size > MESSAGE_BYTES):
+        if current and (len(current) == MESSAGES_PER_REQUEST or size + item.size > MESSAGE_BYTES):
             batches.append(current)
             current, size = [], 0
         current.append(item)
@@ -169,42 +176,9 @@ def _batches(ready: Sequence[_Ready]) -> list[list[_Ready]]:
     return batches
 
 
-async def _send_batch(client: Any, queue_url: str, batch: Sequence[_Ready]) -> SendReport:
-    with aws_errors(queue=queue_name(queue_url)):
-        try:
-            answer = await client.send_message_batch(
-                QueueUrl=queue_url, Entries=[item.entry for item in batch]
-            )
-        except ClientError as exc:
-            code = str(exc.response["Error"]["Code"])
-            if code not in _WHOLE_CONTENT:
-                raise
-            if len(batch) == 1:
-                return SendReport(refused={batch[0].event.id: _reason(code)})
-            return await _each_alone(client, queue_url, batch)
-        ids = {item.event.id for item in batch}
-        confirmed = [entry["Id"] for entry in answer.get("Successful") or [] if entry["Id"] in ids]
-        refused = {
-            entry["Id"]: _reason(str(entry.get("Code") or "unknown"))
-            for entry in answer.get("Failed") or []
-            if entry["Id"] in ids and str(entry.get("Code") or "") in _NEVER
-        }
-        return SendReport(confirmed=confirmed, refused=refused)
-
-
-async def _each_alone(client: Any, queue_url: str, batch: Sequence[_Ready]) -> SendReport:
-    confirmed: list[str] = []
-    refused: dict[str, str] = {}
-    for item in batch:
-        try:
-            one = await _send_batch(client, queue_url, [item])
-        except BrokerError:
-            if confirmed or refused:
-                return SendReport(confirmed=confirmed, refused=refused)
-            raise
-        confirmed.extend(one.confirmed)
-        refused.update(one.refused)
-    return SendReport(confirmed=confirmed, refused=refused)
+def _code(error: BaseException | None) -> str:
+    """Return the code with which SQS refused a request, if it answered at all."""
+    return str(error.response["Error"]["Code"]) if isinstance(error, ClientError) else ""
 
 
 def _reason(code: str) -> str:

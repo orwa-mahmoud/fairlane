@@ -1,5 +1,6 @@
 """What SQS has to get right when it is told how jobs ended."""
 
+import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -13,9 +14,12 @@ from botocore.exceptions import ClientError
 from fairlane.brokers import Sqs, SqsQueue
 from fairlane.domain.bridges.brokers import Destination, OutgoingEvent
 from fairlane.errors import BrokerError, ConfigurationError
+from fairlane.infrastructure.brokers.sqs import outgoing
+from fairlane.infrastructure.brokers.sqs.connection import MESSAGES_PER_REQUEST as BATCH
 from fairlane.infrastructure.brokers.sqs.outgoing import MESSAGE_BYTES, SqsPublisher
 from support.brokers import DestinationUnderTest
-from support.brokers.sqs.outgoing import answering_batches, opened, opened_standard
+from support.brokers.sqs.outgoing import opened
+from support.brokers.sqs.server import answering
 
 _QUEUE_BYTES = 1024
 """The smallest MaximumMessageSize AWS accepts."""
@@ -79,7 +83,7 @@ async def test_partial_batch_failure_retries_only_the_failed_entries(
             return answer
         return await send(**asked)
 
-    answering_batches(monkeypatch, partial)
+    answering(monkeypatch, "send_message_batch", partial)
     async with _publishing(topic.destination) as publisher:
         report = await publisher.publish(events)
         assert events[1].id in report.confirmed
@@ -105,13 +109,31 @@ async def test_an_event_too_large_for_the_queue_is_refused_and_the_rest_are_sent
         return await send(**asked)
 
     # ElasticMQ does not keep MaximumMessageSize. This answers as AWS documents.
-    answering_batches(monkeypatch, limited)
+    answering(monkeypatch, "send_message_batch", limited)
     async with _publishing(topic.destination) as publisher:
         report = await publisher.publish([small, large])
         assert list(report.confirmed) == [small.id]
         assert large.id in report.refused
         assert small.id not in report.refused
     assert await topic.arrived() == [small.body]
+
+
+async def test_events_that_sqs_took_stay_confirmed_when_another_request_hangs(
+    topic: DestinationUnderTest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(outgoing, "PUBLISH_SECONDS", 1.0)
+    events = [_event(number, order=f"acme/{number}") for number in range(BATCH + 1)]
+
+    async def hanging(send: Any, **asked: Any) -> Any:
+        if len(asked["Entries"]) == 1:
+            await asyncio.Event().wait()
+        return await send(**asked)
+
+    answering(monkeypatch, "send_message_batch", hanging)
+    async with _publishing(topic.destination) as publisher:
+        report = await publisher.publish(events)
+    assert set(report.confirmed) == {event.id for event in events[:BATCH]}
+    assert not report.refused
 
 
 async def test_an_event_too_large_for_sqs_is_refused_without_asking(
@@ -150,7 +172,7 @@ async def test_two_long_orders_keep_different_fifo_groups(
         groups.extend(entry["MessageGroupId"] for entry in asked["Entries"])
         return await send(**asked)
 
-    answering_batches(monkeypatch, remember)
+    answering(monkeypatch, "send_message_batch", remember)
     async with _publishing(topic.destination) as publisher:
         report = await publisher.publish([first, second])
         assert set(report.confirmed) == {first.id, second.id}
@@ -169,8 +191,8 @@ async def test_a_standard_queue_receives_published_events(
         had_group = had_group or any("MessageGroupId" in entry for entry in asked["Entries"])
         return await send(**asked)
 
-    answering_batches(monkeypatch, remember)
-    async with opened_standard(os.environ["FAIRLANE_TEST_SQS_URL"]) as topic:
+    answering(monkeypatch, "send_message_batch", remember)
+    async with opened(os.environ["FAIRLANE_TEST_SQS_URL"], fifo=False) as topic:
         event = _event(1)
         async with _publishing(topic.destination) as publisher:
             report = await publisher.publish([event])

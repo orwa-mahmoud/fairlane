@@ -1,30 +1,28 @@
 """Takes messages from one Amazon SQS queue."""
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager, suppress
+from itertools import batched
 from typing import Any, Final
 from uuid import uuid4
 
 from fairlane.domain.bridges.brokers import Delivery
-from fairlane.errors import BrokerError, ConfigurationError
+from fairlane.errors import BrokerError
 from fairlane.infrastructure.brokers.sqs.connection import (
     LONGEST_POLL_SECONDS,
+    MESSAGES_PER_REQUEST,
+    SqsClient,
     aws_errors,
-    connect,
-    queue_name,
 )
 from fairlane.infrastructure.brokers.sqs.settings import SqsQueue
 
-MESSAGES_PER_CALL: Final = 10
-"""SQS returns at most this many messages in one receive."""
-FILLS_AT_ONCE: Final = 9
-"""The first receive may wait. These fill the rest of a hundred without waiting."""
-VISIBILITY_SECONDS: Final = 30
-"""The SQS default. A batch is stored in seconds, and a crash shows the messages again soon."""
-EXTEND_EVERY_SECONDS: Final = 10
-"""Renew visibility while messages are still in hand, well before the thirty seconds run out."""
+HIDDEN_SECONDS: Final = 30
+"""How long SQS hides a message from others. After a crash it comes again that soon."""
+RENEW_SECONDS: Final = 10
+"""How often that time starts again while messages are being stored."""
 GIVE_BACK_SECONDS: Final = 5
-"""How long close waits to show held messages again, so a FIFO group is not blocked."""
+"""How long closing may take to give messages back."""
 
 
 class SqsMessages:
@@ -32,196 +30,113 @@ class SqsMessages:
 
     def __init__(self, queue: SqsQueue) -> None:
         self._queue = queue
-        self._name = queue_name(queue.url)
-        self._opened: Any = None
-        self._client: Any = None
+        self._client = SqsClient(queue)
         self._held: dict[Delivery, str] = {}
+        """The messages in hand, each with the receipt that answers it."""
         self._renewal: asyncio.Task[None] | None = None
 
     async def receive(self, room: int) -> Sequence[Delivery]:
-        if room < 1:
-            return []
-        try:
-            arrived = await self._receive(room)
-        except BrokerError:
-            await self._drop()
-            raise
-        self._held.update(arrived)
-        self._keep_alive()
-        return list(arrived)
+        """Wait for messages, and ask again at once while the queue has more."""
+        wait = LONGEST_POLL_SECONDS
+        async with self._leaving_on_trouble():
+            while len(self._held) < room:
+                most = min(MESSAGES_PER_REQUEST, room - len(self._held))
+                if await self._take(most, wait) < most:
+                    break
+                wait = 0
+        if self._held:
+            self._renewal = asyncio.create_task(self._renew())
+        return list(self._held)
 
     async def confirm(self, deliveries: Sequence[Delivery]) -> None:
-        await self._each_ten(deliveries, delete=True)
+        async with self._leaving_on_trouble():
+            await self._stop_renewal()
+            await self._tell("delete_message_batch", self._let_go(deliveries))
 
     async def give_back(self, deliveries: Sequence[Delivery]) -> None:
-        await self._each_ten(deliveries, delete=False)
+        async with self._leaving_on_trouble():
+            await self._stop_renewal()  # It would hide them again.
+            await self._hide(self._let_go(deliveries), seconds=0)
 
     async def close(self) -> None:
-        held = list(self._held)
+        """Give back what is in hand and leave. Without an answer, it comes again by itself."""
         await self._stop_renewal()
-        if held:
-            try:
-                async with asyncio.timeout(GIVE_BACK_SECONDS):
-                    await self.give_back(held)
-            except (BrokerError, TimeoutError):
-                pass
-        await self._drop()
+        with suppress(BrokerError, TimeoutError):
+            async with asyncio.timeout(GIVE_BACK_SECONDS):
+                await self._hide(self._let_go(list(self._held)), seconds=0)
+        await self._client.close()
 
-    async def _receive(self, room: int) -> dict[Delivery, str]:
-        arrived = await self._pull(min(MESSAGES_PER_CALL, room), wait=LONGEST_POLL_SECONDS)
-        if arrived and len(arrived) < room:
-            arrived.update(await self._fill(room - len(arrived)))
-        return arrived
-
-    async def _fill(self, room: int) -> dict[Delivery, str]:
-        """Ask again without waiting, so one message does not wait for empty answers."""
-        sizes = _sizes(room)
-        if not sizes:
-            return {}
-        try:
-            async with asyncio.TaskGroup() as group:
-                pulls = [group.create_task(self._pull(size, wait=0)) for size in sizes]
-        except* BrokerError as errors:
-            # When one call fails, the messages of the others come again after the visibility time.
-            raise errors.exceptions[0] from errors
-        except* ConfigurationError as errors:
-            raise errors.exceptions[0] from errors
-        arrived: dict[Delivery, str] = {}
-        for pull in pulls:
-            arrived.update(pull.result())
-        return arrived
-
-    async def _pull(self, count: int, *, wait: int) -> dict[Delivery, str]:
-        params: dict[str, Any] = {
+    async def _take(self, most: int, wait: int) -> int:
+        """Ask for messages once, and return how many came."""
+        asked: dict[str, Any] = {
             "QueueUrl": self._queue.url,
-            "MaxNumberOfMessages": count,
+            "MaxNumberOfMessages": most,
             "WaitTimeSeconds": wait,
-            "VisibilityTimeout": VISIBILITY_SECONDS,
+            "VisibilityTimeout": HIDDEN_SECONDS,
             "MessageAttributeNames": ["All"],
-            "MessageSystemAttributeNames": ["All"],
+            "MessageSystemAttributeNames": ["MessageGroupId"],
         }
         if self._queue.is_fifo:
-            # The client repeats a lost call with this same id. A new call gets a new one.
-            params["ReceiveRequestAttemptId"] = uuid4().hex
-        client = await self._client_now()
-        with aws_errors(queue=self._name):
-            answer = await client.receive_message(**params)
-        return dict(self._as_held(message) for message in answer.get("Messages") or [])
+            # When an answer is lost, the client asks again with this id and gets the same messages.
+            asked["ReceiveRequestAttemptId"] = uuid4().hex
+        client = await self._client.open()
+        with aws_errors(self._queue):
+            answer = await client.receive_message(**asked)
+        arrived = answer.get("Messages", [])
+        for message in arrived:
+            self._held[self._delivery(message)] = message["ReceiptHandle"]
+        return len(arrived)
 
-    def _as_held(self, message: dict[str, Any]) -> tuple[Delivery, str]:
-        attributes = message.get("Attributes") or {}
-        order = attributes.get("MessageGroupId") if self._queue.is_fifo else None
-        delivery = Delivery(
+    def _delivery(self, message: dict[str, Any]) -> Delivery:
+        group = message.get("Attributes", {}).get("MessageGroupId")
+        return Delivery(
             body=message["Body"].encode(),
-            position=f"{self._name} {message['MessageId']}",
-            headers=_headers(message.get("MessageAttributes") or {}),
-            order=order,
+            position=f"{self._queue.name} {message['MessageId']}",
+            headers={
+                name: attribute["StringValue"]
+                for name, attribute in message.get("MessageAttributes", {}).items()
+                if "StringValue" in attribute
+            },
+            order=group if self._queue.is_fifo else None,
         )
-        return delivery, message["ReceiptHandle"]
 
-    async def _each_ten(self, deliveries: Sequence[Delivery], *, delete: bool) -> None:
-        held = [
-            (delivery, self._held[delivery]) for delivery in deliveries if delivery in self._held
-        ]
-        if not held:
-            return
-        try:
-            for start in range(0, len(held), MESSAGES_PER_CALL):
-                batch = held[start : start + MESSAGES_PER_CALL]
-                if delete:
-                    await self._delete(batch)
-                else:
-                    await self._change_visibility(batch, 0)
-        except BrokerError:
-            await self._drop()
-            raise
-        for delivery, _receipt in held:
-            self._held.pop(delivery, None)
-        if not self._held:
-            await self._stop_renewal()
+    def _let_go(self, deliveries: Sequence[Delivery]) -> list[str]:
+        """Stop holding messages, and return their receipts."""
+        return [self._held.pop(each) for each in deliveries if each in self._held]
 
-    async def _delete(self, batch: Sequence[tuple[Delivery, str]]) -> None:
-        entries = [
-            {"Id": str(index), "ReceiptHandle": receipt}
-            for index, (_delivery, receipt) in enumerate(batch)
-        ]
-        client = await self._client_now()
-        with aws_errors(queue=self._name):
-            # A failed entry needs no second try: the message comes again and finds its job.
-            await client.delete_message_batch(QueueUrl=self._queue.url, Entries=entries)
+    async def _hide(self, receipts: Sequence[str], *, seconds: int) -> None:
+        """Hide messages from others for so long from now. With 0 they come again at once."""
+        await self._tell("change_message_visibility_batch", receipts, VisibilityTimeout=seconds)
 
-    async def _change_visibility(self, batch: Sequence[tuple[Delivery, str]], seconds: int) -> None:
-        entries = [
-            {
-                "Id": str(index),
-                "ReceiptHandle": receipt,
-                "VisibilityTimeout": seconds,
-            }
-            for index, (_delivery, receipt) in enumerate(batch)
-        ]
-        client = await self._client_now()
-        with aws_errors(queue=self._name):
-            # A failed entry needs no second try: the message comes again and finds its job.
-            await client.change_message_visibility_batch(QueueUrl=self._queue.url, Entries=entries)
-
-    async def _client_now(self) -> Any:
-        if self._client is None:
-            opened = connect(self._queue.service)
-            with aws_errors(queue=self._name):
-                self._client = await opened.__aenter__()
-            self._opened = opened
-        return self._client
-
-    def _keep_alive(self) -> None:
-        if self._held and (self._renewal is None or self._renewal.done()):
-            self._renewal = asyncio.create_task(self._renew())
+    async def _tell(self, request: str, receipts: Sequence[str], **about_each: int) -> None:
+        """Answer messages. One that SQS does not take note of comes again and finds its job."""
+        for some in batched(receipts, MESSAGES_PER_REQUEST):
+            entries = [
+                {"Id": str(number), "ReceiptHandle": receipt, **about_each}
+                for number, receipt in enumerate(some)
+            ]
+            client = await self._client.open()
+            with aws_errors(self._queue):
+                await getattr(client, request)(QueueUrl=self._queue.url, Entries=entries)
 
     async def _renew(self) -> None:
-        while self._held:
-            await asyncio.sleep(EXTEND_EVERY_SECONDS)
-            held = list(self._held.items())
-            if not held:
-                return
-            try:
-                for start in range(0, len(held), MESSAGES_PER_CALL):
-                    batch = held[start : start + MESSAGES_PER_CALL]
-                    await self._change_visibility(batch, VISIBILITY_SECONDS)
-            except BrokerError:
-                return
+        """Keep messages hidden from others for as long as it takes to store them."""
+        while True:
+            await asyncio.sleep(RENEW_SECONDS)
+            with suppress(BrokerError):  # The next time may work. At worst a message comes twice.
+                await self._hide(list(self._held.values()), seconds=HIDDEN_SECONDS)
 
     async def _stop_renewal(self) -> None:
-        task = self._renewal
-        self._renewal = None
-        if task is None:
-            return
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        renewal, self._renewal = self._renewal, None
+        if renewal is not None:
+            renewal.cancel()
+            await asyncio.wait([renewal])
 
-    async def _drop(self) -> None:
-        await self._stop_renewal()
-        self._held.clear()
-        opened, self._opened, self._client = self._opened, None, None
-        if opened is not None:
-            with aws_errors(queue=self._name):
-                await opened.__aexit__(None, None, None)
-
-
-def _headers(attributes: dict[str, Any]) -> dict[str, str]:
-    headers: dict[str, str] = {}
-    for name, value in attributes.items():
-        kind = str(value.get("DataType", ""))
-        text = value.get("StringValue")
-        if text is None or kind.split(".", 1)[0] not in {"String", "Number"}:
-            continue
-        headers[name] = text
-    return headers
-
-
-def _sizes(room: int) -> list[int]:
-    sizes: list[int] = []
-    left = room
-    while left and len(sizes) < FILLS_AT_ONCE:
-        take = min(MESSAGES_PER_CALL, left)
-        sizes.append(take)
-        left -= take
-    return sizes
+    @asynccontextmanager
+    async def _leaving_on_trouble(self) -> AsyncIterator[None]:
+        """Close after an error or a stop, so that no message stays in hand unseen."""
+        try:
+            yield
+        except (BrokerError, asyncio.CancelledError):
+            await self.close()
+            raise

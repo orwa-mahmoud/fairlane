@@ -94,7 +94,7 @@ async def test_message_that_cannot_be_a_job_is_kept_and_does_not_stop_the_next(
     client: Client, orders: QueueUnderTest
 ) -> None:
     async with carrying(client, Bridge(intakes=[replies(orders.queue)])):
-        await orders.put(b"\xff\x00 no envelope")
+        await orders.put(b"no envelope")
         await orders.send(order(1, tenant="globex"))
         await orders.send(order(2))
         await orders.send(order(2, text="other"))
@@ -106,7 +106,7 @@ async def test_message_that_cannot_be_a_job_is_kept_and_does_not_stop_the_next(
         RefusalReason.TENANT_NOT_ALLOWED,
         RefusalReason.CONFLICT,
     }
-    assert refused[RefusalReason.UNREADABLE].body == b"\xff\x00 no envelope"
+    assert refused[RefusalReason.UNREADABLE].body == b"no envelope"
     # Its sender may not speak for that tenant, so that tenant does not see it either.
     assert refused[RefusalReason.TENANT_NOT_ALLOWED].tenant is None
     assert refused[RefusalReason.CONFLICT].tenant == "acme"

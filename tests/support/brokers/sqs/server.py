@@ -1,11 +1,15 @@
 """A queue of its own on the SQS simulator, with credentials the simulator accepts."""
 
 import os
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from typing import Any
 from uuid import uuid4
 
+import pytest
+
 from fairlane.brokers import Sqs
+from fairlane.infrastructure.brokers.sqs import connection
 from fairlane.infrastructure.brokers.sqs.connection import connect
 
 REGION = "us-east-1"
@@ -45,3 +49,18 @@ async def delete_queue(endpoint: str, queue_url: str) -> None:
     with credentials():
         async with connect(Sqs(region=REGION, endpoint=endpoint)) as client:
             await client.delete_queue(QueueUrl=queue_url)
+
+
+def answering(
+    monkeypatch: pytest.MonkeyPatch, request: str, answer: Callable[..., Awaitable[Any]]
+) -> None:
+    """Let ``answer(send, **asked)`` answer one kind of request of Fairlane's clients."""
+
+    @asynccontextmanager
+    async def answered(service: Sqs) -> AsyncIterator[Any]:
+        async with connect(service) as client:
+            send = getattr(client, request)
+            setattr(client, request, lambda **asked: answer(send, **asked))
+            yield client
+
+    monkeypatch.setattr(connection, "connect", answered)

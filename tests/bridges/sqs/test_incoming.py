@@ -2,8 +2,10 @@
 
 import asyncio
 import os
+from typing import Any
 
 import pytest
+from botocore.exceptions import EndpointConnectionError
 
 from fairlane import Bridge, Client, Submitted
 from fairlane.bootstrap import backends
@@ -14,7 +16,7 @@ from fairlane.errors import BrokerError, MissingDriverError
 from fairlane.infrastructure.brokers.sqs import incoming
 from support.bridges import carrying, order, replies, stored
 from support.brokers.sqs.incoming import opened
-from support.brokers.sqs.server import CREDENTIALS
+from support.brokers.sqs.server import CREDENTIALS, answering
 from support.workers import DEADLINE_SECONDS, until
 
 
@@ -53,7 +55,7 @@ async def test_wrong_queue_names_what_to_check(
 async def test_visibility_expiry_cannot_create_duplicate_work(
     client: Client, sqs_url: str, fifo: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(incoming, "VISIBILITY_SECONDS", 2)
+    monkeypatch.setattr(incoming, "HIDDEN_SECONDS", 2)
     async with opened(sqs_url, fifo=fifo) as queue:
         await queue.send(order(1))
         first = open_adapter(queue.queue)
@@ -110,6 +112,32 @@ async def test_blocked_fifo_group_leaves_the_other_eligible(client: Client, sqs_
             await holder.close()
     keys = {job.submission.idempotency_key for job in await stored(client)}
     assert keys == {"shop/order-1", "shop/order-2", "shop/order-3"}
+
+
+async def test_messages_come_again_when_sqs_goes_away_between_two_requests(
+    sqs_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests = 0
+
+    async def away_at_the_second(send: Any, **asked: Any) -> Any:
+        nonlocal requests
+        requests += 1
+        if requests == 2:
+            raise EndpointConnectionError(endpoint_url="gone")
+        return await send(**asked)
+
+    answering(monkeypatch, "receive_message", away_at_the_second)
+    async with opened(sqs_url, fifo=False) as queue:
+        for number in range(15):
+            await queue.put(order(number).to_json())
+        messages = open_adapter(queue.queue)
+        try:
+            with pytest.raises(BrokerError):
+                await messages.receive(20)
+            arrived = await messages.receive(20)
+            assert len(arrived) == 15
+        finally:
+            await messages.close()
 
 
 @pytest.mark.parametrize("fifo", [False, True], ids=["standard", "fifo"])
