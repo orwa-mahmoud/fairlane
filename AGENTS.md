@@ -8,52 +8,53 @@
 
 ## Package layout
 
-Use these paths as features are implemented. Create each module with its first working implementation. Keep closely related additions in the owning module until a separate responsibility warrants a split.
-
 ```text
 src/fairlane/
-├── domain/
-│   ├── jobs/
-│   │   ├── entities.py
-│   │   ├── ports.py
-│   │   └── policies.py
-│   ├── scheduling/
-│   │   ├── ports.py
-│   │   ├── weighted_picker.py
-│   │   ├── fairness.py
-│   │   ├── priority.py
-│   │   └── resources.py
-│   └── idempotency/
-│       ├── entities.py
-│       └── ports.py
-├── application/
-│   ├── enqueue.py
-│   ├── claim.py
-│   ├── execute.py
-│   ├── recover.py
-│   └── schedule.py
-├── infrastructure/
-│   ├── persistence/
-│   │   ├── postgres.py
-│   │   ├── mysql.py
-│   │   ├── sqlite.py
-│   │   └── sqlserver.py
-│   ├── execution/
-│   │   ├── async_executor.py
-│   │   └── process_executor.py
-│   └── wakeup/
-│       ├── postgres.py
-│       ├── redis.py
-│       └── polling.py
-├── bootstrap/
-├── configuration/
-└── sdk/
+├── domain/                the rules, the words and the ports. Plain Python
+│   ├── jobs/              jobs, states, retries, retention and the port `JobStore`
+│   ├── scheduling/        which job starts next, room, lanes, tenants, size of a worker
+│   ├── schedules/         recurring jobs
+│   ├── idempotency/       repeated submissions
+│   └── bridges/           envelopes, routes, events and the two ports of a broker
+├── application/           one use case per file: claim, execute, settle, recover
+│   └── bridges/           receive messages, send events
+├── infrastructure/        adapters
+│   ├── persistence/       one file per database on shared portable SQL
+│   ├── brokers/           one folder per broker
+│   ├── execution/         async handlers and child processes
+│   ├── wakeup/            Redis
+│   ├── server/            the size of the computer or container
+│   └── telemetry/         OpenTelemetry
+├── configuration/         settings, units, checks and defaults
+├── bootstrap/             chooses adapters and connects the parts
+├── sdk/                   what a developer uses in Python
+├── cli/                   the command `fairlane`
+└── ui/                    the admin page and its API
 ```
 
-- **Domain** owns job state, legal transitions, replay identity, scheduling contracts and the Python picker. Keep fairness, priority aging and resource accounting deterministic. Pass time and available capacity explicitly. Keep database, network and framework imports out of policy.
-- **Application** orchestrates submission, claims, execution, recovery and schedules. Define a port beside the use case when only that use case needs it. Keep repository and scheduling contracts with their domain owners.
-- **Infrastructure** owns SQL, migrations, transaction mechanics, driver error translation, execution and wake-ups. Prefer one cohesive adapter per database. A new backend implements the same contracts without adding driver branches to the picker or use cases.
-- **Configuration** defines typed settings, units, validation and defaults. **Bootstrap** selects adapters and the scheduler, wires dependencies and manages resource ownership. **SDK** exposes typed public operations. Keep CLI parsing and presentation at the boundary. Importing the package must work without unused drivers or network access.
+Imports point inwards:
+
+| Folder | May import |
+| --- | --- |
+| `domain` | `errors.py` and the small modules whose names start with an underscore |
+| `application`, `infrastructure`, `configuration` | the same and `domain`, never each other |
+| `bootstrap` | all of the above |
+| `sdk` | `bootstrap`, `configuration`, `application`, `domain` |
+| `cli`, `ui` | `sdk`, `bootstrap`, `configuration`, `domain` |
+
+- **Domain** owns states, legal transitions, replay identity and scheduling. Keep fairness, priority aging and resource accounting deterministic. Pass time and available capacity explicitly. Keep databases, networks and frameworks out.
+- **Application** runs a use case: it asks the domain and calls ports. It holds no SQL and no rule that belongs to a job.
+- **Infrastructure** translates between a port and a driver, and decides nothing. Driver errors become errors of Fairlane in the adapter.
+- **Bootstrap** is the only place that knows which adapter belongs to a URL or a setting.
+- Importing `fairlane` works without any optional driver and without a network.
+
+### Add a database
+
+Write one file in `infrastructure/persistence/` on top of `SqlStore`, with the dialect, the pool and the locking of that database. Add its driver and scheme in `bootstrap/backends.py`, its case in `bootstrap/stores.py`, its extra in `pyproject.toml` and its server in `tests/support/`. The contract tests run on it with `--engine`.
+
+### Add a broker
+
+Write a folder in `infrastructure/brokers/` with `settings.py`, `connection.py`, `incoming.py` and `outgoing.py`. The last two implement `IncomingMessages` and `EventPublisher` of `domain/bridges/brokers.py`. Add its driver in `bootstrap/backends.py`, its cases in `bootstrap/brokers.py`, its settings to `fairlane/brokers.py`, its extra in `pyproject.toml` and its server in `tests/support/brokers/`. The contract tests run on it with `--broker`. Duplicates, tenants, routes, refused messages, retries and order belong to the shared bridge, never to an adapter.
 
 ## Website
 
