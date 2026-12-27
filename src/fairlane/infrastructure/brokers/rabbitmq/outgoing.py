@@ -15,14 +15,13 @@ from fairlane.errors import BrokerError
 from fairlane.infrastructure.brokers.rabbitmq.connection import (
     LOST_CONNECTION,
     connect,
+    leave,
     unreachable,
 )
 from fairlane.infrastructure.brokers.rabbitmq.settings import RabbitExchange
 
 CONFIRM_SECONDS: Final = 20.0
 """Shorter than the bridge's 30 seconds, so confirmed events can still be stored."""
-CLOSE_SECONDS: Final = 5.0
-"""How long RabbitMQ may take to answer a close. A silent server must not hold the bridge."""
 _UNROUTABLE: Final = (
     "No queue takes this event. Bind a queue to the exchange for its name, "
     "then send the event again."
@@ -86,18 +85,10 @@ class RabbitPublisher:
         return SendReport(confirmed=answers.confirmed, refused=answers.refused)
 
     async def close(self) -> None:
-        connection = self._connection
-        self._connection = None
+        connection, self._connection = self._connection, None
         self._channel = None
         self._exchange = None
-        # A connection that is already gone needs no close, and asking would fail.
-        if connection is None or connection.is_closed:
-            return
-        try:
-            async with asyncio.timeout(CLOSE_SECONDS):
-                await connection.close()
-        except (*LOST_CONNECTION, RuntimeError) as exc:
-            raise unreachable() from exc
+        await leave(connection)
 
     async def _send(self, events: Sequence[OutgoingEvent], answers: _Answers) -> None:
         exchange = await self._ready()

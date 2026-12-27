@@ -1,6 +1,7 @@
 """Opens a connection to RabbitMQ."""
 
 import asyncio
+from contextlib import suppress
 from typing import Final
 
 import aio_pika
@@ -11,6 +12,8 @@ from fairlane.errors import BrokerError, ConfigurationError
 from fairlane.infrastructure.brokers.rabbitmq.settings import RabbitMQ
 
 CONNECT_SECONDS: Final = 10
+CLOSE_SECONDS: Final = 5.0
+"""How long RabbitMQ may take to answer a close. A silent server must not hold the bridge."""
 LOST_CONNECTION: Final = (
     AMQPError,
     OSError,
@@ -40,3 +43,12 @@ async def connect(server: RabbitMQ) -> AbstractConnection:
         ) from exc
     except (AMQPError, OSError) as exc:
         raise unreachable() from exc
+
+
+async def leave(connection: AbstractConnection | None) -> None:
+    """Close a connection. RabbitMQ puts back what was not acknowledged, answer or not."""
+    if connection is None or connection.is_closed:
+        return
+    with suppress(*LOST_CONNECTION, RuntimeError):
+        async with asyncio.timeout(CLOSE_SECONDS):
+            await connection.close()

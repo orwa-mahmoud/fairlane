@@ -2,7 +2,8 @@
 
 import asyncio
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import Any, Final
 
@@ -16,10 +17,11 @@ from aio_pika.exceptions import ChannelNotFoundEntity
 from aiormq.exceptions import ChannelAccessRefused
 
 from fairlane.domain.bridges.brokers import Delivery
-from fairlane.errors import BrokerError
+from fairlane.errors import BrokerError, ConfigurationError
 from fairlane.infrastructure.brokers.rabbitmq.connection import (
     LOST_CONNECTION,
     connect,
+    leave,
     unreachable,
 )
 from fairlane.infrastructure.brokers.rabbitmq.settings import RabbitQueue
@@ -43,50 +45,52 @@ class RabbitMessages:
         self._held: dict[Delivery, AbstractIncomingMessage] = {}
 
     async def receive(self, room: int) -> Sequence[Delivery]:
-        if room < 1:
-            return ()
-        try:
+        async with self._leaving_on_trouble():
             channel, queue = await self._ready()
-            return await self._take(channel, queue, room)
-        except asyncio.CancelledError:
-            await asyncio.shield(self._drop())
-            raise
-        except BrokerError:
-            await self._drop()
-            raise
-        except LOST_CONNECTION as exc:
-            await self._drop()
-            raise unreachable() from exc
+            arrived = await _take(channel, queue, room)
+        self._held = {_delivery(self._settings.name, message): message for message in arrived}
+        return list(self._held)
 
     async def confirm(self, deliveries: Sequence[Delivery]) -> None:
-        await self._settle(deliveries, acknowledge=True)
+        async with self._leaving_on_trouble():
+            for delivery in deliveries:
+                if delivery in self._held:
+                    await self._held.pop(delivery).ack()
 
     async def give_back(self, deliveries: Sequence[Delivery]) -> None:
-        await self._settle(deliveries, acknowledge=False)
+        async with self._leaving_on_trouble():
+            for delivery in deliveries:
+                if delivery in self._held:
+                    await self._held.pop(delivery).nack(requeue=True)
 
     async def close(self) -> None:
-        await self._drop()
+        """Leave RabbitMQ, which puts everything in hand back on the queue."""
+        self._held = {}
+        connection, self._connection = self._connection, None
+        self._channel = None
+        self._queue = None
+        await leave(connection)
+
+    @asynccontextmanager
+    async def _leaving_on_trouble(self) -> AsyncIterator[None]:
+        """Close after an error or a stop, so that no message stays in hand unseen."""
+        try:
+            yield
+        except LOST_CONNECTION as exc:
+            await self.close()
+            raise unreachable() from exc
+        except (BrokerError, ConfigurationError, asyncio.CancelledError):
+            await self.close()
+            raise
 
     async def _ready(self) -> tuple[AbstractChannel, AbstractQueue]:
-        if (
-            self._connection is not None
-            and not self._connection.is_closed
-            and self._channel is not None
-            and self._queue is not None
-            and not self._channel.is_closed
-        ):
+        if self._channel is not None and self._queue is not None and not self._channel.is_closed:
             return self._channel, self._queue
-        await self._drop()
+        await self.close()
         self._connection = await connect(self._settings.server)
-        try:
-            channel = await self._connection.channel()
-            queue = await self._open_queue(channel)
-        except BaseException:
-            await self._drop()
-            raise
-        self._channel = channel
-        self._queue = queue
-        return channel, queue
+        self._channel = await self._connection.channel()
+        self._queue = await self._open_queue(self._channel)
+        return self._channel, self._queue
 
     async def _open_queue(self, channel: AbstractChannel) -> AbstractQueue:
         name = self._settings.name
@@ -112,58 +116,20 @@ class RabbitMessages:
         else:
             return queue
 
-    async def _take(
-        self, channel: AbstractChannel, queue: AbstractQueue, room: int
-    ) -> Sequence[Delivery]:
-        await channel.set_qos(prefetch_count=room)
-        arrived: asyncio.Queue[AbstractIncomingMessage] = asyncio.Queue()
-        tag = await queue.consume(arrived.put, no_ack=False)
-        taken: list[AbstractIncomingMessage] = []
-        first = await _first(arrived)
-        if first is not None:
-            taken.append(first)
-            _drain(arrived, taken)
-        await queue.cancel(tag)
-        _drain(arrived, taken)
-        deliveries = [_delivery(self._settings.name, message) for message in taken]
-        self._held.update(zip(deliveries, taken, strict=True))
-        return deliveries
 
-    async def _settle(self, deliveries: Sequence[Delivery], *, acknowledge: bool) -> None:
-        held = [
-            (delivery, self._held[delivery]) for delivery in deliveries if delivery in self._held
-        ]
-        if not held:
-            return
-        try:
-            if self._channel is None or self._channel.is_closed:
-                raise unreachable()
-            for _delivery, message in held:
-                if acknowledge:
-                    await message.ack()
-                else:
-                    await message.nack(requeue=True)
-        except BrokerError:
-            await self._drop()
-            raise
-        except LOST_CONNECTION as exc:
-            await self._drop()
-            raise unreachable() from exc
-        for delivery, _message in held:
-            self._held.pop(delivery, None)
-
-    async def _drop(self) -> None:
-        self._held.clear()
-        connection = self._connection
-        self._connection = None
-        self._channel = None
-        self._queue = None
-        if connection is None:
-            return
-        try:
-            await connection.close()
-        except LOST_CONNECTION:
-            return
+async def _take(
+    channel: AbstractChannel, queue: AbstractQueue, room: int
+) -> list[AbstractIncomingMessage]:
+    await channel.set_qos(prefetch_count=room)
+    arrived: asyncio.Queue[AbstractIncomingMessage] = asyncio.Queue()
+    tag = await queue.consume(arrived.put, no_ack=False)
+    first = await _first(arrived)
+    # Once the cancel is answered, RabbitMQ sends no more, and what it had sent is here.
+    await queue.cancel(tag)
+    taken = [] if first is None else [first]
+    while not arrived.empty():
+        taken.append(arrived.get_nowait())
+    return taken
 
 
 async def _first(
@@ -200,13 +166,3 @@ def _text(value: object) -> str:
     if isinstance(value, dict | list | tuple):
         return json.dumps(value, default=str, separators=(",", ":"))
     return str(value)
-
-
-def _drain(
-    arrived: asyncio.Queue[AbstractIncomingMessage], taken: list[AbstractIncomingMessage]
-) -> None:
-    while True:
-        try:
-            taken.append(arrived.get_nowait())
-        except asyncio.QueueEmpty:
-            return
