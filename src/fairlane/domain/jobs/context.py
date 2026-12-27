@@ -69,6 +69,7 @@ class JobContext:
         self.scheduled_for = job.submission.due_at
         """The due time that was asked for. For a recurring job, the run this job stands for."""
         self._unconfirmed: list[str] = []
+        self._step_names_used: set[str] = set()
         self._job = job
         self._services = services
 
@@ -128,12 +129,36 @@ class JobContext:
     ) -> ResultT:
         """Run ``action`` and remember its result, so later attempts skip it.
 
+        Each name is used once in an attempt. A second call with the same name raises
+        ``ConfigurationError``. Give each step its own name, for example ``f"mail-{number}"``
+        in a loop. A later attempt still receives the stored result of a finished step.
+
         With ``repeatable=False`` the step is recorded before it acts. If it stops half way, by
         an error, a timeout or a crash, nobody knows whether the effect happened: the job
         becomes uncertain and is not run again until an operator resolves it. Raise
         ``EffectNotAppliedError`` in the action when the effect certainly did not happen.
         """
         validate_name("step name", name)
+        if name in self._step_names_used:
+            raise ConfigurationError(
+                f"Step {name!r} was already used in this attempt. "
+                'Give each step its own name, for example f"mail-{number}" in a loop.'
+            )
+        # Taken before the first await, so two calls at once cannot share a name.
+        self._step_names_used.add(name)
+        completed = False
+        try:
+            result = await self._run_step(name, action, repeatable=repeatable)
+            completed = True
+            return result
+        finally:
+            if not completed:
+                # A step that did not finish may be tried again in this attempt.
+                self._step_names_used.discard(name)
+
+    async def _run_step[ResultT: JsonInput](
+        self, name: str, action: Callable[[], Awaitable[ResultT]], *, repeatable: bool
+    ) -> ResultT:
         saved = await self._services.step(self._job, name)
         if saved is not None and saved.done:
             return cast("ResultT", json.loads(saved.result or "null"))
