@@ -272,6 +272,7 @@ When the new tables still work with the release you run:
 1. Run `fairlane migrate` with a database user that may change tables. It is safe to run twice.
 2. Start the new workers beside the old ones.
 3. Stop the old workers.
+4. Only now let kinds of jobs `publish` events. An older worker ends such a job without an event.
 
 When they do not, or the changelog says to stop the workers:
 
@@ -324,7 +325,7 @@ BACKUP DATABASE [app] TO DISK = N'/var/opt/mssql/backup/fairlane.bak' WITH INIT;
 
 ## Restore
 
-1. Stop the workers, and stop anything else that writes jobs.
+1. Stop the workers and the bridges, and stop anything else that writes jobs.
 2. Restore into an empty database. A restore drops only the tables that are in the backup, so a
    table that a later release added would stay, the schema version would be the old one, and the
    next `fairlane migrate` would stop because that table already exists.
@@ -385,6 +386,17 @@ Keep the workers stopped until this is done:
    records.
 
 Then start the workers.
+
+If a bridge connects the queue to a broker, the broker knows more than the
+restored queue:
+
+- An event that was sent after the backup is sent again. It has the same id, so a receiver that
+  remembers the ids it has seen passes it over.
+- A job that you cancel in step 3 tells the broker `cancelled`, although `succeeded` may have gone
+  out before. Tell the receivers which end is right.
+- A message that arrived after the backup is confirmed at the broker and does not come again by
+  itself. Have its sender send it again, or go back in the topic or stream if the broker keeps old
+  messages. One that has already become a job finds that job.
 
 ## Exit codes
 

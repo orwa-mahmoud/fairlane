@@ -4,16 +4,30 @@ from pathlib import Path
 
 import pytest
 
-from fairlane import ALL, Client, JobState, Resolution, Settings
+from fairlane import (
+    ALL,
+    Client,
+    EventState,
+    JobContext,
+    JobRegistry,
+    JobState,
+    Publish,
+    Resolution,
+    Settings,
+)
+from fairlane.brokers import MemoryBroker, MemoryTopic
 from fairlane.infrastructure.persistence import schema
 from migrations.test_migrations import add_version
 from operations.backups import backup, restore
 from operations.jobs import Letter, jobs, send_once, sent_ids
+from support.bridges import carrying, publishing
 from support.databases import Database
+from support.jobs import Message
 from support.processes import worker_process
 from support.workers import eventually, finished, running, until
 
 SETTINGS = Settings(lease_seconds=1.0, poll_seconds=0.05)
+announced = JobRegistry()
 UNFINISHED = (
     JobState.WAITING,
     JobState.RUNNING,
@@ -21,6 +35,11 @@ UNFINISHED = (
     JobState.SCHEDULED,
     JobState.UNCERTAIN,
 )
+
+
+@announced.job("announce", Message, publish=Publish.OUTCOME)
+async def announce(context: JobContext, message: Message) -> str:
+    return message.text
 
 
 async def test_restore_does_not_repeat_a_send_that_ran_after_the_backup(
@@ -85,6 +104,32 @@ async def test_restore_holds_a_send_that_was_running_at_the_backup(
         assert job is not None
         assert job.state in {JobState.SUCCEEDED, JobState.CANCELLED}
         assert sent_ids(sent) == [posted.job_id]
+
+
+async def test_restored_event_is_sent_again_as_the_one_a_receiver_knows(
+    database: Database, tmp_path: Path
+) -> None:
+    copy = tmp_path / "queue.backup"
+    broker = MemoryBroker()
+    async with Client.connect(database.url, settings=SETTINGS) as client:
+        await client.migrate()
+        async with running(client, announced):
+            posted = await client.enqueue(announce, Message("a"), tenant="acme")
+            await finished(client, posted.job_id)
+        backup(database, copy)
+        async with carrying(client, publishing(MemoryTopic(broker=broker))):
+            await eventually(lambda: len(broker.events) == 1)
+
+    restore(database, copy)
+
+    async with Client.connect(database.url, settings=SETTINGS) as client:
+        await client.check_schema()
+        (waiting,) = await client.events(tenant="acme", state=EventState.WAITING)
+        assert waiting.job_id == posted.job_id
+        async with carrying(client, publishing(MemoryTopic(broker=broker))):
+            await eventually(lambda: len(broker.events) == 2)
+    first, again = broker.events
+    assert (first.id, first.body) == (again.id, again.body)
 
 
 async def test_restore_lets_migrate_run_after_a_later_release_added_a_table(
