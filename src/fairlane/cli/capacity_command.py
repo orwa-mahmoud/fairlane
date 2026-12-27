@@ -48,7 +48,7 @@ def _write_record(path: Path, document: object) -> None:
         path.write_text(json.dumps(document, indent=2), encoding="utf-8")
     except OSError as exc:
         raise ConfigurationError(
-            f"Cannot write the capacity record {path.name}. Give a file that can be written."
+            f"Cannot write the capacity record {path}. Give a file that can be written."
         ) from exc
 
 
@@ -57,7 +57,7 @@ def _read_record(path: Path) -> dict[str, object]:
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ConfigurationError(
-            f"Cannot read the capacity record {path.name}. Give a file that --record wrote."
+            f"Cannot read the capacity record {path}. Give a file that --record wrote."
         ) from exc
     if not isinstance(document, dict):
         raise ConfigurationError(

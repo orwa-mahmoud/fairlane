@@ -115,7 +115,8 @@ They are below the address of the mount, for example `/admin/jobs/api/jobs`.
 | `api/schedule/add` | POST | `name`, `tenant` | `name`, `rule`, `zone` |
 | `api/schedule/run` | POST | `name`, `tenant` | `reason` |
 | `api/workers` | GET | | |
-| `api/clean-up`, `api/clean-up/preview` | POST | `tenant` or `all_tenants` | `succeeded_days`, `failed_days`, `history_days`, `key_days` |
+| `api/clean-up` | GET | `tenant` or `all_tenants` | |
+| `api/clean-up`, `api/clean-up/preview` | POST | `tenant` or `all_tenants` | `succeeded_days`, `failed_days`, `history_days`, `key_days`, `event_days`, `refused_days` |
 
 "Whose" stands for `tenant` or `all_tenants=true`, and `owner`. Leaving the tenant out means the work without a tenant, never everybody's.
 
