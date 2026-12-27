@@ -233,8 +233,11 @@ fairlane cleanup --all-tenants --delete
 | Failed and cancelled jobs | 30 days |
 | History | 30 days |
 | Idempotency keys | 30 days |
+| Events that a broker has | 7 days |
+| Refused messages, and events that a broker did not take | 30 days |
 
-Waiting, running and uncertain jobs are never deleted. After a key is deleted, the same request
+Waiting, running and uncertain jobs are never deleted, and neither are events that still wait for a
+broker. After a key is deleted, the same request
 creates a new job, so keep keys longer than any caller may retry.
 
 ## Delete everything of one tenant

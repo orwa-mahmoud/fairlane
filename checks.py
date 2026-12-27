@@ -61,6 +61,16 @@ def engine(name: str, variable: str, module: str) -> Group:
     )
 
 
+def broker(name: str, variable: str, module: str) -> Group:
+    """Run what every broker has to do, and what only this one does."""
+    return Group(
+        proves=f"messages in, events out and outages with a real server for {name}",
+        commands=(tests("--broker", name, "tests/bridges/contracts", f"tests/bridges/{name}"),),
+        variables=(variable,),
+        modules=(module,),
+    )
+
+
 STYLE = (
     (PYTHON, "-m", "ruff", "format", "--check", *CODE),
     (PYTHON, "-m", "ruff", "check", *CODE),
@@ -79,6 +89,7 @@ GROUPS = {
                         "domain",
                         "scheduling",
                         "contracts",
+                        "bridges",
                         "sqlite",
                         "worker",
                         "schedules",
@@ -111,6 +122,10 @@ GROUPS = {
         variables=("FAIRLANE_TEST_REDIS_URL",),
         modules=("redis",),
     ),
+    "rabbitmq": broker("rabbitmq", "FAIRLANE_TEST_RABBITMQ_URL", "aio_pika"),
+    "kafka": broker("kafka", "FAIRLANE_TEST_KAFKA_URL", "aiokafka"),
+    "sqs": broker("sqs", "FAIRLANE_TEST_SQS_URL", "aiobotocore"),
+    "jetstream": broker("jetstream", "FAIRLANE_TEST_NATS_URL", "nats"),
     "benchmarks": Group(
         proves="that every workload completes. The figures of so short a run mean nothing",
         commands=tuple(
@@ -148,6 +163,10 @@ RELEASE = (
     "mysql",
     "sqlserver",
     "redis",
+    "rabbitmq",
+    "kafka",
+    "sqs",
+    "jetstream",
 )
 """Everything a release has to pass. A group that could not run counts as missing evidence."""
 
