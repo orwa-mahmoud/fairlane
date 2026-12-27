@@ -269,7 +269,9 @@ TABLES_WITH_TENANT: Final = (
 TABLES_OF_JOBS: Final = ("fairlane_steps",)
 """Tables whose rows belong to the tenant of the job in the column ``job_id``."""
 SHARED_TABLES: Final = ("fairlane_schema", "fairlane_workers")
-"""Tables that hold nothing of a tenant. Every table is in one of these three lists."""
+"""Tables that hold nothing of a tenant. Every table of PostgreSQL, SQLite and SQL Server is in
+one of these three lists. MySQL also has ``fairlane_ordering_locks``.
+"""
 
 WORKS_WITH: Final[dict[int, int]] = {
     3: 3,
