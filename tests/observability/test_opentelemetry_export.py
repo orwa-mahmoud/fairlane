@@ -228,7 +228,7 @@ async def test_worker_records_a_span_and_metrics_without_private_data(client: Cl
 async def test_stalled_exporter_stops_neither_jobs_nor_renewals(
     client: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(observe, "QUEUE_LENGTH", 5)
+    monkeypatch.setattr(observe, "EVENT_QUEUE_LENGTH", 5)
     monkeypatch.setattr(observe, "CLOSING_SECONDS", 0.05)
     release = threading.Event()
     dropped: list[int] = []
@@ -257,7 +257,7 @@ async def test_stalled_exporter_stops_neither_jobs_nor_renewals(
 async def test_full_buffer_drops_events_and_keeps_memory_bounded(
     client: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(observe, "QUEUE_LENGTH", 3)
+    monkeypatch.setattr(observe, "EVENT_QUEUE_LENGTH", 3)
     monkeypatch.setattr(observe, "CLOSING_SECONDS", 0.05)
     release = threading.Event()
     traces, _meters, observer = providers()

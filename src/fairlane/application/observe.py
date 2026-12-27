@@ -10,7 +10,6 @@ from fairlane.domain.events import EVENT_QUEUE_LENGTH, Observer, WorkerEvent
 
 logger = logging.getLogger("fairlane.events")
 
-QUEUE_LENGTH = EVENT_QUEUE_LENGTH
 CLOSING_SECONDS = 2.0
 
 
@@ -19,7 +18,7 @@ class _Outlet:
 
     def __init__(self, observer: Observer) -> None:
         self._observer = observer
-        self._events: asyncio.Queue[WorkerEvent] = asyncio.Queue(QUEUE_LENGTH)
+        self._events: asyncio.Queue[WorkerEvent] = asyncio.Queue(EVENT_QUEUE_LENGTH)
         self._thread: ThreadPoolExecutor | None = None
         self._failing = False
         self.dropped = 0

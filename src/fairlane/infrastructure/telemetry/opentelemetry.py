@@ -13,7 +13,7 @@ from typing import Final
 from opentelemetry import metrics, trace
 from opentelemetry.context import Context
 from opentelemetry.metrics import CallbackOptions, Counter, Histogram, Meter, Observation
-from opentelemetry.trace import Link, SpanKind, Status, StatusCode, Tracer
+from opentelemetry.trace import SpanKind, Status, StatusCode, Tracer
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from fairlane.domain.events import (
@@ -154,7 +154,6 @@ class OpenTelemetry:
             context=parent,
             kind=SpanKind.CONSUMER,
             attributes=attributes,
-            links=_links(parent),
             start_time=started,
         )
         if outcome in FAILED:
@@ -228,10 +227,3 @@ def _parent(correlation_id: str | None) -> Context | None:
     if not span.is_valid:
         return None
     return extracted
-
-
-def _links(parent: Context) -> tuple[Link, ...]:
-    span = trace.get_current_span(parent).get_span_context()
-    if not span.is_valid:
-        return ()
-    return (Link(span),)

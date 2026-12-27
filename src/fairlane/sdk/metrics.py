@@ -6,7 +6,6 @@ from collections import defaultdict
 from collections.abc import Iterator
 from typing import Final
 
-from fairlane.domain import metrics as shared
 from fairlane.domain.events import (
     AttemptEnded,
     AttemptStarted,
@@ -14,10 +13,7 @@ from fairlane.domain.events import (
     WorkerEvent,
     WorkerSampled,
 )
-
-BUCKETS = shared.BUCKETS
-MOST_KINDS = shared.MOST_KINDS
-OTHER = shared.OTHER
+from fairlane.domain.metrics import BUCKETS, WORKER_READINGS, Labels, kind_label
 
 PROMETHEUS_WORKER_NAMES: Final = {
     "worker_info": "fairlane_worker_info",
@@ -61,10 +57,10 @@ class Metrics:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()  # Events come from a thread, and readers from anywhere.
-        self._ended: dict[shared.Labels, int] = defaultdict(int)
-        self._lost: dict[shared.Labels, int] = defaultdict(int)
-        self._waits: dict[shared.Labels, _Histogram] = defaultdict(_Histogram)
-        self._durations: dict[shared.Labels, _Histogram] = defaultdict(_Histogram)
+        self._ended: dict[Labels, int] = defaultdict(int)
+        self._lost: dict[Labels, int] = defaultdict(int)
+        self._waits: dict[Labels, _Histogram] = defaultdict(_Histogram)
+        self._durations: dict[Labels, _Histogram] = defaultdict(_Histogram)
         self._samples: dict[str, WorkerSampled] = {}
         self._kinds: set[str] = set()
 
@@ -88,8 +84,8 @@ class Metrics:
         with self._lock:
             return "\n".join(self._lines()) + "\n"
 
-    def _job_labels(self, event: AttemptStarted | AttemptEnded | JobLost) -> shared.Labels:
-        return (("kind", shared.kind_label(event.job.kind, self._kinds)), ("lane", event.job.lane))
+    def _job_labels(self, event: AttemptStarted | AttemptEnded | JobLost) -> Labels:
+        return (("kind", kind_label(event.job.kind, self._kinds)), ("lane", event.job.lane))
 
     def _lines(self) -> Iterator[str]:
         for name, counts in (
@@ -106,7 +102,7 @@ class Metrics:
             yield f"# TYPE {name} histogram"
             for labels, histogram in histograms.items():
                 yield from _histogram_lines(name, labels, histogram)
-        for key, (kind, values_of) in shared.WORKER_READINGS.items():
+        for key, (kind, values_of) in WORKER_READINGS.items():
             name = PROMETHEUS_WORKER_NAMES[key]
             yield f"# TYPE {name} {kind}"
             for worker, sample in self._samples.items():
@@ -114,7 +110,7 @@ class Metrics:
                     yield _line(name, (("worker", worker), *labels), value)
 
 
-def _histogram_lines(name: str, labels: shared.Labels, histogram: _Histogram) -> Iterator[str]:
+def _histogram_lines(name: str, labels: Labels, histogram: _Histogram) -> Iterator[str]:
     running = 0
     for limit, count in zip((*BUCKETS, "+Inf"), histogram.counts, strict=True):
         running += count
@@ -123,7 +119,7 @@ def _histogram_lines(name: str, labels: shared.Labels, histogram: _Histogram) ->
     yield _line(f"{name}_count", labels, running)
 
 
-def _line(name: str, labels: shared.Labels, value: float) -> str:
+def _line(name: str, labels: Labels, value: float) -> str:
     text = ",".join(f'{label}="{_escaped(content)}"' for label, content in labels)
     return f"{name}{{{text}}} {float(value)!r}"
 

@@ -143,7 +143,7 @@ async def test_plain_function_that_returns_an_awaitable_receives_events(client: 
 async def test_stalled_exporter_stops_neither_jobs_nor_renewals(
     client: Client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(observe, "QUEUE_LENGTH", 5)
+    monkeypatch.setattr(observe, "EVENT_QUEUE_LENGTH", 5)
     monkeypatch.setattr(observe, "CLOSING_SECONDS", 0.05)
     release = threading.Event()
     dropped: list[int] = []
