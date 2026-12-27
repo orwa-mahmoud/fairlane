@@ -55,6 +55,7 @@ from fairlane.errors import (
     StaleJobError,
     StoreConflictError,
 )
+from fairlane.infrastructure.persistence.capacity_queries import CapacityQueries
 from fairlane.infrastructure.persistence.change_queries import ChangeQueries
 from fairlane.infrastructure.persistence.claim_queries import ClaimQueries
 from fairlane.infrastructure.persistence.event_queries import EventQueries
@@ -110,6 +111,7 @@ _HISTORY_ROW: Final = "".join((HISTORY, "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
 
 
 class SqlStore(
+    CapacityQueries,
     ListQueries,
     ClaimQueries,
     ScheduleQueries,

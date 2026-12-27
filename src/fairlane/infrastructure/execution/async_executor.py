@@ -26,5 +26,9 @@ class AsyncExecutor:
         value = await handler(context, payload)
         return definition.results.encode(value, max_bytes=self._max_result_bytes)
 
+    def take_child_use(self, job_id: str) -> tuple[float, int] | None:
+        """Async jobs are not measured one by one."""
+        return None
+
     async def close(self) -> None:
         """Nothing to close: the handlers belong to the worker's tasks."""

@@ -3,6 +3,7 @@
 import json
 import os
 import threading
+import time
 import traceback
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -68,8 +69,10 @@ def serve(connection: Pipe, paths: Mapping[tuple[str, int], HandlerPath], max_by
             return
         if not isinstance(message, Run):
             raise TypeError(f"Expected a job, got {type(message).__name__}.")
+        cpu_started = time.process_time()
         done = _run(connection, definitions[message.kind, message.version], message, max_bytes)
-        grown = max(0, peak_mib() - started_at_mib)
+        peak = peak_mib()
+        grown = max(0, peak - started_at_mib)
         send(
             connection,
             Done(
@@ -77,6 +80,8 @@ def serve(connection: Pipe, paths: Mapping[tuple[str, int], HandlerPath], max_by
                 failure=done.failure,
                 traceback=done.traceback,
                 grown_mib=grown,
+                cpu_seconds=max(0.0, time.process_time() - cpu_started),
+                memory_peak_mib=peak,
             ),
             max_bytes=max_bytes,
         )

@@ -9,7 +9,13 @@ from fairlane.domain.scheduling.capacity import Capacity, LaneRoom, Mode
 from fairlane.domain.scheduling.memory import MemoryInUse
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.scheduling.tenants import TenantRule
-from fairlane.domain.workers import StoredWorker, WorkerHealth, WorkerReport
+from fairlane.domain.workers import (
+    ComputeUse,
+    ConnectionUse,
+    StoredWorker,
+    WorkerHealth,
+    WorkerReport,
+)
 from fairlane.infrastructure.persistence.schema import from_micros
 from fairlane.infrastructure.persistence.sql_base import (
     Row,
@@ -143,6 +149,11 @@ def _document(report: WorkerReport) -> dict[str, Any]:
         "tenant_rule": None if report.tenant_rule is None else asdict(report.tenant_rule),
         "memory": None if report.memory is None else asdict(report.memory),
         "kinds": [[*kind, asdict(demand)] for kind, demand in report.demands.items()],
+        "connections": None if report.connections is None else asdict(report.connections),
+        "process_cpu_seconds": report.process_cpu_seconds,
+        "process_memory_mib": report.process_memory_mib,
+        "peak_used": None if report.peak_used is None else asdict(report.peak_used),
+        "compute": {kind: asdict(used) for kind, used in report.compute.items()},
     }
 
 
@@ -165,6 +176,36 @@ def _report(
             for kind, version, *demand in document["kinds"]
         },
         memory=MemoryInUse(**memory) if memory else None,
+        connections=_connections(document.get("connections")),
+        process_cpu_seconds=document.get("process_cpu_seconds"),
+        process_memory_mib=document.get("process_memory_mib"),
+        peak_used=_peak(document.get("peak_used")),
+        compute=_compute(document.get("compute")),
+    )
+
+
+def _connections(stored: dict[str, Any] | None) -> ConnectionUse | None:
+    return None if not stored else ConnectionUse(**stored)
+
+
+def _peak(stored: dict[str, int] | None) -> Resources | None:
+    return None if not stored else Resources(**stored)
+
+
+def _compute(stored: dict[str, Any] | None) -> dict[str, ComputeUse]:
+    if not stored:
+        return {}
+    return {kind: _compute_use(used) for kind, used in stored.items()}
+
+
+def _compute_use(stored: dict[str, Any]) -> ComputeUse:
+    peak = stored["cpu_peak_seconds"]
+    return ComputeUse(
+        attempts=stored["attempts"],
+        cpu_seconds=stored["cpu_seconds"],
+        cpu_shortest_seconds=stored.get("cpu_shortest_seconds", peak),
+        cpu_peak_seconds=peak,
+        memory_peak_mib=stored["memory_peak_mib"],
     )
 
 

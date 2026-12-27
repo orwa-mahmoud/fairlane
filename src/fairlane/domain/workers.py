@@ -1,7 +1,7 @@
 """What each worker reports about itself."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
@@ -10,6 +10,36 @@ from fairlane.domain.scheduling.capacity import Capacity
 from fairlane.domain.scheduling.memory import MemoryInUse
 from fairlane.domain.scheduling.resources import Resources
 from fairlane.domain.scheduling.tenants import NO_LIMITS, TenantRule
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ConnectionUse:
+    """How busy a worker's database connections are."""
+
+    size: int
+    """The most connections it may open."""
+    in_use: int
+    """How many are borrowed now."""
+    waiting: int
+    """Callers that wait for a connection now."""
+    most_in_use: int
+    """The most that were borrowed at once since the worker started."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ComputeUse:
+    """What calculation jobs of one kind used in their child processes."""
+
+    attempts: int
+    """How many attempts were measured."""
+    cpu_seconds: float
+    """CPU time of those attempts together."""
+    cpu_shortest_seconds: float
+    """The least CPU time one attempt used."""
+    cpu_peak_seconds: float
+    """The most CPU time one attempt used."""
+    memory_peak_mib: int
+    """The highest memory a child of this kind needed."""
 
 
 class WorkerHealth(StrEnum):
@@ -48,6 +78,16 @@ class WorkerReport:
     """What one job takes, for each kind and payload version it has a handler for."""
     memory: MemoryInUse | None = None
     """The memory really in use. None when ``pause_above_memory`` is not set."""
+    connections: ConnectionUse | None = None
+    """The worker's database connections. None in a report of an older worker."""
+    process_cpu_seconds: float | None = None
+    """CPU time of the worker process. None in a report of an older worker."""
+    process_memory_mib: int | None = None
+    """Peak memory of the worker process. None in a report of an older worker."""
+    peak_used: Resources | None = None
+    """The most its jobs held at once since it started. None in a report of an older worker."""
+    compute: Mapping[str, ComputeUse] = field(default_factory=dict)
+    """CPU time and memory peak of calculation jobs, by kind. Empty when none were measured."""
 
     def rule_of(self, tenant: str | None) -> TenantRule | None:
         """Return what the worker last gave a tenant, or None when its rule could not be read."""

@@ -43,6 +43,10 @@ class Executor(Protocol):
 
     async def close(self) -> None: ...
 
+    def take_child_use(self, job_id: str) -> tuple[float, int] | None:
+        """Return the child's CPU seconds and memory peak, or None when none was measured."""
+        ...
+
 
 async def run_attempt(
     executor: Executor,

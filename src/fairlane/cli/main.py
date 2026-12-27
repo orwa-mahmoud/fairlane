@@ -146,6 +146,10 @@ def _print(text: str) -> bool:
 def _run(arguments: Namespace) -> commands.Answer:
     if arguments.command == "doctor":
         return _doctor(arguments.backend)
+    if arguments.command == "capacity" and arguments.replay:
+        if arguments.record:
+            raise ConfigurationError("Give --record or --replay, not both.")
+        return commands.replay_capacity_command(arguments)
     if arguments.run is None:
         return commands.preview_schedule(arguments)
     return asyncio.run(_with_client(arguments))
@@ -226,7 +230,7 @@ def command_parser() -> ArgumentParser:
     _add_jobs(group)
     _add_schedules(group)
     _add(group, "workers", commands.list_workers, "list workers and their load")
-    _add_bridge(group)
+    _add_capacity(group)
     _add_cleanup(group)
     _add_delete_tenant(group)
     _add_ui(group)
@@ -446,6 +450,21 @@ def _page(command: ArgumentParser, rows: str) -> None:
 def _rule(command: ArgumentParser) -> None:
     command.add_argument("rule", metavar="RULE", help="for example '30 8 * * MON-FRI'")
     command.add_argument("zone", metavar="ZONE", help="for example Europe/London")
+
+
+def _add_capacity(group: "Group") -> None:
+    summary = "report observed demand and a size for a worker"
+    command = _add(group, "capacity", commands.capacity, summary)
+    command.add_argument(
+        "--hours", type=float, default=1.0, help="how far back to read ended attempts"
+    )
+    command.add_argument("--record", metavar="FILE", help="write the observed sums to this file")
+    command.add_argument(
+        "--replay", metavar="FILE", help="answer from a record file, without the database"
+    )
+    command.add_argument("--jobs-at-once", type=int, help="try this many jobs at once")
+    command.add_argument("--cpu-millicores", type=int, help="try this CPU, with --memory-mib")
+    command.add_argument("--memory-mib", type=int, help="try this memory, with --cpu-millicores")
 
 
 def _add_cleanup(group: "Group") -> None:

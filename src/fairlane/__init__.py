@@ -35,6 +35,7 @@ from fairlane.domain.scheduling.deployment import Deployment
 from fairlane.domain.scheduling.explain import Explanation
 from fairlane.domain.scheduling.ports import SchedulingPolicy, WaitingJob, WaitReason
 from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.scheduling.sizing import CapacityReport
 from fairlane.domain.scheduling.tenants import TenantRule
 from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.domain.workers import StoredWorker, WorkerHealth
@@ -50,6 +51,7 @@ __all__ = [
     "All",
     "Bridge",
     "Capacity",
+    "CapacityReport",
     "Cleanup",
     "Client",
     "ComputeContext",

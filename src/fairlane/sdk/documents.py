@@ -13,6 +13,7 @@ from fairlane.domain.schedules.entities import StoredSchedule
 from fairlane.domain.scheduling.capacity import Capacity
 from fairlane.domain.scheduling.explain import Explanation
 from fairlane.domain.scheduling.resources import Resources
+from fairlane.domain.scheduling.sizing import CapacityReport, KindSeen, TimeSeen, WorkerSeen
 from fairlane.domain.workers import StoredWorker
 
 type Document = Mapping[str, Any]
@@ -144,6 +145,85 @@ def schedule_document(stored: StoredSchedule) -> Document:
         "missed": schedule.missed.value,
         "paused": schedule.paused,
         "next_run_at": _time(stored.next_run_at),
+    }
+
+
+def capacity_document(report: CapacityReport) -> Document:
+    """Describe a capacity report. Observed times and reserved amounts stay apart."""
+    return {
+        "window_starts_at": _time(report.window_starts_at),
+        "window_ends_at": _time(report.window_ends_at),
+        "attempts": report.attempts,
+        "history_rows": report.history_rows,
+        "history_cut": report.history_cut,
+        "waiting_cut": report.waiting_cut,
+        "kinds": [_kind_document(kind) for kind in report.kinds],
+        "workers": [_worker_seen_document(worker) for worker in report.workers],
+        "waiting": report.waiting,
+        "oldest_wait_seconds": report.oldest_wait_seconds,
+        "oldest_wait_lane": report.oldest_wait_lane,
+        "oldest_wait_kind": report.oldest_wait_kind,
+        "bottleneck": report.bottleneck,
+        "refused": report.refused,
+        "suggestion": {
+            "jobs_at_once": report.suggestion.jobs_at_once,
+            "cpu_millicores": report.suggestion.cpu_millicores,
+            "memory_mib": report.suggestion.memory_mib,
+            "role_split": report.suggestion.role_split,
+            "assumptions": list(report.suggestion.assumptions),
+            "too_few": report.suggestion.too_few,
+        },
+        "asked": asdict(report.asked),
+    }
+
+
+def _kind_document(kind: KindSeen) -> Document:
+    return {
+        "kind": kind.kind,
+        "lane": kind.lane,
+        "attempts": kind.attempts,
+        "per_minute": kind.per_minute,
+        "running": _time_seen(kind.running),
+        "waiting": None if kind.waiting is None else _time_seen(kind.waiting),
+        "reserved": asdict(kind.reserved),
+        "cpu": "not measured" if not kind.compute else None,
+        "child_cpu": None if kind.child_cpu is None else _time_seen(kind.child_cpu),
+        "child_memory_mib": kind.child_memory_mib,
+        "too_few": kind.too_few,
+    }
+
+
+def _time_seen(seen: TimeSeen) -> Document:
+    return {
+        "attempts": seen.attempts,
+        "shortest": seen.shortest,
+        "longest": seen.longest,
+        "typical": seen.typical,
+    }
+
+
+def _worker_seen_document(worker: WorkerSeen) -> Document:
+    connections = None if worker.connections is None else asdict(worker.connections)
+    if connections is not None:
+        connections = {
+            **connections,
+            "left": worker.connections.size - worker.connections.in_use
+            if worker.connections
+            else 0,
+        }
+    return {
+        "name": worker.name,
+        "health": worker.health,
+        "mode": worker.mode.value,
+        "used": asdict(worker.used),
+        "total": asdict(worker.total),
+        "left": asdict(worker.left),
+        "peak_used": None if worker.peak_used is None else asdict(worker.peak_used),
+        "process_cpu_seconds": worker.process_cpu_seconds,
+        "process_memory_mib": worker.process_memory_mib,
+        "connections": connections,
+        "paused": worker.paused,
+        "counted_as_asked": worker.counted_as_asked,
     }
 
 

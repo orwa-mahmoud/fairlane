@@ -73,6 +73,10 @@ class Done:
     traceback: str = ""
     grown_mib: int = 0
     """How far the child's peak memory rose above what it needed to start."""
+    cpu_seconds: float = 0.0
+    """CPU time of this job in the child, user and system together."""
+    memory_peak_mib: int = 0
+    """The highest memory the child process has needed so far."""
 
 
 type Message = Ready | Run | Call | Answer | Done | Progress

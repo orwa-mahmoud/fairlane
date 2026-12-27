@@ -4,6 +4,7 @@ import logging
 import os
 import socket
 import threading
+import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from inspect import iscoroutinefunction
@@ -24,6 +25,7 @@ from fairlane.domain.scheduling.ports import SchedulingPolicy
 from fairlane.domain.scheduling.resources import least
 from fairlane.errors import ConfigurationError
 from fairlane.infrastructure.execution.async_executor import AsyncExecutor
+from fairlane.infrastructure.execution.memory import peak_mib
 from fairlane.infrastructure.execution.process_executor import ProcessExecutor
 from fairlane.sdk.client import Client
 
@@ -117,6 +119,7 @@ class Worker:
                 name=self.name,
                 memory=memory,
                 executors=executors,
+                read_process=_process_use,
             )
 
         self._new_runner = new_runner
@@ -252,3 +255,8 @@ def _require_known(registry: JobRegistry, capacity: Capacity) -> None:
             f"These jobs do not say what they need: {', '.join(silent)}. "
             "A worker with CPU and memory needs cpu_millicores and memory_mib on every job."
         )
+
+
+def _process_use() -> tuple[float, int]:
+    """Return the worker process's CPU time and its peak memory."""
+    return time.process_time(), peak_mib()

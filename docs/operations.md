@@ -71,6 +71,41 @@ fairlane explain JOB_ID --tenant acme
 `fairlane workers` lists workers with their mode, their load and the numbers of their lanes. The load is
 in jobs, or in CPU and memory, whichever the worker counts. `lost` means that a worker stopped reporting.
 
+## Choose the size of a worker
+
+```sh
+fairlane capacity
+fairlane capacity --jobs-at-once 8
+fairlane capacity --cpu-millicores 2000 --memory-mib 4096
+fairlane capacity --record demand.json
+fairlane capacity --replay demand.json
+```
+
+The command is read-only. It never changes a worker. For each kind of job, at most 100 of them and
+the rest as `other`, and for each lane, it shows the window, how many attempts it saw, running time,
+waiting time and attempts a minute. What was observed stands beside what a job reserves. The two are
+never mixed.
+
+A calculation job also shows the CPU time and the highest memory of its child process, since the
+worker started. An async job runs on the worker, so the CPU of one such job is not measured. The
+worker process itself is measured.
+
+Each worker shows how full it is, what is left, its peak, its process CPU and memory, and its database
+connections. Then the report names what limits the queue now, and suggests both ways to set up a
+worker: a number of jobs, or CPU and memory. Each assumption is written out. When jobs reserved no
+CPU, the report does not invent a CPU size.
+
+Fewer than 20 attempts of a kind are too little seen: the report gives a range, not a typical time
+and not a single size from those attempts. `--jobs-at-once`, or `--cpu-millicores` with
+`--memory-mib`, asks what that size would do. A size in which a seen job can never fit is refused
+and names the job. Asking for the other way to set up a worker says that the workers now count a
+different resource.
+
+`--record` writes the kinds, lanes and times of ended attempts. `--replay` answers from that file
+with no database. The file holds no tenant, job id or payload.
+
+In code, `await client.capacity()` returns the same report.
+
 The job of a lost worker counts as `running` until another worker takes it over. The admin page and
 `fairlane list` show it as "worker lost", and `worker_lost_at` in its JSON says since when.
 

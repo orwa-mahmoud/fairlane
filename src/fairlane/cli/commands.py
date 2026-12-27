@@ -22,8 +22,10 @@ from fairlane.domain.schedules.entities import StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence, preview
 from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.errors import ConfigurationError, JobNotFoundError, StaleJobError
+from fairlane.sdk.capacity import replay_capacity
 from fairlane.sdk.client import Client
 from fairlane.sdk.documents import (
+    capacity_document,
     data_document,
     explanation_document,
     history_document,
@@ -311,6 +313,29 @@ async def run_schedule(client: Client, arguments: Namespace) -> Answer:
 async def delete_schedule(client: Client, arguments: Namespace) -> Answer:
     await client.delete_schedule(arguments.name, tenant=arguments.tenant)
     return Answer({"deleted": arguments.name}, f"Deleted {arguments.name}.")
+
+
+async def capacity(client: Client, arguments: Namespace) -> Answer:
+    """Report observed demand and a size for a worker. Nothing is changed."""
+    report = await client.capacity(
+        window_seconds=arguments.hours * 3600,
+        jobs_at_once=arguments.jobs_at_once,
+        cpu_millicores=arguments.cpu_millicores,
+        memory_mib=arguments.memory_mib,
+        record=None if arguments.record is None else Path(arguments.record),
+    )
+    return Answer(capacity_document(report), output.capacity_text(report))
+
+
+def replay_capacity_command(arguments: Namespace) -> Answer:
+    """Advise from a record file. This needs no database."""
+    report = replay_capacity(
+        Path(arguments.replay),
+        jobs_at_once=arguments.jobs_at_once,
+        cpu_millicores=arguments.cpu_millicores,
+        memory_mib=arguments.memory_mib,
+    )
+    return Answer(capacity_document(report), output.capacity_text(report))
 
 
 async def list_workers(client: Client, _: Namespace) -> Answer:

@@ -6,6 +6,7 @@ from typing import Final
 
 from fairlane.domain.scheduling.capacity import Capacity, LaneRoom, Mode
 from fairlane.domain.scheduling.resources import Dimension, Resources
+from fairlane.domain.scheduling.sizing import CapacityReport, KindSeen, TimeSeen, WorkerSeen
 from fairlane.domain.workers import WorkerReport
 from fairlane.sdk.documents import Document
 
@@ -51,6 +52,147 @@ def table(documents: Sequence[Document], columns: Sequence[str]) -> str:
         "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
         for row in rows
     )
+
+
+def capacity_text(report: CapacityReport) -> str:
+    """Say what was observed, what limits the queue, and a size for a worker."""
+    lines = [
+        (
+            f"Window: {report.window_starts_at.isoformat()} to "
+            f"{report.window_ends_at.isoformat()}. "
+            f"{report.attempts} attempts in {report.history_rows} history rows."
+        )
+    ]
+    if report.history_cut:
+        lines.append(
+            "The history was cut at the row limit. Older attempts in the window are left out."
+        )
+    if report.waiting_cut:
+        lines.append("The waiting list was cut at the row limit. Later jobs are left out.")
+    lines.append("")
+    lines.append("Kinds and lanes. Observed times first. What a job reserves stands beside them.")
+    if not report.kinds:
+        lines.append("  Nothing ended in this window.")
+    for kind in report.kinds:
+        lines.extend(_kind_lines(kind))
+    lines.append("")
+    lines.append("Workers")
+    if not report.workers:
+        lines.append("  No worker is listed.")
+    for worker in report.workers:
+        lines.extend(_worker_lines(worker))
+    lines.append("")
+    lines.append(_queue_line(report))
+    lines.append("")
+    lines.append(f"What limits the queue: {report.bottleneck}")
+    lines.append("")
+    lines.extend(_suggestion_lines(report))
+    return "\n".join(lines)
+
+
+def _kind_lines(kind: KindSeen) -> list[str]:
+    head = (
+        f"  {kind.kind}  lane {kind.lane}  {kind.attempts} attempts, {kind.per_minute:.1f} a minute"
+    )
+    if kind.too_few:
+        head += "  too little seen"
+    lines = [head, f"          running {_time_text(kind.running)}"]
+    if kind.waiting is not None:
+        lines.append(f"          waiting {_time_text(kind.waiting)}")
+    if kind.compute:
+        cpu = "not measured" if kind.child_cpu is None else _time_text(kind.child_cpu)
+        memory = "not measured" if kind.child_memory_mib is None else f"{kind.child_memory_mib} MiB"
+        lines.append(f"          child CPU {cpu}. child memory peak {memory}")
+    else:
+        lines.append("          CPU of one job: not measured (the job runs on the worker)")
+    reserved = kind.reserved
+    lines.append(
+        f"          reserved: {reserved.cpu_millicores} millicores, {reserved.memory_mib} MiB"
+    )
+    return lines
+
+
+def _time_text(seen: TimeSeen) -> str:
+    if seen.typical is None:
+        return f"{seen.shortest:.2f} s to {seen.longest:.2f} s"
+    return f"{seen.typical:.2f} s typical, {seen.longest:.2f} s longest"
+
+
+def _worker_lines(worker: WorkerSeen) -> list[str]:
+    if worker.mode is Mode.FIFO:
+        load = f"{worker.used.tasks} of {worker.total.tasks} jobs, {worker.left.tasks} left"
+    else:
+        load = (
+            f"{worker.used.cpu_millicores} of {worker.total.cpu_millicores} millicores, "
+            f"{worker.used.memory_mib} of {worker.total.memory_mib} MiB, "
+            f"left {worker.left.cpu_millicores} millicores, {worker.left.memory_mib} MiB"
+        )
+    counted = "" if worker.counted_as_asked else "  asked size counts a different resource"
+    lines = [f"  {worker.name}  {worker.health}  {load}{counted}"]
+    peak = worker.peak_used
+    if peak is not None:
+        lines.append(
+            f"          peak held: {peak.tasks} jobs, {peak.cpu_millicores} millicores, "
+            f"{peak.memory_mib} MiB"
+        )
+    cpu = (
+        "not reported"
+        if worker.process_cpu_seconds is None
+        else f"{worker.process_cpu_seconds:.1f} s"
+    )
+    memory = (
+        "not reported" if worker.process_memory_mib is None else f"{worker.process_memory_mib} MiB"
+    )
+    lines.append(f"          process CPU {cpu}, process memory peak {memory}")
+    if worker.connections is None:
+        lines.append("          connections: not reported")
+    else:
+        left = worker.connections.size - worker.connections.in_use
+        lines.append(
+            f"          connections {worker.connections.in_use} of {worker.connections.size} "
+            f"in use, {worker.connections.waiting} waiting, {left} left"
+        )
+    if worker.paused:
+        lines.append("          paused: too much memory is really in use")
+    return lines
+
+
+def _queue_line(report: CapacityReport) -> str:
+    if report.waiting == 0:
+        return "Queue now: no job is waiting."
+    oldest = (
+        ""
+        if report.oldest_wait_seconds is None
+        else (
+            f" Oldest wait {report.oldest_wait_seconds:.1f} s, "
+            f"lane {report.oldest_wait_lane}, kind {report.oldest_wait_kind}."
+        )
+    )
+    return f"Queue now: {report.waiting} jobs waiting.{oldest}"
+
+
+def _weighted_suggestion(cpu: int | None, memory: int | None) -> str:
+    if cpu is None and memory is None:
+        return "  CPU and memory: not suggested. Jobs reserved none, and async CPU is not measured."
+    if cpu is None:
+        return f"  CPU and memory: CPU not suggested. Memory {memory} MiB from observed peaks."
+    return f"  CPU and memory: {cpu} millicores, {memory} MiB"
+
+
+def _suggestion_lines(report: CapacityReport) -> list[str]:
+    suggestion = report.suggestion
+    lines = ["Suggested size. Assumptions:"]
+    lines.extend(f"  - {assumption}" for assumption in suggestion.assumptions)
+    if suggestion.too_few:
+        lines.append("Too little seen for a single size. The ranges above are what was observed.")
+    else:
+        lines.append(f"  Count jobs: jobs_at_once {suggestion.jobs_at_once}")
+        lines.append(_weighted_suggestion(suggestion.cpu_millicores, suggestion.memory_mib))
+    if suggestion.role_split:
+        lines.append(f"  Role split: {suggestion.role_split}")
+    lines.append("Ask what if: --jobs-at-once N, or --cpu-millicores N --memory-mib N.")
+    lines.append("Nothing on any worker is changed.")
+    return lines
 
 
 def load_text(report: WorkerReport) -> str:

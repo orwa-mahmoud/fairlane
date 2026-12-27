@@ -272,6 +272,28 @@ class JobPage:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class EndedAttempt:
+    """One ended attempt, with the kind and lane of its job and nothing of its tenant."""
+
+    kind: str
+    lane: str
+    started_at: datetime
+    ended_at: datetime
+    due_at: datetime
+    demand: Resources
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DueJob:
+    """One job whose time has come and that no worker has started."""
+
+    kind: str
+    lane: str
+    due_at: datetime
+    demand: Resources
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class PoolUsage:
     """How busy this process's database connections are."""
 
@@ -359,6 +381,21 @@ class JobStore(
 
         Each number stops at ``stop_at``.
         """
+        ...
+
+    async def clock_now(self) -> datetime:
+        """Return the database's time, which job times are compared with."""
+        ...
+
+    async def ended_attempts(self, *, since: datetime, limit: int) -> Sequence[EndedAttempt]:
+        """Read ended attempts since ``since``, newest first, at most ``limit`` of them.
+
+        Each row names the kind and the lane. It holds no tenant, job id or payload.
+        """
+        ...
+
+    async def due_waiting(self, *, limit: int) -> Sequence[DueJob]:
+        """Read jobs whose time has come and that still wait, oldest first, at most ``limit``."""
         ...
 
     async def blocker(self, job: Job) -> Job | None:
