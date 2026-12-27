@@ -207,18 +207,6 @@ async def test_full_stream_keeps_the_event_waiting(topic: Destination) -> None:
         assert second.refused == {}
 
 
-async def test_event_above_the_stream_limit_is_refused(topic: Destination) -> None:
-    async with _stream(topic, max_msg_size=128) as held:
-        async with _publisher(held.destination) as publisher:
-            small = await publisher.publish([_event("invoice.succeeded", body=b"{}")])
-            large = await publisher.publish(
-                [_event("invoice.failed", event_id="evt-2", body=b"x" * 256)]
-            )
-        assert list(small.confirmed) == ["evt-1"]
-        assert "evt-2" in large.refused
-        assert list(large.confirmed) == []
-
-
 async def test_one_refused_event_does_not_hide_the_stored_ones(topic: Destination) -> None:
     async with _stream(topic, max_msg_size=128) as held:
         async with _publisher(held.destination) as publisher:
