@@ -7,7 +7,6 @@ and events. This page is only what is special about NATS.
 Install the extra: `pip install 'fairlane[nats]'`. JetStream must be enabled on the server
 (`nats-server -js`). Fairlane does not create a stream.
 
-A small program is in `examples/nats.py`. Put a message on the orders subject, then run it.
 
 ## Connect
 
@@ -29,14 +28,14 @@ The connection does not reconnect by itself. After an outage the next call opens
 A stream for messages in, and a durable pull consumer with explicit acknowledgement:
 
 ```sh
-nats stream add ORDERS --subjects "orders.>" --storage file --retention limits --max-age 7d --defaults
-nats consumer add ORDERS fairlane --pull --ack explicit --deliver all --filter "orders.>" --defaults
+nats stream add orders --subjects "orders.>" --storage file --retention limits --max-age 7d --defaults
+nats consumer add orders fairlane --pull --ack explicit --deliver all --filter "orders.>" --defaults
 ```
 
 A stream for events out. Cover every subject the prefix can publish:
 
 ```sh
-nats stream add JOBS --subjects "jobs.>" --storage file --retention limits --max-age 7d --defaults
+nats stream add jobs --subjects "jobs.>" --storage file --retention limits --max-age 7d --defaults
 ```
 
 ```python
@@ -44,7 +43,7 @@ Intake(
     name="orders",
     queue=JetStreamConsumer(
         server=server,
-        stream="ORDERS",
+        stream="orders",
         name="fairlane",
         create_for=["orders.>"],
     ),
@@ -62,6 +61,18 @@ one without explicit acknowledgement, stops the bridge.
 Each event goes to `<prefix>.<event name>`, such as `jobs.invoice.succeeded`. The name of the event
 must be a NATS subject: letters, digits, dots, dashes and underscores, without spaces, `*` or `>`.
 
+## Try it
+
+[examples/jetstream.py](../examples/jetstream.py) turns a paid order into a job and publishes how it ended. With both streams
+there, send an order and run it:
+
+```sh
+nats publish orders.paid '{"fairlane": 1, "source": "shop", "id": "4711", "event": "order.paid", "schema": 1, "tenant": "acme", "data": {"number": 4711}}'
+export NATS_URL=nats://localhost:4222
+python examples/jetstream.py
+nats stream get jobs 1
+```
+
 ## Rights
 
 Permissions are subjects. A JetStream publish or API call is a request, so the user also needs
@@ -69,11 +80,11 @@ subscribe on `_INBOX.>`.
 
 **Messages in.** Publish:
 
-- `$JS.API.CONSUMER.INFO.ORDERS.fairlane`
-- `$JS.API.CONSUMER.MSG.NEXT.ORDERS.fairlane`
-- `$JS.ACK.ORDERS.fairlane.>`
-- with `create_for=["orders.>"]`: `$JS.API.CONSUMER.CREATE.ORDERS.fairlane.orders.>`
-- with more than one subject in `create_for`: `$JS.API.CONSUMER.CREATE.ORDERS.fairlane`
+- `$JS.API.CONSUMER.INFO.orders.fairlane`
+- `$JS.API.CONSUMER.MSG.NEXT.orders.fairlane`
+- `$JS.ACK.orders.fairlane.>`
+- with `create_for=["orders.>"]`: `$JS.API.CONSUMER.CREATE.orders.fairlane.orders.>`
+- with more than one subject in `create_for`: `$JS.API.CONSUMER.CREATE.orders.fairlane`
 
 Subscribe: `_INBOX.>`.
 
@@ -116,8 +127,8 @@ brokers](brokers.md#messages-that-do-not-become-a-job) describes.
 ## Watch
 
 ```sh
-nats stream info ORDERS
-nats consumer info ORDERS fairlane
+nats stream info orders
+nats consumer info orders fairlane
 curl -s http://127.0.0.1:8222/jsz
 nats subscribe '$JS.EVENT.ADVISORY.>'
 ```

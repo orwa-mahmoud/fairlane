@@ -2,10 +2,8 @@
 
 import asyncio
 import os
-import subprocess
 import sys
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -181,65 +179,24 @@ async def test_replay_after_retention_keeps_stored_jobs_and_loses_the_rest(
             await delete_stream(nats, stream)
 
 
-@asynccontextmanager
-async def _example_streams(url: str) -> AsyncIterator[dict[str, str]]:
-    token = uuid4().hex
-    names = {
-        "NATS_URL": url,
-        "NATS_ORDERS_STREAM": f"ORDERS{token}",
-        "NATS_JOBS_STREAM": f"JOBS{token}",
-        "NATS_CONSUMER": f"fairlane{token}",
-        "NATS_ORDERS_SUBJECT": f"orders{token}.paid",
-        "NATS_ORDERS_FILTER": f"orders{token}.>",
-        "NATS_JOBS_PREFIX": f"jobs{token}",
-    }
-    async with connected(url) as nats:
-        await add_stream(
-            nats,
-            names["NATS_ORDERS_STREAM"],
-            [f"orders{token}.>"],
-        )
-        await add_stream(
-            nats,
-            names["NATS_JOBS_STREAM"],
-            [f"{names['NATS_JOBS_PREFIX']}.>"],
-        )
-        try:
-            yield names
-        finally:
-            await delete_stream(nats, names["NATS_ORDERS_STREAM"])
-            await delete_stream(nats, names["NATS_JOBS_STREAM"])
-
-
 async def test_example_runs_the_whole_way(tmp_path: Path) -> None:
     url = os.environ["FAIRLANE_TEST_NATS_URL"]
-    async with _example_streams(url) as names:
-        paid = Envelope(
-            source="shop",
-            id="4711",
-            event="order.paid",
-            tenant="acme",
-            data={"number": 4711},
-        )
-        async with connected(url) as nats:
-            await nats.jetstream().publish(names["NATS_ORDERS_SUBJECT"], paid.to_json())
-            clean = {
-                key: value
-                for key, value in os.environ.items()
-                if not key.startswith("FAIRLANE_TEST_")
-            }
-            process = await asyncio.to_thread(
-                subprocess.run,
-                [sys.executable, str(ROOT / "examples" / "nats.py"), str(tmp_path / "nats.db")],
+    orders, told = f"orders{uuid4().hex}", f"jobs{uuid4().hex}"
+    async with connected(url) as nats:
+        await add_stream(nats, orders, [f"{orders}.>"])
+        await add_stream(nats, told, [f"{told}.>"])
+        try:
+            await nats.jetstream().publish(f"{orders}.paid", _paid(4711).to_json())
+            example = await asyncio.create_subprocess_exec(
+                sys.executable,
+                str(ROOT / "examples" / "jetstream.py"),
                 cwd=tmp_path,
-                env=clean | names,
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
+                env=os.environ | {"NATS_URL": url, "ORDERS": orders, "JOBS": told},
             )
-        assert process.returncode == 0, process.stderr
-        async with connected(url) as nats:
-            stored_events = await bodies(nats, names["NATS_JOBS_STREAM"])
-        assert stored_events
-        assert "invoice.succeeded" in process.stdout
+            async with asyncio.timeout(30):
+                assert await example.wait() == 0
+            (outcome,) = await bodies(nats, told)
+        finally:
+            await delete_stream(nats, orders)
+            await delete_stream(nats, told)
+    assert Envelope.from_json(outcome).event == "invoice.succeeded"
