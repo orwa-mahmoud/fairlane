@@ -1,6 +1,6 @@
 """Take paid orders from Amazon SQS as jobs, and tell another queue how each job ended.
 
-The queues must already exist. docs/sqs.md has the rights and the limits.
+docs/sqs.md shows how to create the two queues and send an order.
 
 export AWS_REGION=eu-west-1 ORDERS_URL=https://... JOBS_URL=https://...
 python examples/sqs.py

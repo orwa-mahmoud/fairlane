@@ -3,13 +3,12 @@
 import asyncio
 import json
 import os
-import subprocess
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from uuid import uuid4
+from typing import Any, cast
 
 from fairlane import (
     ALL,
@@ -31,10 +30,10 @@ from support.bridges import carrying, stored
 from support.brokers import DestinationUnderTest, QueueUnderTest
 from support.brokers.sqs.incoming import opened as opened_queue
 from support.brokers.sqs.outgoing import opened as opened_destination
-from support.brokers.sqs.server import REGION, create_queue, credentials, delete_queue
+from support.brokers.sqs.server import CREDENTIALS, REGION
 from support.workers import finished, running, until
 
-ROOT = Path(__file__).parents[3]
+EXAMPLE = Path(__file__).parents[3] / "examples" / "sqs.py"
 jobs = JobRegistry()
 
 
@@ -66,10 +65,6 @@ def _intake(queue: Queue) -> Intake:
 
 def _bridge(incoming: Queue, outgoing: Destination) -> Bridge:
     return Bridge(source="billing", intakes=[_intake(incoming)], publish_to=outgoing)
-
-
-async def _events_sent(client: Client) -> bool:
-    return not await client.events(tenant=ALL, state=EventState.WAITING)
 
 
 @asynccontextmanager
@@ -142,140 +137,90 @@ async def test_jobs_run_on_while_sqs_is_away_and_events_keep_the_order_of_each_k
         assert seen["account-b"] == [2]
 
 
-async def test_an_unconfirmed_message_comes_back_from_the_dead_letter_queue_once(
-    client: Client,
-) -> None:
+async def test_a_message_from_the_dead_letter_queue_makes_one_job(client: Client) -> None:
     url = os.environ["FAIRLANE_TEST_SQS_URL"]
-    suffix = uuid4().hex
-    with credentials():
-        async with connect(Sqs(region=REGION, endpoint=url)) as sqs:
-            dead = await create_queue(url, fifo=False)
-            dead_arn = (await sqs.get_queue_attributes(QueueUrl=dead, AttributeNames=["QueueArn"]))[
-                "Attributes"
-            ]["QueueArn"]
-            created = await sqs.create_queue(
-                QueueName=f"fairlane-{suffix}",
-                Attributes={
-                    "VisibilityTimeout": "1",
-                    "RedrivePolicy": json.dumps(
-                        {"deadLetterTargetArn": dead_arn, "maxReceiveCount": "1"}
-                    ),
-                },
-            )
-            source = created["QueueUrl"]
-            try:
-                await sqs.send_message(QueueUrl=source, MessageBody=_paid(9).to_json().decode())
-                first = await sqs.receive_message(
-                    QueueUrl=source, WaitTimeSeconds=2, VisibilityTimeout=1
-                )
-                assert first.get("Messages")
-
-                async def on_dead_letter() -> bool:
-                    held = await sqs.receive_message(
-                        QueueUrl=dead, WaitTimeSeconds=1, VisibilityTimeout=5
-                    )
-                    if held.get("Messages"):
-                        await sqs.change_message_visibility(
-                            QueueUrl=dead,
-                            ReceiptHandle=held["Messages"][0]["ReceiptHandle"],
-                            VisibilityTimeout=0,
-                        )
-                        return True
-                    await sqs.receive_message(
-                        QueueUrl=source, WaitTimeSeconds=1, VisibilityTimeout=1
-                    )
-                    return False
-
-                await until(on_dead_letter)
-                await sqs.start_message_move_task(SourceArn=dead_arn)
-
-                async def moved() -> bool:
-                    attributes = await sqs.get_queue_attributes(
-                        QueueUrl=source, AttributeNames=["ApproximateNumberOfMessages"]
-                    )
-                    return int(attributes["Attributes"]["ApproximateNumberOfMessages"]) >= 1
-
-                await until(moved)
-                incoming = SqsQueue(service=Sqs(region=REGION, endpoint=url), url=source)
-                bridge = Bridge(intakes=[_intake(incoming)])
-                async with carrying(client, bridge), running(client, jobs):
-
-                    async def gone() -> bool:
-                        attributes = await sqs.get_queue_attributes(
-                            QueueUrl=source,
-                            AttributeNames=[
-                                "ApproximateNumberOfMessages",
-                                "ApproximateNumberOfMessagesNotVisible",
-                            ],
-                        )
-                        waiting = int(attributes["Attributes"]["ApproximateNumberOfMessages"])
-                        lent = int(
-                            attributes["Attributes"]["ApproximateNumberOfMessagesNotVisible"]
-                        )
-                        return waiting + lent == 0 and len(await stored(client)) == 1
-
-                    await until(gone)
-                assert len(await stored(client)) == 1
-            finally:
-                await delete_queue(url, source)
-                await delete_queue(url, dead)
+    async with (
+        opened_queue(url, fifo=False) as orders,
+        opened_queue(url, fifo=False) as dead,
+        connect(Sqs(region=REGION, endpoint=url)) as sqs,
+    ):
+        await _let_messages_come_once(sqs, orders, dead)
+        await orders.send(_paid(9))
+        assert len(await _receive(sqs, orders)) == 1  # By a consumer that crashes then.
+        await until(lambda: _moved_to(sqs, dead, from_queue=orders))
+        await sqs.start_message_move_task(
+            SourceArn=await _arn(sqs, dead), DestinationArn=await _arn(sqs, orders)
+        )
+        async with carrying(client, Bridge(intakes=[_intake(orders.queue)])):
+            await until(lambda: _stored_and_confirmed(client, orders))
+    (job,) = await stored(client)
+    assert job.submission.idempotency_key == "shop/order-9"
 
 
-def test_the_example_runs_the_whole_way(tmp_path: Path) -> None:
+async def test_the_example_runs_the_whole_way(tmp_path: Path) -> None:
     url = os.environ["FAIRLANE_TEST_SQS_URL"]
     paid = Envelope(
-        source="shop",
-        id="4711",
-        event="order.paid",
-        tenant="acme",
-        data={"number": 4711},
+        source="shop", id="4711", event="order.paid", tenant="acme", data={"number": 4711}
     )
-
-    async def prepare() -> tuple[str, str]:
-        with credentials():
-            incoming = await create_queue(url, fifo=False)
-            outgoing = await create_queue(url, fifo=False)
-            async with connect(Sqs(region=REGION, endpoint=url)) as sqs:
-                await sqs.send_message(QueueUrl=incoming, MessageBody=paid.to_json().decode())
-            return incoming, outgoing
-
-    incoming, outgoing = asyncio.run(prepare())
-    try:
-        subprocess.run(
-            [sys.executable, str(ROOT / "examples" / "sqs.py"), str(tmp_path / "sqs.sqlite3")],
+    async with (
+        opened_queue(url, fifo=False) as orders,
+        opened_destination(url, fifo=False) as told,
+    ):
+        assert isinstance(orders.queue, SqsQueue)
+        assert isinstance(told.destination, SqsQueue)
+        await orders.send(paid)
+        example = await asyncio.create_subprocess_exec(
+            sys.executable,
+            str(EXAMPLE),
             cwd=tmp_path,
             env=os.environ
+            | CREDENTIALS
             | {
                 "AWS_REGION": REGION,
                 "AWS_ENDPOINT_URL": url,
-                "ORDERS_URL": incoming,
-                "JOBS_URL": outgoing,
-                "AWS_ACCESS_KEY_ID": "fairlane",
-                "AWS_SECRET_ACCESS_KEY": "fairlane",
-                "AWS_DEFAULT_REGION": REGION,
+                "ORDERS_URL": orders.queue.url,
+                "JOBS_URL": told.destination.url,
             },
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=60,
         )
-        body = asyncio.run(_one_body(url, outgoing))
-        assert Envelope.from_json(body).event == "invoice.succeeded"
-    finally:
-        asyncio.run(_drop(url, incoming, outgoing))
+        async with asyncio.timeout(30):
+            assert await example.wait() == 0
+        (outcome,) = await told.arrived()
+    assert Envelope.from_json(outcome).event == "invoice.succeeded"
 
 
-async def _one_body(url: str, queue: str) -> bytes:
-    with credentials():
-        async with connect(Sqs(region=REGION, endpoint=url)) as sqs:
-            answer = await sqs.receive_message(
-                QueueUrl=queue, MaxNumberOfMessages=1, WaitTimeSeconds=5
-            )
-            (message,) = answer["Messages"]
-            await sqs.delete_message(QueueUrl=queue, ReceiptHandle=message["ReceiptHandle"])
-            return str(message["Body"]).encode()
+async def _events_sent(client: Client) -> bool:
+    return not await client.events(tenant=ALL, state=EventState.WAITING)
 
 
-async def _drop(url: str, incoming: str, outgoing: str) -> None:
-    await delete_queue(url, incoming)
-    await delete_queue(url, outgoing)
+async def _stored_and_confirmed(client: Client, orders: QueueUnderTest) -> bool:
+    return len(await stored(client)) == 1 and await orders.unconfirmed() == 0
+
+
+async def _let_messages_come_once(sqs: Any, queue: QueueUnderTest, dead: QueueUnderTest) -> None:
+    """Move a message to ``dead`` once it was received and not confirmed."""
+    policy = {"deadLetterTargetArn": await _arn(sqs, dead), "maxReceiveCount": "1"}
+    await sqs.set_queue_attributes(
+        QueueUrl=_url(queue), Attributes={"RedrivePolicy": json.dumps(policy)}
+    )
+
+
+async def _receive(sqs: Any, queue: QueueUnderTest) -> Sequence[Any]:
+    """Look at a message for a second without confirming it."""
+    answer = await sqs.receive_message(QueueUrl=_url(queue), VisibilityTimeout=1)
+    return cast("Sequence[Any]", answer.get("Messages", []))
+
+
+async def _moved_to(sqs: Any, dead: QueueUnderTest, *, from_queue: QueueUnderTest) -> bool:
+    # SQS moves a message when a consumer asks for it once more.
+    assert not await _receive(sqs, from_queue)
+    return await dead.unconfirmed() == 1
+
+
+async def _arn(sqs: Any, queue: QueueUnderTest) -> str:
+    answer = await sqs.get_queue_attributes(QueueUrl=_url(queue), AttributeNames=["QueueArn"])
+    return str(answer["Attributes"]["QueueArn"])
+
+
+def _url(queue: QueueUnderTest) -> str:
+    assert isinstance(queue.queue, SqsQueue)
+    return queue.queue.url

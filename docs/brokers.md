@@ -16,8 +16,9 @@ database until it is back.
 | Amazon SQS | `fairlane[sqs]` | `SqsQueue` | `SqsQueue` |
 | NATS JetStream | `fairlane[nats]` | `JetStreamConsumer` | `JetStreamSubject` |
 
-All of them come from `fairlane.brokers`. [RabbitMQ](rabbitmq.md) and [NATS JetStream](nats.md)
-have the rights and the limits of those brokers.
+All of them come from `fairlane.brokers`. Each has a guide with a program to try, the rights it needs and
+its limits: [RabbitMQ](rabbitmq.md), [Apache Kafka](kafka.md), [Amazon SQS](sqs.md) and
+[NATS JetStream](nats.md).
 
 ## A first bridge
 
