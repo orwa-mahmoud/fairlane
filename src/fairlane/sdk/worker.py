@@ -4,17 +4,17 @@ import logging
 import os
 import socket
 import threading
-import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from inspect import iscoroutinefunction
-from typing import TYPE_CHECKING, Final
+from typing import Final
 from uuid import uuid4
 
 from fairlane._starting import end_starting_child
 from fairlane.application.own_order import Pick
 from fairlane.application.wakeup import WakeSignal
 from fairlane.application.worker import WorkerOptions, WorkerRunner
+from fairlane.bootstrap.execution import open_executors, process_use
 from fairlane.bootstrap.server import fit_to_server, watch_memory
 from fairlane.configuration.settings import Settings, unknown_variables_warning
 from fairlane.domain.events import Observer
@@ -24,13 +24,7 @@ from fairlane.domain.scheduling.capacity import Capacity, Mode
 from fairlane.domain.scheduling.ports import SchedulingPolicy
 from fairlane.domain.scheduling.resources import least
 from fairlane.errors import ConfigurationError
-from fairlane.infrastructure.execution.async_executor import AsyncExecutor
-from fairlane.infrastructure.execution.memory import peak_mib
-from fairlane.infrastructure.execution.process_executor import ProcessExecutor
 from fairlane.sdk.client import Client
-
-if TYPE_CHECKING:
-    from fairlane.application.execute import Executor
 
 logger = logging.getLogger("fairlane.worker")
 
@@ -87,13 +81,9 @@ class Worker:
             )
         self._processes = self._most_processes(registry)
         self._without_handler = [f"{o.kind} version {o.version}" for o in registry.without_handler]
-        executors: dict[Profile, Executor] = {
-            Profile.IO: AsyncExecutor(max_result_bytes=chosen.max_payload_bytes)
-        }
-        if self._processes:
-            executors[Profile.COMPUTE] = ProcessExecutor(
-                registry, slots=self._processes, max_message_bytes=chosen.max_payload_bytes
-            )
+        executors = open_executors(
+            registry, processes=self._processes, max_payload_bytes=chosen.max_payload_bytes
+        )
         options = WorkerOptions(
             lease_seconds=chosen.lease_seconds,
             poll_seconds=chosen.poll_seconds,
@@ -119,7 +109,7 @@ class Worker:
                 name=self.name,
                 memory=memory,
                 executors=executors,
-                read_process=_process_use,
+                read_process=process_use,
             )
 
         self._new_runner = new_runner
@@ -255,8 +245,3 @@ def _require_known(registry: JobRegistry, capacity: Capacity) -> None:
             f"These jobs do not say what they need: {', '.join(silent)}. "
             "A worker with CPU and memory needs cpu_millicores and memory_mib on every job."
         )
-
-
-def _process_use() -> tuple[float, int]:
-    """Return the worker process's CPU time and its peak memory."""
-    return time.process_time(), peak_mib()

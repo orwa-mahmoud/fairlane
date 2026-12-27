@@ -3,14 +3,13 @@
 import asyncio
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
 from enum import StrEnum
 from http import HTTPStatus
 from typing import Final
 
 from fairlane import _jitter
-from fairlane.application.changes import ChangeWatch
 from fairlane.domain.jobs.changes import JobChange
+from fairlane.sdk.client import Client
 from fairlane.ui.access import Whose
 from fairlane.ui.web import Receive, Send, until_disconnected
 
@@ -42,7 +41,6 @@ class Live(StrEnum):
     """The page loads when somebody refreshes it, or when your own code calls ``reload()``."""
 
 
-@dataclass(frozen=True, slots=True)
 class Stream:
     """An answer that stays open. It says only that something changed, never what.
 
@@ -50,8 +48,9 @@ class Stream:
     stream holds no database connection.
     """
 
-    watch: ChangeWatch
-    whose: Whose
+    def __init__(self, client: Client, whose: Whose) -> None:
+        self._watch = client.watch
+        self._whose = whose
 
     async def run(self, receive: Receive, send: Send) -> None:
         """Send messages until the page leaves or the time is up."""
@@ -68,7 +67,7 @@ class Stream:
                 "headers": [*_HEADERS],
             }
         )
-        with self.watch.listen(hear):
+        with self._watch.listen(hear):
             writing = asyncio.create_task(self._write(news, send))
             leaving = asyncio.create_task(until_disconnected(receive))
             try:
@@ -82,7 +81,7 @@ class Stream:
             raise ended
 
     def _shows(self, change: JobChange) -> bool:
-        return self.whose.includes(change.tenant, change.owner)
+        return self._whose.includes(change.tenant, change.owner)
 
     async def _write(self, news: asyncio.Event, send: Send) -> None:
         """Send one message for all changes since the last one, and signs of life in between."""
@@ -95,7 +94,7 @@ class Stream:
             except TimeoutError:
                 text = SIGN_OF_LIFE
             else:
-                if self.watch.ended:
+                if self._watch.ended:
                     break
                 news.clear()
                 text = CHANGED

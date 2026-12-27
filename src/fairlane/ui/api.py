@@ -131,7 +131,7 @@ async def follow_changes(call: Call) -> Stream:
     await call.access.require(Action.VIEW, whose)
     if call.live is not Live.SSE:
         raise RequestError(HTTPStatus.NOT_FOUND, 'This needs live="sse" where the API is mounted.')
-    return Stream(call.client.watch, whose)
+    return Stream(call.client, whose)
 
 
 async def list_jobs(call: Call) -> Document:
