@@ -7,7 +7,14 @@ from typing import ClassVar, Final
 
 from fairlane.domain.jobs.activity import PERIOD, PERIODS, Activity
 from fairlane.domain.jobs.entities import ALL, All, Job, JobState
-from fairlane.domain.jobs.ports import JOBS_ORDERED, JobPage, JobQuery, JobSort, PageQuery
+from fairlane.domain.jobs.ports import (
+    JOBS_ORDERED,
+    JOBS_SEARCHED_AT_ONCE,
+    JobPage,
+    JobQuery,
+    JobSort,
+    PageQuery,
+)
 from fairlane.infrastructure.persistence.schema import from_micros, to_micros
 from fairlane.infrastructure.persistence.sql_base import (
     Row,
@@ -20,9 +27,9 @@ from fairlane.infrastructure.persistence.sql_base import (
 )
 from fairlane.infrastructure.persistence.stored_jobs import stored_job
 
-JOBS_SEARCHED_AT_ONCE: Final = 50_000
 SEARCH_SECONDS: Final = 0.5
-"""How long one page looks for jobs that no index finds."""
+"""How long one numbered page looks for jobs that no index finds. A page counts and orders the
+queue, so it may spend longer than one interactive list request."""
 PLACES_AT_ONCE: Final = 16
 """How many places of the queue one statement looks at to find a time."""
 CLOCK_STEP_SECONDS: Final = 60.0

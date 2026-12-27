@@ -42,6 +42,8 @@ LARGEST_GROUP = 500
 """The most jobs that one claim or one settlement takes."""
 JOBS_ORDERED = 10_000
 """The most jobs that a list counts, orders and has pages for."""
+JOBS_SEARCHED_AT_ONCE = 50_000
+"""How many jobs one step of a search looks at, when no index finds the kind or the error."""
 
 
 def validate_limit(limit: int) -> None:
