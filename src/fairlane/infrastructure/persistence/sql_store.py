@@ -197,6 +197,8 @@ class SqlStore(
         return kept
 
     async def settle(self, endings: Sequence[tuple[Job, Settlement]]) -> Mapping[str, JobState]:
+        if not endings:
+            return {}
         for job, settlement in endings:
             require_transition(job.state, settlement.state)
         if _in_one_step(endings):

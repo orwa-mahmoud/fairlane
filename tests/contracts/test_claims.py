@@ -542,6 +542,10 @@ async def test_group_fills_each_tenants_limit_in_the_order_of_the_choice(store: 
     assert set(started) == {acme[3], *globex, *heavy}
 
 
+async def test_settling_no_attempts_returns_nothing(store: JobStore) -> None:
+    assert await store.settle([]) == {}
+
+
 async def test_lost_job_does_not_keep_its_group_from_being_settled(
     store: JobStore, other_store: JobStore, clock: ManualClock
 ) -> None:
