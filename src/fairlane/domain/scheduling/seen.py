@@ -28,7 +28,7 @@ RECORD_VERSION: Final = 1
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TimeSeen:
-    """A time that was observed. ``typical`` is None when too few attempts were seen."""
+    """A time that was observed. ``typical`` is None when the middle value is not known."""
 
     attempts: int
     """How many attempts were measured."""
@@ -39,7 +39,7 @@ class TimeSeen:
     average: float | None
     """The average in seconds, or None without attempts."""
     typical: float | None
-    """The middle one of all times in seconds, or None when fewer than 20 attempts were seen."""
+    """The middle one of all times in seconds, or None when that middle value was not kept."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -249,14 +249,12 @@ def _kind_seen(
 def _child_cpu(child: ComputeUse | None) -> TimeSeen | None:
     if child is None:
         return None
-    average = child.cpu_seconds / child.attempts
-    typical = None if child.attempts < FEW_ATTEMPTS else average
     return TimeSeen(
         attempts=child.attempts,
         shortest=child.cpu_shortest_seconds,
         longest=child.cpu_peak_seconds,
-        average=average,
-        typical=typical,
+        average=child.cpu_seconds / child.attempts,
+        typical=None,
     )
 
 
