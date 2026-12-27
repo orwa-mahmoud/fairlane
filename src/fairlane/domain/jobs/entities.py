@@ -18,6 +18,8 @@ MAX_PERCENT: Final = 100
 MAX_PROGRESS_LENGTH: Final = 200
 MAX_COUNT: Final = 2**31 - 1
 """The largest number that every database keeps in the column of a count."""
+DEFAULT_MAX_ATTEMPTS: Final = 3
+"""How often a job may be tried when nothing else is said."""
 
 _LANE_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 LANE_NAME_RULE: Final = (
@@ -164,7 +166,7 @@ class JobSubmission:
     """From -100 to 100. Higher goes first among the jobs of one tenant in a lane."""
     demand: Resources = field(default_factory=Resources)
     """The CPU and memory the job states. Zero means that it states none."""
-    max_attempts: int = 3
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS
     """How often the job may be tried before it counts as failed."""
     due_at: datetime | None = None
     """The earliest start. It must carry a time zone. None means now."""

@@ -8,7 +8,14 @@ from typing import Any, Concatenate, cast, overload
 from fairlane._numbers import is_positive
 from fairlane.domain.jobs.codec import Codec, type_hints
 from fairlane.domain.jobs.context import ComputeContext, JobContext
-from fairlane.domain.jobs.entities import JobSubmission, Lane, Profile, Publish, chosen
+from fairlane.domain.jobs.entities import (
+    DEFAULT_MAX_ATTEMPTS,
+    JobSubmission,
+    Lane,
+    Profile,
+    Publish,
+    chosen,
+)
 from fairlane.domain.jobs.operations import Access, Operation
 from fairlane.domain.jobs.policies import RetryPolicy
 from fairlane.domain.scheduling.capacity import Capacity
@@ -111,7 +118,7 @@ class JobRegistry:
         priority: int = 0,
         cpu_millicores: int | None = None,
         memory_mib: int | None = None,
-        max_attempts: int = 3,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         retry: RetryPolicy = DEFAULT_RETRY,
         timeout_seconds: float | None = None,
         publish: Publish | None = None,
@@ -149,7 +156,7 @@ class JobRegistry:
         priority: int = 0,
         cpu_millicores: int | None = None,
         memory_mib: int | None = None,
-        max_attempts: int = 3,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         retry: RetryPolicy = DEFAULT_RETRY,
         timeout_seconds: float | None = None,
         publish: Publish | None = None,
