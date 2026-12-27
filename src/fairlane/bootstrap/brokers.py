@@ -8,7 +8,7 @@ from fairlane.domain.bridges.brokers import (
     Queue,
 )
 from fairlane.errors import ConfigurationError
-from fairlane.infrastructure.brokers.jetstream.settings import JetStreamConsumer, JetStreamSubject
+from fairlane.infrastructure.brokers.kafka.settings import KafkaTopic
 from fairlane.infrastructure.brokers.memory.settings import MemoryQueue, MemoryTopic
 from fairlane.infrastructure.brokers.rabbitmq.settings import RabbitExchange, RabbitQueue
 from fairlane.infrastructure.brokers.sqs.settings import SqsQueue
@@ -42,21 +42,13 @@ def open_destination(destination: Destination) -> EventPublisher:
             from fairlane.infrastructure.brokers.memory.outgoing import MemoryPublisher
 
             return MemoryPublisher(destination)
-        case SqsQueue():
-            SQS_DRIVER.load()
-            from fairlane.infrastructure.brokers.sqs.outgoing import SqsPublisher
+        case KafkaTopic():
+            from fairlane.bootstrap.backends import KAFKA_DRIVER
 
-            return SqsPublisher(destination)
-        case JetStreamSubject():
-            NATS_DRIVER.load()
-            from fairlane.infrastructure.brokers.jetstream.outgoing import JetStreamPublisher
+            KAFKA_DRIVER.load()
+            from fairlane.infrastructure.brokers.kafka.outgoing import KafkaPublisher
 
-            return JetStreamPublisher(destination)
-        case RabbitExchange():
-            RABBITMQ_DRIVER.load()
-            from fairlane.infrastructure.brokers.rabbitmq.outgoing import RabbitPublisher
-
-            return RabbitPublisher(destination)
+            return KafkaPublisher(destination)
         case _:
             raise _unknown(destination)
 
