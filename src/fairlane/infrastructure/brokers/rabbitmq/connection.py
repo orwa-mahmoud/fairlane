@@ -5,7 +5,7 @@ from typing import Final
 
 import aio_pika
 from aio_pika.abc import AbstractConnection
-from aio_pika.exceptions import AMQPError, ChannelInvalidStateError, DeliveryError
+from aio_pika.exceptions import AMQPError, ChannelInvalidStateError
 
 from fairlane.errors import BrokerError, ConfigurationError
 from fairlane.infrastructure.brokers.rabbitmq.settings import RabbitMQ
@@ -19,13 +19,6 @@ LOST_CONNECTION: Final = (
     ChannelInvalidStateError,
 )
 """Errors that mean RabbitMQ is away, or closed the connection or the channel under us."""
-
-
-def lost_connection(error: object) -> bool:
-    """Whether this error means RabbitMQ is away or closed the channel under us."""
-    if isinstance(error, DeliveryError):
-        return False
-    return isinstance(error, LOST_CONNECTION)
 
 
 def unreachable() -> BrokerError:

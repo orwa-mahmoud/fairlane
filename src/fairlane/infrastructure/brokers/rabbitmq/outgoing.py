@@ -2,7 +2,6 @@
 
 import asyncio
 from collections.abc import Sequence
-from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -10,7 +9,6 @@ from aio_pika import DeliveryMode, Message
 from aio_pika.abc import AbstractChannel, AbstractConnection, AbstractExchange
 from aio_pika.exceptions import ChannelNotFoundEntity, ChannelPreconditionFailed, DeliveryError
 from aiormq.abc import DeliveredMessage
-from pamqp.commands import Basic
 
 from fairlane.domain.bridges.brokers import OutgoingEvent, SendReport
 from fairlane.errors import BrokerError
@@ -33,6 +31,10 @@ _TOO_LARGE: Final = (
     "This event is larger than RabbitMQ accepts. Send a smaller body, or raise max_message_size "
     "on the server."
 )
+_NOT_IN_TIME: Final = (
+    "RabbitMQ did not confirm the events in time. Check that it is not blocked by a memory or "
+    "disk alarm."
+)
 
 
 @dataclass(slots=True)
@@ -41,9 +43,19 @@ class _Answers:
 
     confirmed: list[str] = field(default_factory=list)
     refused: dict[str, str] = field(default_factory=dict)
-    nacked: list[str] = field(default_factory=list)
-    stopped: list[OutgoingEvent] = field(default_factory=list)
+    not_taken: list[str] = field(default_factory=list)
+    """RabbitMQ said no for now, so these come again."""
+    channel_closed: bool = False
+    """One event was too large, and RabbitMQ does not say which."""
     lost: Exception | None = None
+
+    def begin_again(self) -> None:
+        """Forget how the channel ended. What was answered stays."""
+        self.channel_closed = False
+        self.lost = None
+
+    def settled(self, event: OutgoingEvent) -> bool:
+        return event.id in {*self.confirmed, *self.refused, *self.not_taken}
 
 
 class RabbitPublisher:
@@ -56,18 +68,22 @@ class RabbitPublisher:
         self._exchange: AbstractExchange | None = None
 
     async def publish(self, events: Sequence[OutgoingEvent]) -> SendReport:
-        if not events:
-            return SendReport()
+        answers = _Answers()
+        limit = asyncio.timeout(CONFIRM_SECONDS)
+        problem = unreachable()
         try:
-            return await self._send(events)
-        except asyncio.CancelledError:
-            with suppress(BrokerError):
-                await asyncio.shield(self.close())
-            raise
-        except Exception:
-            with suppress(BrokerError):
-                await self.close()
-            raise
+            async with limit:
+                await self._send(events, answers)
+        except TimeoutError as exc:
+            if not limit.expired():
+                raise
+            answers.lost = exc
+            problem = BrokerError(_NOT_IN_TIME)
+        if answers.lost is not None:
+            await self.close()
+            if not answers.confirmed and not answers.refused:
+                raise problem from answers.lost
+        return SendReport(confirmed=answers.confirmed, refused=answers.refused)
 
     async def close(self) -> None:
         connection = self._connection
@@ -83,48 +99,22 @@ class RabbitPublisher:
         except (*LOST_CONNECTION, RuntimeError) as exc:
             raise unreachable() from exc
 
-    async def _send(self, events: Sequence[OutgoingEvent]) -> SendReport:
-        answers = _Answers()
-        try:
-            async with asyncio.timeout(CONFIRM_SECONDS):
-                await self._round(events, answers)
-                if answers.stopped:
-                    await self._alone(events, answers)
-        except TimeoutError as exc:
-            if len(events) == 1 and answers.stopped:
-                answers.refused[events[0].id] = _TOO_LARGE
-            elif not (answers.confirmed or answers.refused or answers.nacked or answers.stopped):
-                raise BrokerError(
-                    "RabbitMQ did not confirm the events in time. Check that it is not "
-                    "blocked by a memory or disk alarm."
-                ) from exc
-        if not answers.confirmed and not answers.refused and answers.lost is not None:
-            raise unreachable() from answers.lost
-        return SendReport(confirmed=answers.confirmed, refused=answers.refused)
-
-    async def _alone(self, events: Sequence[OutgoingEvent], answers: _Answers) -> None:
+    async def _send(self, events: Sequence[OutgoingEvent], answers: _Answers) -> None:
+        exchange = await self._ready()
+        async with asyncio.TaskGroup() as group:
+            for event in events:
+                group.create_task(_publish(exchange, event, answers))
+        if not answers.channel_closed:
+            return
+        answers.begin_again()
         if len(events) == 1:
             answers.refused[events[0].id] = _TOO_LARGE
             return
-        # The channel is closed, so every event without an answer is sent again on its own.
         for event in events:
-            if event.id in _done(answers):
-                continue
-            answers.stopped.clear()
-            await self._round((event,), answers)
-            if answers.stopped:
-                answers.refused[event.id] = _TOO_LARGE
-            elif answers.lost is not None and event.id not in _done(answers):
+            if not answers.settled(event):
+                await self._send([event], answers)
+            if answers.lost is not None:
                 return
-
-    async def _round(self, events: Sequence[OutgoingEvent], answers: _Answers) -> None:
-        exchange = await self._ready()
-        try:
-            async with asyncio.TaskGroup() as group:
-                for event in events:
-                    group.create_task(_publish(exchange, event, answers))
-        except ExceptionGroup as errors:
-            raise _one_error(errors) from errors
 
     async def _ready(self) -> AbstractExchange:
         if self._exchange is not None and self._channel is not None and not self._channel.is_closed:
@@ -160,18 +150,16 @@ async def _publish(exchange: AbstractExchange, event: OutgoingEvent, answers: _A
     try:
         answer = await exchange.publish(_message(event), routing_key=event.name, mandatory=True)
     except ChannelPreconditionFailed:
-        answers.stopped.append(event)
+        answers.channel_closed = True
     except DeliveryError:
-        answers.nacked.append(event.id)
+        answers.not_taken.append(event.id)
     except LOST_CONNECTION as exc:
         answers.lost = exc
     else:
         if isinstance(answer, DeliveredMessage):
             answers.refused[event.id] = _UNROUTABLE
-        elif isinstance(answer, Basic.Ack):
-            answers.confirmed.append(event.id)
         else:
-            raise TypeError("RabbitMQ answered a publish without a confirm or a return.")
+            answers.confirmed.append(event.id)
 
 
 def _message(event: OutgoingEvent) -> Message:
@@ -184,14 +172,3 @@ def _message(event: OutgoingEvent) -> Message:
         correlation_id=event.headers.get("correlation-id"),
         type=event.name,
     )
-
-
-def _done(answers: _Answers) -> set[str]:
-    return {*answers.confirmed, *answers.refused, *answers.nacked}
-
-
-def _one_error(errors: ExceptionGroup) -> BaseException:
-    if len(errors.exceptions) != 1:
-        return errors
-    only = errors.exceptions[0]
-    return _one_error(only) if isinstance(only, ExceptionGroup) else only
