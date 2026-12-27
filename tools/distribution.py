@@ -115,9 +115,10 @@ def environment(work: Path, name: str, python: str, requirement: str) -> Path:
 def consume(work: Path, interpreter: Path, url: str) -> str:
     """Run the consumer program in an empty folder."""
     folder = Path(tempfile.mkdtemp(dir=work))
-    shutil.copy(ROOT / "tools" / "consumer.py", folder)
+    program = ROOT / "tools" / "consumer.py"
+    shutil.copy(program, folder)
     variables = {"FAIRLANE_DATABASE_URL": url, "FAIRLANE_POLL_SECONDS": "0.1"}
-    result = run(str(interpreter), "consumer.py", folder=folder, variables=variables).strip()
+    result = run(str(interpreter), program.name, folder=folder, variables=variables).strip()
     mypy = shutil.which("mypy")
     if mypy is None:
         raise RehearsalError("mypy is needed to type-check the installed package")
@@ -126,7 +127,7 @@ def consume(work: Path, interpreter: Path, url: str) -> str:
         "--strict",
         "--python-executable",
         str(interpreter),
-        "consumer.py",
+        program.name,
         folder=folder,
     )
     return result

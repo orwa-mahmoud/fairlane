@@ -76,7 +76,7 @@ class KafkaMessages:
         if consumer is not None:
             await consumer.stop()
 
-    async def on_partitions_revoked(self, revoked: Collection[TopicPartition]) -> None:
+    def on_partitions_revoked(self, revoked: Collection[TopicPartition]) -> None:
         """Forget records of partitions that another consumer may read now."""
         self._held = {
             delivery: record
@@ -84,7 +84,7 @@ class KafkaMessages:
             if _partition(record) not in revoked
         }
 
-    async def on_partitions_assigned(self, assigned: Collection[TopicPartition]) -> None:
+    def on_partitions_assigned(self, assigned: Collection[TopicPartition]) -> None:
         """Do nothing: reading starts at the committed offsets."""
 
     async def _connect(self) -> AIOKafkaConsumer:
