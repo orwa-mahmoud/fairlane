@@ -4,12 +4,16 @@ It runs in an environment that has the package and nothing of the repository, ag
 database in FAIRLANE_DATABASE_URL.
 """
 
+import asyncio
 import json
 import os
 import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+
+from fairlane import ALL, All
+from fairlane.ui import Action, Request
 
 JOBS = "application:jobs"
 APPLICATION = """
@@ -36,6 +40,25 @@ def compute(context: ComputeContext, task: Task) -> int:
 """
 
 
+async def guard(
+    request: Request,
+    action: Action,
+    tenant: str | All | None,
+    owner: str | All | None,
+) -> str | None:
+    """Allow the admin every tenant, and anyone else only the jobs of acme."""
+    user = request.header("x-user")
+    if user is None:
+        return None
+    if user == "admin":
+        return user
+    if tenant is ALL or owner is ALL:
+        return None
+    if tenant == "acme" and action is Action.VIEW:
+        return user
+    return None
+
+
 def fairlane(*arguments: str, expect: int = 0) -> dict[str, object]:
     command = [str(Path(sys.executable).with_name("fairlane")), "--json", *arguments]
     result = subprocess.run(command, capture_output=True, text=True, timeout=60)
@@ -58,7 +81,24 @@ def with_worker(action: str, job_id: str, *, expect: int = 0) -> None:
         raise SystemExit(f"the worker ended with {worker.returncode}")
 
 
+async def check_guard() -> None:
+    """Refuse every tenant to a user who may see only some, as a real guard must."""
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": [(b"x-user", b"ada")],
+        }
+    )
+    if await guard(request, Action.VIEW, "acme", None) != "ada":
+        raise SystemExit("the guard refused a user who may see acme")
+    if await guard(request, Action.VIEW, ALL, ALL) is not None:
+        raise SystemExit("the guard allowed every tenant to a user who may see only some")
+
+
 def main() -> None:
+    asyncio.run(check_guard())
     Path("application.py").write_text(APPLICATION)
     flag = Path("flag").absolute()
     payload = json.dumps({"flag": str(flag)})

@@ -103,7 +103,19 @@ def consume(work: Path, interpreter: Path, url: str) -> str:
     folder = Path(tempfile.mkdtemp(dir=work))
     shutil.copy(ROOT / "tools" / "consumer.py", folder)
     variables = {"FAIRLANE_DATABASE_URL": url, "FAIRLANE_POLL_SECONDS": "0.1"}
-    return run(str(interpreter), "consumer.py", folder=folder, variables=variables).strip()
+    result = run(str(interpreter), "consumer.py", folder=folder, variables=variables).strip()
+    mypy = shutil.which("mypy")
+    if mypy is None:
+        raise RehearsalError("mypy is needed to type-check the installed package")
+    run(
+        mypy,
+        "--strict",
+        "--python-executable",
+        str(interpreter),
+        "consumer.py",
+        folder=folder,
+    )
+    return result
 
 
 def check_extra(work: Path, wheel: Path, extra: str) -> str:

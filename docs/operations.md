@@ -28,6 +28,31 @@ for a whole list. It needs `fairlane[ui]`.
 - To use your own login and rules, mount the page
   [in your own app](https://fairlane.orwamahmoud.com/features/admin-page-in-your-app/).
 
+A guard of that page can be typed with public names:
+
+```python
+from fairlane import ALL, All
+from fairlane.ui import Action, Request
+
+
+async def guard(
+    request: Request,
+    action: Action,
+    tenant: str | All | None,
+    owner: str | All | None,
+) -> str | None:
+    user = request.header("x-user")
+    if user is None:
+        return None
+    if user == "admin":
+        return user
+    if tenant is ALL or owner is ALL:
+        return None
+    if tenant == "acme" and action is Action.VIEW:
+        return user
+    return None
+```
+
 ## Find out why a job is not running
 
 ```sh
