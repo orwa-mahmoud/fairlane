@@ -36,21 +36,20 @@ Do not use the default `guest` user from another host. RabbitMQ refuses that.
 ## Try it
 
 [examples/rabbitmq.py](../examples/rabbitmq.py) turns a paid order into a job and publishes how it
-ended. The example makes the intake queue and the exchange for events. Bind a queue for those
-events, send an order, run the example, then read the event. These commands are `rabbitmqadmin`
-of the management plugin. Inside a RabbitMQ container, run them there.
+ended. `rabbitmqadmin` comes with the management plugin, also inside its container. The
+first commands create both sides, then one sends an order:
 
 ```sh
 rabbitmqadmin exchanges declare --name orders --type topic --durable true
 rabbitmqadmin queues declare --name orders --type classic --durable true
 rabbitmqadmin bindings declare --source orders --destination-type queue --destination orders --routing-key order.paid
-rabbitmqadmin exchanges declare --name fairlane --type topic --durable true
-rabbitmqadmin queues declare --name fairlane-events --type classic --durable true
-rabbitmqadmin bindings declare --source fairlane --destination-type queue --destination fairlane-events --routing-key '#'
+rabbitmqadmin exchanges declare --name jobs --type topic --durable true
+rabbitmqadmin queues declare --name job-events --type classic --durable true
+rabbitmqadmin bindings declare --source jobs --destination-type queue --destination job-events --routing-key '#'
 rabbitmqadmin publish message --exchange orders --routing-key order.paid --payload '{"fairlane": 1, "source": "shop", "id": "4711", "event": "order.paid", "schema": 1, "tenant": "acme", "data": {"number": 4711}}'
 export RABBITMQ_URL=amqp://user:password@localhost/
 python examples/rabbitmq.py
-rabbitmqadmin get messages --queue fairlane-events
+rabbitmqadmin get messages --queue job-events
 ```
 
 ## Rights

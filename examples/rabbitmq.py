@@ -1,6 +1,6 @@
-"""Turn a RabbitMQ message into a job, and tell RabbitMQ how the job ended.
+"""Take paid orders from RabbitMQ as jobs, and tell RabbitMQ how each job ended.
 
-docs/rabbitmq.md shows how to send an order and read the event.
+docs/rabbitmq.md shows how to send an order and read the outcome.
 
 export RABBITMQ_URL=amqp://user:password@localhost/
 python examples/rabbitmq.py
@@ -24,8 +24,8 @@ from fairlane import (
 )
 from fairlane.brokers import RabbitBinding, RabbitExchange, RabbitMQ, RabbitQueue
 
-QUEUE = os.environ.get("ORDERS", "orders")
-EXCHANGE = os.environ.get("EVENTS", "fairlane")
+ORDERS = os.environ.get("ORDERS", "orders")
+JOBS = os.environ.get("JOBS", "jobs")
 jobs = JobRegistry()
 
 
@@ -57,13 +57,13 @@ async def main(path: str = "jobs.sqlite3") -> None:
                 name="orders",
                 queue=RabbitQueue(
                     server=server,
-                    name=QUEUE,
-                    create=RabbitBinding(exchange=QUEUE, routing_keys=["order.paid"]),
+                    name=ORDERS,
+                    create=RabbitBinding(exchange=ORDERS, routing_keys=["order.paid"]),
                 ),
                 routes=[Route(source="shop", event="order.paid", job=invoice, tenants=["acme"])],
             )
         ],
-        publish_to=RabbitExchange(server=server, name=EXCHANGE, create=True),
+        publish_to=RabbitExchange(server=server, name=JOBS, create=True),
     )
     async with Client.connect(f"sqlite:///{path}") as client:
         await client.migrate()
