@@ -1,12 +1,13 @@
 """A stream of its own on a NATS server."""
 
 from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import override
 from urllib.parse import urlparse, urlunparse
 from uuid import uuid4
 
 import nats
+from nats.aio.client import Client
 from nats.js import api
 from nats.js.errors import NotFoundError
 
@@ -50,26 +51,19 @@ class JetStreamQueue(QueueUnderTest):
         headers: Mapping[str, str] | None = None,
         subject: str | None = None,
     ) -> None:
-        client = await nats.connect(self.url, allow_reconnect=False)
-        try:
+        async with connected(self.url) as client:
             target = subject or (self.prefix if order is None else f"{self.prefix}.{order}")
             await client.jetstream().publish(target, body, headers=dict(headers or {}))
-        finally:
-            await client.close()
 
     async def notify(self, subject: str, body: bytes) -> None:
         """Send a core NATS message on a subject that no stream stores."""
-        client = await nats.connect(self.url, allow_reconnect=False)
-        try:
+        async with connected(self.url) as client:
             await client.publish(subject, body)
             await client.flush()
-        finally:
-            await client.close()
 
     @override
     async def unconfirmed(self) -> int:
-        client = await nats.connect(self.url, allow_reconnect=False)
-        try:
+        async with connected(self.url) as client:
             jetstream = client.jetstream()
             try:
                 info = await jetstream.consumer_info(self.stream, self.consumer)
@@ -77,8 +71,6 @@ class JetStreamQueue(QueueUnderTest):
                 found = await jetstream.stream_info(self.stream)
                 return found.state.messages
             return (info.num_pending or 0) + (info.num_ack_pending or 0)
-        finally:
-            await client.close()
 
     @override
     @asynccontextmanager
@@ -88,6 +80,16 @@ class JetStreamQueue(QueueUnderTest):
             yield
         finally:
             self.proxy.restore()
+
+
+@asynccontextmanager
+async def connected(url: str) -> AsyncIterator[Client]:
+    """Open a NATS connection for the length of a block, then close it."""
+    client = await nats.connect(url, allow_reconnect=False)
+    try:
+        yield client
+    finally:
+        await client.close()
 
 
 def _through(url: str, port: int) -> str:
@@ -111,8 +113,7 @@ async def opened(url: str) -> AsyncIterator[JetStreamQueue]:
     stream = f"S{token}"
     consumer = f"C{token}"
     prefix = f"s{token}"
-    client = await nats.connect(url, allow_reconnect=False)
-    try:
+    async with connected(url) as client:
         jetstream = client.jetstream()
         await jetstream.add_stream(
             name=stream,
@@ -129,10 +130,9 @@ async def opened(url: str) -> AsyncIterator[JetStreamQueue]:
                 filter_subjects=[prefix, f"{prefix}.>"],
             ),
         )
-        async with proxy_to(host, port) as proxy:
-            yield JetStreamQueue(url, proxy, stream, consumer, prefix)
-    finally:
         try:
-            await client.jetstream().delete_stream(stream)
+            async with proxy_to(host, port) as proxy:
+                yield JetStreamQueue(url, proxy, stream, consumer, prefix)
         finally:
-            await client.close()
+            with suppress(NotFoundError):
+                await jetstream.delete_stream(stream)

@@ -6,10 +6,10 @@ from contextlib import suppress
 from typing import TYPE_CHECKING, Final
 
 from nats.aio.msg import Msg
-from nats.errors import Error, MsgAlreadyAckdError, NotJSMessageError
+from nats.errors import Error
 from nats.js import api
 from nats.js.client import JetStreamContext
-from nats.js.errors import FetchDisconnectedError, NotFoundError
+from nats.js.errors import APIError, FetchDisconnectedError, NotFoundError
 
 from fairlane.domain.bridges.brokers import Delivery
 from fairlane.errors import BrokerError, ConfigurationError
@@ -20,14 +20,21 @@ if TYPE_CHECKING:
     from nats.aio.client import Client
 
 FETCH_SECONDS: Final = 1.0
+"""How long ``receive`` waits for a message before it returns nothing."""
 ACK_WAIT_SECONDS: Final = 30.0
+"""How long the server waits for an acknowledgement. The JetStream default."""
 ACK_SECONDS: Final = 5.0
-PROGRESS_SECONDS: Final = 10.0  # Reset AckWait while a batch is still being stored.
-MAX_ACK_PENDING: Final = 200  # Two bridges of 100 messages. The server default is 1,000.
-MAX_DELIVER: Final = -1  # A long database outage must not make the server give a message up.
+"""How long ``ack_sync`` waits for the server to confirm that it has the acknowledgement."""
+MAX_ACK_PENDING: Final = 200
+"""Two bridges of 100 messages. The server default is 1,000."""
+MAX_DELIVER: Final = -1
+"""A long database outage must not make the server give a message up."""
+STREAM_NOT_FOUND: Final = 10059
+"""JetStream answers this when the stream is missing. The consumer call tells both cases apart."""
+CONSUMER_NOT_FOUND: Final = 10014
+"""JetStream answers this when the stream is there and the consumer is not."""
 AWAY: Final = "NATS cannot be reached. Check that it runs, its address and how to sign in."
-SETTLED: Final = (MsgAlreadyAckdError, NotJSMessageError)
-AWAY_ERRORS: Final = (Error, OSError, TimeoutError)
+_FAILURES: Final = (Error, OSError, TimeoutError)
 
 
 class JetStreamMessages:
@@ -37,21 +44,26 @@ class JetStreamMessages:
         self._queue = queue
         self._client: Client | None = None
         self._subscription: JetStreamContext.PullSubscription | None = None
-        self._held: dict[int, Msg] = {}
+        self._held: dict[Delivery, Msg] = {}
         self._progress: asyncio.Task[None] | None = None
+        self._progress_seconds = ACK_WAIT_SECONDS / 3
 
     async def receive(self, room: int) -> Sequence[Delivery]:
         if room < 1:
             return []
         try:
-            await self._ready()
-            arrived = await self._fetch(room)
-        except AWAY_ERRORS as exc:
+            arrived = await self._fetch(await self._ready(), room)
+        except (BrokerError, ConfigurationError):
+            await self._drop()
+            raise
+        except APIError as exc:
+            await self._drop()
+            raise _answered(exc) from exc
+        except _FAILURES as exc:
             await self._drop()
             raise BrokerError(AWAY) from exc
         deliveries = [self._delivery(message) for message in arrived]
-        for delivery, message in zip(deliveries, arrived, strict=True):
-            self._held[id(delivery)] = message
+        self._held.update(zip(deliveries, arrived, strict=True))
         self._keep_alive()
         return deliveries
 
@@ -65,93 +77,93 @@ class JetStreamMessages:
         held = list(self._held.values())
         self._held.clear()
         await self._stop_progress()
-        if held and self._connected():
-            with suppress(*AWAY_ERRORS):
-                await asyncio.gather(*(self._nak(message) for message in held))
+        if held and self._client is not None and self._client.is_connected:
+            with suppress(*_FAILURES):
+                await asyncio.gather(*(message.nak() for message in held))
         await self._drop()
 
-    async def _fetch(self, need: int) -> list[Msg]:
-        subscription = self._subscription
-        if subscription is None:
-            raise BrokerError(AWAY)
+    async def _fetch(self, subscription: JetStreamContext.PullSubscription, room: int) -> list[Msg]:
+        # nats-py drains leftovers first. When that queue already holds as many
+        # messages as were asked for, a batch of that size asks the server for none.
+        batch = 1 if subscription.pending_msgs >= room else room
         try:
-            # nats-py drains its pending queue first. If that queue already holds
-            # ``need`` messages, a batch of ``need`` asks the server for 0.
-            if subscription.pending_msgs >= need:
-                taken: list[Msg] = []
-                try:
-                    while len(taken) < need:
-                        taken += await subscription.fetch(batch=1, timeout=FETCH_SECONDS)
-                except FetchDisconnectedError:
-                    raise
-                except TimeoutError:
-                    return taken
-                return taken
-            return list(await subscription.fetch(batch=need, timeout=FETCH_SECONDS))
+            return list(await subscription.fetch(batch=batch, timeout=FETCH_SECONDS))
         except FetchDisconnectedError:
             raise
         except TimeoutError:
             return []
 
-    async def _ready(self) -> None:
-        if self._connected() and self._subscription is not None:
-            return
+    async def _ready(self) -> JetStreamContext.PullSubscription:
+        if (
+            self._subscription is not None
+            and self._client is not None
+            and self._client.is_connected
+        ):
+            return self._subscription
         await self._drop()
-        self._client = await connect(self._queue.server)
-        jetstream = self._client.jetstream()
-        try:
-            await jetstream.stream_info(self._queue.stream)
-        except NotFoundError as exc:
-            raise ConfigurationError(
-                f"The stream {self._queue.stream!r} does not exist. Create it before the bridge "
-                "starts."
-            ) from exc
-        await self._require_consumer(jetstream)
-        self._subscription = await jetstream.pull_subscribe_bind(
+        client = await connect(self._queue.server)
+        self._client = client
+        jetstream = client.jetstream()
+        info = await self._require_consumer(jetstream)
+        wait = info.config.ack_wait
+        self._progress_seconds = (ACK_WAIT_SECONDS if wait is None else wait) / 3
+        subscription = await jetstream.pull_subscribe_bind(
             self._queue.name, stream=self._queue.stream, pending_msgs_limit=MAX_ACK_PENDING
         )
+        self._subscription = subscription
+        return subscription
 
-    async def _require_consumer(self, jetstream: JetStreamContext) -> None:
+    async def _require_consumer(self, jetstream: JetStreamContext) -> api.ConsumerInfo:
         try:
-            info = await jetstream.consumer_info(self._queue.stream, self._queue.name)
+            found: api.ConsumerInfo = await jetstream.consumer_info(
+                self._queue.stream, self._queue.name
+            )
+            info = found
         except NotFoundError as exc:
-            if not self._queue.create_for:
-                raise ConfigurationError(
-                    f"The consumer {self._queue.name!r} does not exist on stream "
-                    f"{self._queue.stream!r}. Create a durable pull consumer with explicit "
-                    "acknowledgement, or name the subjects in create_for."
-                ) from exc
-            info = await self._create_consumer(jetstream)
+            info = await self._missing(jetstream, exc)
         config = info.config
         durable = bool(config.durable_name or config.name)
         pull = config.deliver_subject is None
         explicit = config.ack_policy == api.AckPolicy.EXPLICIT
         if durable and pull and explicit:
-            return
+            return info
         raise ConfigurationError(
             f"The consumer {self._queue.name!r} on stream {self._queue.stream!r} must be a "
             "durable pull consumer with explicit acknowledgement, or messages would be lost."
         )
 
+    async def _missing(self, jetstream: JetStreamContext, error: NotFoundError) -> api.ConsumerInfo:
+        if error.err_code == STREAM_NOT_FOUND:
+            raise BrokerError(
+                f"The stream {self._queue.stream!r} does not exist. Create it, and the bridge "
+                "goes on."
+            ) from error
+        if error.err_code != CONSUMER_NOT_FOUND:
+            raise _answered(error) from error
+        if not self._queue.create_for:
+            raise BrokerError(
+                f"The consumer {self._queue.name!r} does not exist on stream "
+                f"{self._queue.stream!r}. Create a durable pull consumer with explicit "
+                "acknowledgement, or name the subjects in create_for."
+            ) from error
+        return await self._create_consumer(jetstream)
+
     async def _create_consumer(self, jetstream: JetStreamContext) -> api.ConsumerInfo:
         subjects = list(self._queue.create_for)
-        config = api.ConsumerConfig(
-            name=self._queue.name,
-            durable_name=self._queue.name,
-            ack_policy=api.AckPolicy.EXPLICIT,
-            deliver_policy=api.DeliverPolicy.ALL,
-            ack_wait=ACK_WAIT_SECONDS,
-            max_ack_pending=MAX_ACK_PENDING,
-            max_deliver=MAX_DELIVER,
-            filter_subject=subjects[0] if len(subjects) == 1 else None,
-            filter_subjects=subjects if len(subjects) > 1 else None,
+        created: api.ConsumerInfo = await jetstream.add_consumer(
+            self._queue.stream,
+            config=api.ConsumerConfig(
+                name=self._queue.name,
+                durable_name=self._queue.name,
+                ack_policy=api.AckPolicy.EXPLICIT,
+                deliver_policy=api.DeliverPolicy.ALL,
+                ack_wait=ACK_WAIT_SECONDS,
+                max_ack_pending=MAX_ACK_PENDING,
+                max_deliver=MAX_DELIVER,
+                filter_subject=subjects[0] if len(subjects) == 1 else None,
+                filter_subjects=subjects if len(subjects) > 1 else None,
+            ),
         )
-        try:
-            created: api.ConsumerInfo = await jetstream.add_consumer(
-                self._queue.stream, config=config
-            )
-        except Error:
-            created = await jetstream.consumer_info(self._queue.stream, self._queue.name)
         return created
 
     def _delivery(self, message: Msg) -> Delivery:
@@ -174,31 +186,23 @@ class JetStreamMessages:
             return
         try:
             if ack:
-                async with asyncio.timeout(ACK_SECONDS):
-                    await asyncio.gather(*(self._ack(message) for message in messages))
+                await asyncio.gather(
+                    *(message.ack_sync(timeout=ACK_SECONDS) for message in messages)
+                )
             else:
-                await asyncio.gather(*(self._nak(message) for message in messages))
-        except AWAY_ERRORS as exc:
+                await asyncio.gather(*(message.nak() for message in messages))
+        except APIError as exc:
+            await self._drop()
+            raise _answered(exc) from exc
+        except _FAILURES as exc:
             await self._drop()
             raise BrokerError(AWAY) from exc
 
     def _release(self, deliveries: Sequence[Delivery]) -> list[Msg]:
-        messages: list[Msg] = []
-        for delivery in deliveries:
-            message = self._held.pop(id(delivery), None)
-            if message is not None:
-                messages.append(message)
+        messages = [self._held.pop(delivery) for delivery in deliveries if delivery in self._held]
         if not self._held and self._progress is not None and not self._progress.done():
             self._progress.cancel()
         return messages
-
-    async def _ack(self, message: Msg) -> None:
-        with suppress(*SETTLED):
-            await message.ack_sync(timeout=ACK_SECONDS)
-
-    async def _nak(self, message: Msg) -> None:
-        with suppress(*SETTLED):
-            await message.nak()
 
     def _keep_alive(self) -> None:
         if self._held and (self._progress is None or self._progress.done()):
@@ -206,11 +210,11 @@ class JetStreamMessages:
 
     async def _tell_progress(self) -> None:
         while self._held:
-            await asyncio.sleep(PROGRESS_SECONDS)
+            await asyncio.sleep(self._progress_seconds)
             for message in list(self._held.values()):
                 try:
                     await message.in_progress()
-                except AWAY_ERRORS:
+                except _FAILURES:
                     return
 
     async def _stop_progress(self) -> None:
@@ -220,10 +224,6 @@ class JetStreamMessages:
             return
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-
-    def _connected(self) -> bool:
-        client = self._client
-        return client is not None and client.is_connected and not client.is_closed
 
     async def _drop(self) -> None:
         await self._stop_progress()
@@ -236,3 +236,8 @@ class JetStreamMessages:
                 await subscription.unsubscribe()
         if client is not None and not client.is_closed:
             await client.close()
+
+
+def _answered(error: APIError) -> BrokerError:
+    detail = error.description or "no description"
+    return BrokerError(f"NATS answered: {detail}.")

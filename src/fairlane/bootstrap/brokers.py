@@ -1,5 +1,6 @@
 """Opens the adapter that belongs to a broker's settings."""
 
+from fairlane.bootstrap.backends import NATS_DRIVER
 from fairlane.domain.bridges.brokers import (
     Destination,
     EventPublisher,
@@ -19,10 +20,9 @@ def open_queue(queue: Queue) -> IncomingMessages:
 
             return MemoryMessages(queue)
         case JetStreamConsumer():
-            from fairlane.bootstrap.backends import NATS_DRIVER
+            NATS_DRIVER.load()
             from fairlane.infrastructure.brokers.jetstream.incoming import JetStreamMessages
 
-            NATS_DRIVER.load()
             return JetStreamMessages(queue)
         case _:
             raise _unknown(queue)
