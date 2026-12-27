@@ -11,27 +11,28 @@ from fairlane.brokers import Kafka, KafkaTopic
 from support.brokers import DestinationUnderTest
 from support.brokers.kafka.server import (
     REQUEST_MILLISECONDS,
+    KafkaProxy,
     create_topic,
     delete_topic,
     proxied,
 )
-from support.proxy import Proxy
 
 __all__ = ["opened", "read_records"]
 
 
 class _Destination(DestinationUnderTest):
-    def __init__(self, url: str, servers: list[str], name: str, proxy: Proxy) -> None:
-        self.destination = KafkaTopic(cluster=Kafka(servers=servers), name=name)
+    def __init__(self, url: str, servers: list[str], name: str, proxy: KafkaProxy) -> None:
+        cluster = Kafka(servers=servers)
+        self.destination = KafkaTopic(cluster=cluster, name=name)
+        self._cluster = cluster
         self._url = url
-        self._servers = servers
         self._name = name
         self._proxy = proxy
         self._extra: list[str] = []
 
     @override
     async def arrived(self) -> list[bytes]:
-        return [record.value for record in await read_records(self._servers, self._name)]
+        return [record.value for record in await read_records([self._url], self._name)]
 
     @override
     @asynccontextmanager
@@ -49,7 +50,7 @@ class _Destination(DestinationUnderTest):
         chosen = name or f"fairlane-{uuid4()}"
         await create_topic(self._url, chosen, max_message_bytes=max_message_bytes)
         self._extra.append(chosen)
-        return KafkaTopic(cluster=self.destination.cluster, name=chosen)
+        return KafkaTopic(cluster=self._cluster, name=chosen)
 
     async def remove_topic(self, name: str) -> None:
         await delete_topic(self._url, name)

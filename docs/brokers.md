@@ -12,7 +12,7 @@ database until it is back.
 | Broker | Install | Take messages from | Send events to |
 | --- | --- | --- | --- |
 | RabbitMQ | `fairlane[rabbitmq]` | `RabbitQueue` | `RabbitExchange` |
-| Apache Kafka | `fairlane[kafka]` | `KafkaSubscription` | `KafkaTopic` |
+| [Apache Kafka](kafka.md) | `fairlane[kafka]` | `KafkaSubscription` | `KafkaTopic` |
 | Amazon SQS | `fairlane[sqs]` | `SqsQueue` | `SqsQueue` |
 | NATS JetStream | `fairlane[nats]` | `JetStreamConsumer` | `JetStreamSubject` |
 

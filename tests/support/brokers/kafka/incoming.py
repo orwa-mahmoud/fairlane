@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import override
 from uuid import uuid4
 
@@ -11,8 +12,13 @@ from aiokafka.admin.records_to_delete import RecordsToDelete
 
 from fairlane.brokers import Kafka, KafkaSubscription
 from support.brokers import QueueUnderTest
-from support.brokers.kafka.server import PARTITIONS, create_topic, delete_topic, proxied
-from support.proxy import Proxy
+from support.brokers.kafka.server import (
+    PARTITIONS,
+    KafkaProxy,
+    create_topic,
+    delete_topic,
+    proxied,
+)
 from support.workers import until
 
 
@@ -23,18 +29,26 @@ class Queue(QueueUnderTest):
         topic: str,
         group: str,
         producer: AIOKafkaProducer,
-        proxy: Proxy,
+        proxy: KafkaProxy,
+        *,
+        admin: AIOKafkaAdminClient,
     ) -> None:
         self.servers = servers
         self.topic = topic
         self.group = group
         self.producer = producer
         self.proxy = proxy
-        self.queue = KafkaSubscription(
+        self.admin = admin
+        self.subscription = KafkaSubscription(
             cluster=Kafka(servers=[f"127.0.0.1:{proxy.port}"]),
             topics=[topic],
             group=group,
         )
+        self.queue = self.subscription
+
+    def with_group(self, group: str) -> KafkaSubscription:
+        """Return the same topics, read by another consumer group."""
+        return replace(self.subscription, group=group)
 
     @override
     async def put(self, body: bytes, *, order: str | None = None) -> None:
@@ -60,6 +74,56 @@ class Queue(QueueUnderTest):
         finally:
             await consumer.stop()
 
+    async def lag(self, group: str | None = None) -> dict[int, int]:
+        """Return, for each partition, the end offset minus the committed offset."""
+        consumer = AIOKafkaConsumer(
+            bootstrap_servers=self.servers,
+            group_id=self.group if group is None else group,
+            enable_auto_commit=False,
+        )
+        partitions = [TopicPartition(self.topic, number) for number in range(PARTITIONS)]
+        consumer.assign(partitions)
+        await consumer.start()
+        try:
+            ends = await consumer.end_offsets(partitions)
+            found: dict[int, int] = {}
+            for partition in partitions:
+                committed = await consumer.committed(partition)
+                start = 0 if committed is None else committed
+                found[partition.partition] = max(0, ends[partition] - start)
+            return found
+        finally:
+            await consumer.stop()
+
+    async def records(self) -> int:
+        """Return how many records the topic still holds."""
+        consumer = AIOKafkaConsumer(bootstrap_servers=self.servers, enable_auto_commit=False)
+        partitions = [TopicPartition(self.topic, number) for number in range(PARTITIONS)]
+        consumer.assign(partitions)
+        await consumer.start()
+        try:
+            beginnings = await consumer.beginning_offsets(partitions)
+            ends = await consumer.end_offsets(partitions)
+            return sum(ends[part] - beginnings[part] for part in partitions)
+        finally:
+            await consumer.stop()
+
+    async def reset_offsets(self) -> None:
+        """Commit the earliest offset of each partition, so the group reads the topic again."""
+        consumer = AIOKafkaConsumer(
+            bootstrap_servers=self.servers,
+            group_id=self.group,
+            enable_auto_commit=False,
+        )
+        partitions = [TopicPartition(self.topic, number) for number in range(PARTITIONS)]
+        consumer.assign(partitions)
+        await consumer.start()
+        try:
+            beginnings = await consumer.beginning_offsets(partitions)
+            await consumer.commit(dict(beginnings))
+        finally:
+            await consumer.stop()
+
     async def delete_before(self, partition: int, offset: int) -> None:
         admin = AIOKafkaAdminClient(bootstrap_servers=self.servers)
         await admin.start()
@@ -82,12 +146,7 @@ class Queue(QueueUnderTest):
         await until(gone)
 
     async def assigned_members(self) -> int:
-        admin = AIOKafkaAdminClient(bootstrap_servers=self.servers)
-        await admin.start()
-        try:
-            described = await admin.describe_consumer_groups([self.group])
-        finally:
-            await admin.close()
+        described = await self.admin.describe_consumer_groups([self.group])
         group = described[0].groups[0]
         members = group.members if hasattr(group, "members") else group[5]
         assigned = 0
@@ -101,24 +160,7 @@ class Queue(QueueUnderTest):
 
     @override
     async def unconfirmed(self) -> int:
-        consumer = AIOKafkaConsumer(
-            bootstrap_servers=self.servers,
-            group_id=self.group,
-            enable_auto_commit=False,
-        )
-        partitions = [TopicPartition(self.topic, number) for number in range(PARTITIONS)]
-        consumer.assign(partitions)
-        await consumer.start()
-        try:
-            ends = await consumer.end_offsets(partitions)
-            left = 0
-            for partition in partitions:
-                committed = await consumer.committed(partition)
-                start = 0 if committed is None else committed
-                left += max(0, ends[partition] - start)
-            return left
-        finally:
-            await consumer.stop()
+        return sum((await self.lag()).values())
 
     @override
     @asynccontextmanager
@@ -129,16 +171,27 @@ class Queue(QueueUnderTest):
         finally:
             self.proxy.restore()
 
+    @asynccontextmanager
+    async def coordinator_away(self) -> AsyncIterator[None]:
+        self.proxy.cut_coordinator()
+        try:
+            yield
+        finally:
+            self.proxy.restore_coordinator()
+
 
 @asynccontextmanager
 async def opened(url: str) -> AsyncIterator[QueueUnderTest]:
     topic = f"fairlane-{uuid4()}"
     await create_topic(url, topic)
     producer = AIOKafkaProducer(bootstrap_servers=url)
+    admin = AIOKafkaAdminClient(bootstrap_servers=url)
     await producer.start()
+    await admin.start()
     try:
         async with proxied(url) as (proxy, _):
-            yield Queue(url, topic, f"fairlane-{uuid4()}", producer, proxy)
+            yield Queue(url, topic, f"fairlane-{uuid4()}", producer, proxy, admin=admin)
     finally:
         await producer.stop()
+        await admin.close()
         await delete_topic(url, topic)
