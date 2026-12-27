@@ -11,10 +11,10 @@ database until it is back.
 
 | Broker | Install | Take messages from | Send events to |
 | --- | --- | --- | --- |
-| RabbitMQ | `fairlane[rabbitmq]` | `RabbitQueue` | `RabbitExchange` |
+| [RabbitMQ](rabbitmq.md) | `fairlane[rabbitmq]` | `RabbitQueue` | `RabbitExchange` |
 | [Apache Kafka](kafka.md) | `fairlane[kafka]` | `KafkaSubscription` | `KafkaTopic` |
-| Amazon SQS | `fairlane[sqs]` | `SqsQueue` | `SqsQueue` |
-| NATS JetStream | `fairlane[nats]` | `JetStreamConsumer` | `JetStreamSubject` |
+| [Amazon SQS](sqs.md) | `fairlane[sqs]` | `SqsQueue` | `SqsQueue` |
+| [NATS JetStream](nats.md) | `fairlane[nats]` | `JetStreamConsumer` | `JetStreamSubject` |
 
 All of them come from `fairlane.brokers`. Each has a guide with a program to try, the rights it needs and
 its limits: [RabbitMQ](rabbitmq.md), [Apache Kafka](kafka.md), [Amazon SQS](sqs.md) and

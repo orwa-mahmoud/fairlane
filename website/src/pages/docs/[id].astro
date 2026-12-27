@@ -18,10 +18,10 @@ const { entry, page } = Astro.props;
 const { Content, headings } = await render(entry);
 const example = DOCUMENTS.find(({ id }) => id === entry.id)?.program;
 const program = example && (await programOf(example));
-if (program) headings.push({ depth: 2, slug: program.id, text: program.title });
+const contents = program ? [...headings, { depth: 2, slug: program.id, text: program.title }] : headings;
 ---
 
-<Article page={page} parent={DOCS_HUB} headings={headings}>
+<Article page={page} parent={DOCS_HUB} headings={contents}>
   <Content />
   {
     program && (
