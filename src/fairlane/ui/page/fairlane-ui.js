@@ -34,6 +34,7 @@ import { between, fromField } from "./time.js";
  * @property {string[]} [runs] When it runs next at these times.
  * @property {string} [wrong] What is wrong with these times.
  * @property {Record<string, number | null>} periods
+ * @property {number} [longestDays]
  * @property {string} [found]
  * @property {string} [error]
  * @property {Many} [many] The jobs that are changed together.
@@ -70,8 +71,6 @@ const BUSY_PAUSE = 3_000;
 const QUIET_PAUSE = 15_000;
 /** The page waits at least this many times as long as the last load took. */
 const TIMES_IDLE = 10;
-/** Days after which finished work may go, as in Python's ``Retention``. */
-const PERIODS = { succeeded_days: 7, failed_days: 30, history_days: 30, key_days: 30 };
 /** Answers after which asking again is of no use. */
 const REFUSED = new Set([401, 403]);
 /** Answers about a job or a schedule that is no longer there for this user. */
@@ -792,7 +791,7 @@ export class FairlaneUi extends Element {
     /** @type {Question} */
     const question = {
       action,
-      periods: PERIODS,
+      periods: {},
       about: this._everything ? "This is about the whole list, not only the jobs shown." : "",
       many: new Many(
         this._everything
@@ -1006,8 +1005,20 @@ export class FairlaneUi extends Element {
   }
 
   /** @param {DOMStringMap} about */
-  _ask({ action = "" }) {
-    this._question = { action, job: this._job, schedule: this._schedule, periods: PERIODS };
+  async _ask({ action = "" }) {
+    if (action === "clean_up") {
+      await this._try(async () => {
+        const { ages, longest_days: longestDays } = await this._request("clean-up", {
+          query: this._whose(),
+        });
+        if (this._question) return;
+        this._question = { action, periods: ages, longestDays };
+        this._draw();
+        this._dialog.showModal();
+      });
+      return;
+    }
+    this._question = { action, job: this._job, schedule: this._schedule, periods: {} };
     this._chooseSchedule(this._schedule);
     this._draw();
     this._dialog.showModal();
@@ -1020,7 +1031,7 @@ export class FairlaneUi extends Element {
       // By now the page may be gone, or ask about something else.
       if (!this.isConnected || this._question) return;
       this._schedules = schedules;
-      this._question = { action, choices: schedules, periods: PERIODS };
+      this._question = { action, choices: schedules, periods: {} };
       this._chooseSchedule(schedules[0]);
       this._draw();
       this._dialog.showModal();
@@ -1227,7 +1238,8 @@ export class FairlaneUi extends Element {
     });
     const text =
       `${number(found.succeeded + found.failed)} jobs, ${number(found.history)} entries of ` +
-      `history and ${number(found.keys)} idempotency keys`;
+      `history, ${number(found.keys)} idempotency keys, ${number(found.events)} events and ` +
+      `${number(found.refused)} refused messages`;
     if (seen) return `Deleted ${text}.`;
     // Numbers that were changed since then have not been counted.
     if (question.periods === periods) question.found = `This deletes ${text}.`;

@@ -12,8 +12,8 @@ from typing import Final
 
 from fairlane.domain.jobs.entities import ALL, Job, JobState, Resolution
 from fairlane.domain.jobs.policies import SETTLED
-from fairlane.domain.jobs.ports import JobSort
-from fairlane.domain.jobs.retention import Retention
+from fairlane.domain.jobs.ports import JOBS_SEARCHED_AT_ONCE, JobSort
+from fairlane.domain.jobs.retention import LONGEST_DAYS, Retention
 from fairlane.domain.schedules.entities import StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence, preview
 from fairlane.errors import (
@@ -63,9 +63,9 @@ SCHEDULE_ACTIONS: Final = (
 )
 RUNS_PREVIEWED: Final = 3
 JOBS_ON_A_PAGE: Final = 50
-JOBS_SEARCHED_AT_ONCE: Final = 50_000
 SEARCH_SECONDS: Final = 0.1
-"""How long one request looks for jobs that no index finds. The next request goes on."""
+"""How long one interactive list request looks for jobs that no index finds. The page then asks
+again with the place it reached, so this request stays short."""
 JOBS_WITH_REASONS: Final = 500
 REASONS: Final = 8
 JOBS_COUNTED: Final = 10_000
@@ -409,6 +409,13 @@ async def list_workers(call: Call) -> Document:
     return {"workers": [worker_document(worker) for worker in await call.client.workers()]}
 
 
+async def show_cleanup(call: Call) -> Document:
+    """Send the ages that cleanup uses when a field is left at its default."""
+    tenant = call.query.tenants()
+    await call.access.require(Action.CLEAN_UP, Whose(tenant, ALL))
+    return {"ages": asdict(Retention()), "longest_days": LONGEST_DAYS}
+
+
 async def preview_cleanup(call: Call) -> Document:
     tenant, retention = call.query.tenants(), Retention(**call.body.ages())
     await call.access.require(Action.CLEAN_UP, Whose(tenant, ALL))
@@ -429,8 +436,7 @@ async def _wanted_jobs(call: Call, limit: int) -> tuple[Sequence[Job], int | Non
     rare one among millions of jobs neither keeps the user waiting nor the database busy for long.
     """
     whose, before = call.query.whose(), call.query.number("before")
-    texts = ("kind", "error", "error_code", "id")
-    kind, _, error_code, job_id = (call.query.text(name) for name in texts)
+    kind, error_code, job_id = (call.query.text(name) for name in ("kind", "error_code", "id"))
     since, until = call.query.moment("since"), call.query.moment("until")
     await call.access.require(Action.VIEW, whose)
     error = await _searchable_error(call, whose)
@@ -617,7 +623,10 @@ ROUTES: Final[Mapping[str, Mapping[str, Route]]] = {
     "/api/schedule/pause": {HTTPMethod.POST: Route(pause_schedule, _SCHEDULE)},
     "/api/schedule/resume": {HTTPMethod.POST: Route(resume_schedule, _SCHEDULE)},
     "/api/workers": {HTTPMethod.GET: Route(list_workers)},
-    "/api/clean-up": {HTTPMethod.POST: Route(clean_up, _CLEANUP, _AGES)},
+    "/api/clean-up": {
+        HTTPMethod.GET: Route(show_cleanup, _CLEANUP),
+        HTTPMethod.POST: Route(clean_up, _CLEANUP, _AGES),
+    },
     "/api/clean-up/preview": {HTTPMethod.POST: Route(preview_cleanup, _CLEANUP, _AGES)},
 }
 """Every address and method. Names travel as fields, because a schedule's may hold a slash."""

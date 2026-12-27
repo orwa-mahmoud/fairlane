@@ -3,7 +3,7 @@
 import json
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import count
 from typing import Any
@@ -11,9 +11,12 @@ from urllib.parse import urlencode
 
 import pytest
 
-from fairlane import ALL, Client, Job, JobState
-from fairlane.domain.jobs.entities import All, Progress
+from fairlane import ALL, Client, Job, JobState, Publish, Retention
+from fairlane.domain.bridges.brokers import Delivery
+from fairlane.domain.bridges.refusals import MessageRefusedError, RefusalReason
+from fairlane.domain.jobs.entities import All, JobSubmission, Progress
 from fairlane.domain.jobs.ports import Settlement
+from fairlane.domain.jobs.retention import LONGEST_DAYS
 from fairlane.errors import ConfigurationError, StoreBusyError
 from fairlane.ui import Action, Guard, Request, api, fairlane_ui
 from support.claims import claim_one, settle_one
@@ -360,6 +363,7 @@ async def test_refused_or_broken_guard_leaves_everything_unread_and_unchanged(
         ("POST", "/api/schedule/add", {"name": "c", **TIMES}, {"name": "a/b"}),
         ("POST", "/api/schedule/run", None, {"name": "a/b"}),
         ("GET", "/api/schedule/preview", None, {"name": "a/b", **TIMES}),
+        ("GET", "/api/clean-up", None, {"all_tenants": "true"}),
         ("POST", "/api/clean-up", {"failed_days": 0}, {"all_tenants": "true"}),
         ("POST", "/api/clean-up/preview", {"failed_days": 0}, {"all_tenants": "true"}),
         ("GET", "/api/jobs", None, {"tenant": "acme"}),
@@ -841,6 +845,51 @@ async def test_cleanup_without_a_tenant_leaves_the_jobs_of_every_tenant(client: 
     assert (await browser.post("/api/clean-up/preview", ages)).document["failed"] == 1
     assert (await browser.post("/api/clean-up", ages)).document["failed"] == 1
     assert await client.get(kept.id, tenant="acme") is not None
+
+
+async def test_cleanup_defaults_are_those_of_retention(client: Client) -> None:
+    answer = await Browser(client, Rules(everything)).get("/api/clean-up", all_tenants="true")
+    assert answer.status == 200
+    assert answer.document == {"ages": asdict(Retention()), "longest_days": LONGEST_DAYS}
+
+
+async def test_cleanup_counts_only_old_broker_rows(client: Client) -> None:
+    kept = await failed_job(client)
+    submitted = await client.store.enqueue(
+        JobSubmission(kind="reply", payload="{}", publish=Publish.OUTCOME)
+    )
+    job = await claim_one(client.store, submitted.job_id)
+    assert job is not None
+    await settle_one(client.store, job, Settlement(state=JobState.SUCCEEDED))
+    claimed = await client.store.claim_events(limit=1, seconds=60)
+    await client.store.settle_events(
+        claimed, sent=[claimed.events[0].id], set_aside={}, again_in={}
+    )
+    refusal = MessageRefusedError(RefusalReason.INVALID_DATA, "No text.")
+    await client.store.refuse(
+        "orders", Delivery(body=b"x", position="orders/1"), refusal, keep_content=False
+    )
+    ages = {
+        "succeeded_days": None,
+        "failed_days": None,
+        "history_days": None,
+        "key_days": None,
+        "event_days": 0,
+        "refused_days": 0,
+    }
+    preview = (
+        await Browser(client, Rules(everything)).post("/api/clean-up/preview", ages)
+    ).document
+    assert (preview["events"], preview["refused"], preview["failed"]) == (1, 1, 0)
+    assert await client.get(kept.id) is not None
+
+
+async def test_cleanup_accepts_the_longest_age_that_retention_allows(client: Client) -> None:
+    browser = Browser(client, Rules(everything))
+    allowed = await browser.post("/api/clean-up/preview", {"failed_days": 36_501})
+    refused = await browser.post("/api/clean-up/preview", {"failed_days": LONGEST_DAYS + 1})
+    assert allowed.status == 200
+    assert refused.status == 400
 
 
 @pytest.mark.parametrize(

@@ -19,6 +19,8 @@ const PERIODS = /** @type {const} */ ([
   ["failed_days", "Failed and cancelled jobs"],
   ["history_days", "History"],
   ["key_days", "Idempotency keys"],
+  ["event_days", "Events that a broker has"],
+  ["refused_days", "Refused messages, and events that a broker did not take"],
 ]);
 
 /** @param {View} view */
@@ -258,9 +260,9 @@ const QUESTIONS = {
     confirm: "Delete schedule",
     danger: true,
   }),
-  clean_up: ({ found, periods }) => ({
-    title: "Clean up old jobs",
-    text: "Deletes what ended more than this many days ago. An empty field keeps everything.",
+  clean_up: ({ found, periods, longestDays }) => ({
+    title: "Clean up old rows",
+    text: "Deletes what ended more than this many days ago. An empty field keeps that kind of row.",
     body: html`
       <div class="periods">
         ${PERIODS.map(
@@ -271,7 +273,7 @@ const QUESTIONS = {
                 type="number"
                 name="${name}"
                 min="0"
-                max="36500"
+                max="${longestDays}"
                 step="any"
                 value="${periods?.[name]}"
               />

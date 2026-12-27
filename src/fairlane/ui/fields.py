@@ -17,10 +17,10 @@ from fairlane.domain.jobs.entities import (
     validate_owner,
     validate_tenant,
 )
+from fairlane.domain.jobs.retention import LONGEST_DAYS
 from fairlane.ui.access import Whose
 from fairlane.ui.web import RequestError
 
-LONGEST_AGE_DAYS: Final = 36_500
 MOST_JOBS_AT_ONCE: Final = 100
 
 
@@ -180,9 +180,9 @@ class Body:
             if value is not None and not (
                 isinstance(value, int | float)
                 and not isinstance(value, bool)
-                and 0 <= value <= LONGEST_AGE_DAYS
+                and 0 <= value <= LONGEST_DAYS
             ):
-                raise _wrong(f"{name} must be a number of days from 0 to {LONGEST_AGE_DAYS}.")
+                raise _wrong(f"{name} must be a number of days from 0 to {LONGEST_DAYS}.")
             ages[name] = value
         return ages
 
