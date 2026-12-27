@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.0
+
+Fairlane connects to message brokers, helps to choose the size of a worker and sends traces. Run
+`fairlane migrate` before you start the new workers. It adds tables.
+
+What you may have to change:
+
+- **Give each step of a job its own name.** A name used twice in one attempt raises an error. In a loop,
+  put the number in the name.
+- **A closed client refuses work** on all four databases, until it is entered again.
+- **Hiding job data hides more.** The admin page also leaves out the text of the progress and of a
+  `JobFailedError`, and an error search looks at the type only.
+
+New:
+
+- [A bridge](docs/brokers.md) turns messages from RabbitMQ, Apache Kafka, Amazon SQS or NATS JetStream into
+  jobs, and tells other systems how jobs ended. A repeated message makes one job. A message that cannot
+  become a job is kept with the reason. Fairlane itself still needs no broker.
+- [`fairlane capacity`](docs/operations.md#choose-the-size-of-a-worker) shows what limits the queue and
+  suggests how many jobs should run at once, or how much CPU and memory the workers need.
+- [`OpenTelemetry()`](docs/workers.md#opentelemetry) puts each attempt into the trace of the request that
+  started it.
+- [The operations guide](docs/operations.md) has tested steps for an upgrade, a backup and a restore.
+- A worker warns about a `FAIRLANE_` variable that it does not know, and suggests the right name.
+- `FAIRLANE_REDIS_NAMESPACE` sets the Redis namespace for the command line.
+- The type `All` is public, for the guard of an admin page.
+
 ## 0.2.2 (2026-12-25)
 
 On SQLite and SQL Server, a client that closes leaves no connection open: neither one that is still at

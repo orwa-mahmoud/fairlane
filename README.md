@@ -24,7 +24,8 @@ Background jobs for asyncio that are fair to every tenant, kept in your own SQL 
 - **Failures are visible and safe to repair.** A lost worker's jobs are taken over. A message whose
   delivery is unknown waits for a person instead of being sent twice.
 
-There is no broker to run. Redis can speed up wake-ups and is never required.
+There is no broker to run. Redis can speed up wake-ups and is never required. If other systems speak
+through RabbitMQ, Kafka, Amazon SQS or NATS, [a bridge connects them](#message-brokers).
 
 [Documentation](https://fairlane.orwamahmoud.com/docs/) · [Guides](https://fairlane.orwamahmoud.com/guides/) · [Reference](https://fairlane.orwamahmoud.com/docs/reference/) · [Questions](https://fairlane.orwamahmoud.com/faq/)
 
@@ -102,8 +103,51 @@ fairlane show JOB_ID --tenant acme --content
 
 `fairlane[redis]` adds wake-ups through Redis to any of them.
 
-**Status:** version 0.2 is verified on SQLite, PostgreSQL 17, MySQL 8.4 and SQL Server 2022, with
+**Status:** version 0.3 is verified on SQLite, PostgreSQL 17, MySQL 8.4 and SQL Server 2022, with
 and without Redis. The [database guide](https://fairlane.orwamahmoud.com/docs/databases/) says what differs between them.
+
+## Message brokers
+
+Your application puts jobs into its database without a broker. When other systems use one, a bridge
+turns their messages into jobs and tells them how the jobs ended:
+
+```python
+import os
+
+from fairlane import Bridge, Intake, Route
+from fairlane.brokers import RabbitExchange, RabbitMQ, RabbitQueue
+
+server = RabbitMQ(url=os.environ["RABBITMQ_URL"])
+bridge = Bridge(
+    source="billing",
+    intakes=[
+        Intake(
+            name="orders",
+            queue=RabbitQueue(server=server, name="orders"),
+            routes=[Route(source="shop", event="order.paid", job=greet, tenants=["acme"])],
+        )
+    ],
+    publish_to=RabbitExchange(server=server, name="jobs"),
+)
+```
+
+```sh
+fairlane bridge app:bridge
+```
+
+A message that arrives twice makes one job. An event is stored together with the end of its job and sent
+until the broker has it. Install `fairlane[rabbitmq]`, `fairlane[kafka]`, `fairlane[sqs]` or
+`fairlane[nats]`, and read [the guide](https://fairlane.orwamahmoud.com/docs/brokers/).
+
+## Operating a queue
+
+- `fairlane capacity` reads what your jobs did in the last hour and suggests
+  [how many should run at once](https://fairlane.orwamahmoud.com/features/worker-size/).
+- `fairlane[opentelemetry]` puts each attempt into
+  [the trace of the request](https://fairlane.orwamahmoud.com/features/opentelemetry/) that started it.
+  [Prometheus metrics](https://fairlane.orwamahmoud.com/features/metrics/) need no package.
+- [The operations guide](https://fairlane.orwamahmoud.com/docs/operations/) covers failed work, upgrades,
+  backups and restores.
 
 ## Learn more
 
@@ -111,7 +155,8 @@ and without Redis. The [database guide](https://fairlane.orwamahmoud.com/docs/da
   recurring jobs.
 - [Running workers](https://fairlane.orwamahmoud.com/docs/workers/): how many jobs run at once, lanes, tenants, shutdown, metrics.
 - [Operating a queue](https://fairlane.orwamahmoud.com/docs/operations/): finding and repairing failed work, cleanup, upgrades,
-  troubleshooting.
+  backups, troubleshooting.
+- [Message brokers](https://fairlane.orwamahmoud.com/docs/brokers/): routes, repeated and refused messages, events.
 - [Databases and Redis](https://fairlane.orwamahmoud.com/docs/databases/): connections, pools, caller-owned transactions, limits.
 - [Performance](https://fairlane.orwamahmoud.com/docs/performance/): how to measure, and what was measured.
 - [Compatibility and releases](https://fairlane.orwamahmoud.com/docs/compatibility/): what a version promises, and going back.
