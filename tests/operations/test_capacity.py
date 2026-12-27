@@ -8,9 +8,11 @@ import pytest
 
 from fairlane import Client, JobContext, JobRegistry, Worker
 from fairlane.cli.main import main
-from fairlane.domain.scheduling.seen import FEW_ATTEMPTS
+from fairlane.domain.scheduling.queue_limit import limit_text
+from fairlane.domain.scheduling.seen import FEW_ATTEMPTS, oldest_wait
+from fairlane.domain.scheduling.sizing import report_of
 from fairlane.errors import ConfigurationError
-from fairlane.sdk.capacity import demand_document, replay_capacity
+from fairlane.sdk.capacity import demand_document, demand_of_document
 from support.compute_jobs import Order, inspect
 from support.compute_jobs import jobs as compute_jobs
 from support.databases import Database
@@ -36,7 +38,7 @@ async def test_sparse_attempts_show_a_range_instead_of_a_typical_time(client: Cl
             submitted = await client.enqueue(quick, Order(number))
             await finished(client, submitted.job_id, tenant=None)
         report = await client.capacity()
-    kind = next(item for item in report.kinds if item.kind == "quick")
+    kind = next(item for item in report.demand.kinds if item.kind == "quick")
     assert kind.attempts == 3
     assert kind.too_few
     assert kind.running.typical is None
@@ -51,13 +53,13 @@ async def test_enough_attempts_give_a_typical_time_and_a_size(client: Client) ->
             submitted = await client.enqueue(quick, Order(number))
             await finished(client, submitted.job_id, tenant=None)
         report = await client.capacity()
-    kind = next(item for item in report.kinds if item.kind == "quick")
+    kind = next(item for item in report.demand.kinds if item.kind == "quick")
     assert not kind.too_few
     assert kind.running.typical is not None
     assert kind.compute is False
     assert report.suggestion.jobs_at_once is not None
     assert report.suggestion.cpu_millicores is None
-    assert report.window_starts_at < report.window_ends_at
+    assert report.demand.window_starts_at < report.demand.window_ends_at
 
 
 async def test_a_size_that_cannot_hold_a_job_is_refused_by_name(client: Client) -> None:
@@ -73,7 +75,6 @@ async def test_a_size_that_cannot_hold_a_job_is_refused_by_name(client: Client) 
         with pytest.raises(ConfigurationError, match="wide"):
             await client.capacity(cpu_millicores=50, memory_mib=50)
         report = await client.capacity(cpu_millicores=1000, memory_mib=1024)
-    assert report.refused is None
     assert report.workers
     assert report.workers[0].left.cpu_millicores == 1000
 
@@ -103,19 +104,23 @@ async def test_full_workers_are_named_as_the_limit(client: Client, database: Dat
         async def saturated() -> bool:
             seen = await client.capacity()
             workers = await client.workers()
-            return seen.waiting >= 2 and any(item.report.running == 1 for item in workers)
+            return seen.demand.waiting_jobs >= 2 and any(
+                item.report.running == 1 for item in workers
+            )
 
         await until(saturated)
         report = await client.capacity()
-        assert report.waiting >= 2
+        bottleneck = limit_text(report.limit)
+        assert report.demand.waiting_jobs >= 2
         assert report.limit.kind == "held-now"
         assert report.limit.reason.value == "full_jobs"
-        assert "held-now" in report.bottleneck
-        assert "full" in report.bottleneck
+        assert "held-now" in bottleneck
+        assert "full" in bottleneck
         room = await client.capacity(jobs_at_once=4)
+        room_text = limit_text(room.limit)
         assert room.workers[0].left.tasks >= 1
-        assert "full" not in room.bottleneck
-        assert "held-now" in room.bottleneck
+        assert "full" not in room_text
+        assert "held-now" in room_text
         assert await asyncio.to_thread(main, ["--database", database.url, "capacity"]) == 0
         hold.set()
         await finished(client, first.job_id, tenant=None)
@@ -141,19 +146,18 @@ async def test_record_and_replay_keep_kinds_and_leave_out_private_data(
             == 0
         )
         live = await client.capacity()
-        demand = await client.demand()
     recorded = path.read_text()
     assert "acme" not in recorded
     assert submitted.job_id not in recorded
     document = json.loads(recorded)
-    replayed = replay_capacity(document)
-    assert replayed.attempts == live.attempts
-    assert replayed.kinds[0].kind == "quick"
+    replayed = report_of(demand_of_document(document))
+    assert replayed.demand.attempts == live.demand.attempts
+    assert replayed.demand.kinds[0].kind == "quick"
     assert "attempts" not in document
     assert "tenant" not in recorded
     assert "payload" not in recorded
-    assert demand.kinds[0].kind == "quick"
-    assert demand_document(demand)["kinds"][0]["kind"] == "quick"
+    assert live.demand.kinds[0].kind == "quick"
+    assert demand_document(live.demand)["kinds"][0]["kind"] == "quick"
     assert main(["capacity", "--replay", str(path)]) == 0
 
 
@@ -176,7 +180,7 @@ async def test_a_calculation_job_reports_child_cpu_and_memory(client: Client) ->
         await until(lambda: _compute_seen(client))
         report = await client.capacity()
         stored = (await client.workers())[0]
-        kind = next(item for item in report.kinds if item.kind == "inspect")
+        kind = next(item for item in report.demand.kinds if item.kind == "inspect")
         assert kind.compute
         assert kind.child_cpu is not None
         assert kind.child_memory_mib is not None
@@ -200,8 +204,10 @@ async def test_a_retry_whose_time_has_come_counts_as_waiting(
     finally:
         await stored.close()
     report = await client.capacity()
-    assert report.waiting >= 1
-    assert report.oldest_wait_kind == "quick"
+    oldest = oldest_wait(report.demand.waiting)
+    assert report.demand.waiting_jobs >= 1
+    assert oldest is not None
+    assert oldest.kind == "quick"
 
 
 async def _has_worker(client: Client) -> bool:

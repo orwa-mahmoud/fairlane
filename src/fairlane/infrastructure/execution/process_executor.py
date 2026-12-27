@@ -76,7 +76,6 @@ class ProcessExecutor:
         self._slots = slots
         self._threads = self._new_threads()
         self._idle: list[_Child] = []
-        self._child_use: dict[str, tuple[float, int]] = {}
 
     async def run(
         self,
@@ -85,6 +84,7 @@ class ProcessExecutor:
         context: JobContext,
         *,
         begun: Callable[[], None],
+        child_used: Callable[[float, int], None] | None = None,
     ) -> str:
         child = None
         done = None
@@ -93,7 +93,8 @@ class ProcessExecutor:
             await self._get_ready(child)
             begun()
             done = await self._converse(child, job, definition, context)
-            self._child_use[job.id] = (done.cpu_seconds, done.memory_peak_mib)
+            if child_used is not None:
+                child_used(done.cpu_seconds, done.memory_peak_mib)
         except (EOFError, OSError) as exc:
             raise HandlerProcessLostError(job.id) from exc
         finally:
@@ -106,10 +107,6 @@ class ProcessExecutor:
             logger.error("Job %s failed in its child process:\n%s", job.id, done.traceback)
             raise HandlerFailedError(done.failure)
         return done.result
-
-    def take_child_use(self, job_id: str) -> tuple[float, int] | None:
-        """Return the CPU time and memory peak of the child that ran this job."""
-        return self._child_use.pop(job_id, None)
 
     async def close(self) -> None:
         """End every child and thread. A worker that runs again starts new ones."""

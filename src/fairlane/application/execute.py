@@ -34,18 +34,16 @@ class Executor(Protocol):
         context: JobContext,
         *,
         begun: Callable[[], None],
+        child_used: Callable[[float, int], None] | None = None,
     ) -> str:
         """Run the handler, and call ``begun`` first, once nothing else has to start for it.
 
-        Cancelling it returns only after the handler has stopped.
+        ``child_used`` is called with the child's CPU seconds and memory peak when a child ran
+        the job. Cancelling it returns only after the handler has stopped.
         """
         ...
 
     async def close(self) -> None: ...
-
-    def take_child_use(self, job_id: str) -> tuple[float, int] | None:
-        """Return the child's CPU seconds and memory peak, or None when none was measured."""
-        ...
 
 
 async def run_attempt(
@@ -56,6 +54,7 @@ async def run_attempt(
     *,
     is_stopped: Callable[[], bool],
     keep_message: bool = False,
+    child_used: Callable[[float, int], None] | None = None,
 ) -> Settlement:
     """Run a handler within its time limit and decide what its ending means.
 
@@ -64,7 +63,7 @@ async def run_attempt(
     3.12 leaves it like that. With ``keep_message`` the text of an error is part of the settlement.
     """
     try:
-        attempt = partial(executor.run, job, definition, context)
+        attempt = partial(executor.run, job, definition, context, child_used=child_used)
         result = await _limited(attempt, definition.options.timeout_seconds)
     except (KeyboardInterrupt, GeneratorExit):
         raise  # Python itself ends the worker or the attempt.

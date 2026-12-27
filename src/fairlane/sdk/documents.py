@@ -12,10 +12,12 @@ from fairlane.domain.jobs.entities import HistoryEntry, Job, JobEvent
 from fairlane.domain.schedules.entities import StoredSchedule
 from fairlane.domain.scheduling.capacity import Capacity
 from fairlane.domain.scheduling.explain import Explanation
+from fairlane.domain.scheduling.queue_limit import limit_text
 from fairlane.domain.scheduling.resources import Resources
-from fairlane.domain.scheduling.seen import KindSeen, TimeSeen, WorkerSeen
+from fairlane.domain.scheduling.seen import oldest_wait
 from fairlane.domain.scheduling.sizing import CapacityReport
 from fairlane.domain.workers import StoredWorker
+from fairlane.sdk.capacity import plain
 
 type Document = Mapping[str, Any]
 
@@ -151,89 +153,32 @@ def schedule_document(stored: StoredSchedule) -> Document:
 
 def capacity_document(report: CapacityReport) -> Document:
     """Describe a capacity report. Observed times and reserved amounts stay apart."""
-    return {
-        "window_starts_at": _time(report.window_starts_at),
-        "window_ends_at": _time(report.window_ends_at),
-        "attempts": report.attempts,
-        "history_rows": report.history_rows,
-        "history_cut": report.history_cut,
-        "waiting_cut": report.waiting_cut,
-        "kinds": [_kind_document(kind) for kind in report.kinds],
-        "workers": [_worker_seen_document(worker) for worker in report.workers],
-        "waiting": report.waiting,
-        "oldest_wait_seconds": report.oldest_wait_seconds,
-        "oldest_wait_lane": report.oldest_wait_lane,
-        "oldest_wait_kind": report.oldest_wait_kind,
-        "bottleneck": report.bottleneck,
-        "limit": {
-            "reason": report.limit.reason.value,
-            "worker": report.limit.worker,
-            "kind": report.limit.kind,
-            "lane": report.limit.lane,
-        },
-        "refused": report.refused,
-        "suggestion": {
-            "jobs_at_once": report.suggestion.jobs_at_once,
-            "cpu_millicores": report.suggestion.cpu_millicores,
-            "memory_mib": report.suggestion.memory_mib,
-            "role_split": report.suggestion.role_split,
-            "assumptions": list(report.suggestion.assumptions),
-            "too_few": report.suggestion.too_few,
-            "lower_limit": report.suggestion.lower_limit,
-        },
-        "asked": asdict(report.asked),
+    demand = report.demand
+    oldest = oldest_wait(demand.waiting)
+    wait = (
+        None
+        if oldest is None
+        else max(0.0, (demand.window_ends_at - oldest.oldest_due_at).total_seconds())
+    )
+    document: dict[str, Any] = plain(asdict(demand))
+    document["attempts"] = demand.attempts
+    document["waiting"] = demand.waiting_jobs
+    document["workers"] = [
+        {**plain(asdict(worker)), "left": plain(asdict(worker.left))} for worker in report.workers
+    ]
+    document["oldest_wait_seconds"] = wait
+    document["oldest_wait_lane"] = None if oldest is None else oldest.lane
+    document["oldest_wait_kind"] = None if oldest is None else oldest.kind
+    document["bottleneck"] = limit_text(report.limit)
+    document["limit"] = {
+        "reason": report.limit.reason.value,
+        "worker": report.limit.worker,
+        "kind": report.limit.kind,
+        "lane": report.limit.lane,
     }
-
-
-def _kind_document(kind: KindSeen) -> Document:
-    return {
-        "kind": kind.kind,
-        "lane": kind.lane,
-        "attempts": kind.attempts,
-        "per_minute": kind.per_minute,
-        "running": _time_seen(kind.running),
-        "waiting": None if kind.waiting is None else _time_seen(kind.waiting),
-        "reserved": asdict(kind.reserved),
-        "cpu": "not measured" if not kind.compute else None,
-        "child_cpu": None if kind.child_cpu is None else _time_seen(kind.child_cpu),
-        "child_memory_mib": kind.child_memory_mib,
-        "too_few": kind.too_few,
-    }
-
-
-def _time_seen(seen: TimeSeen) -> Document:
-    return {
-        "attempts": seen.attempts,
-        "shortest": seen.shortest,
-        "longest": seen.longest,
-        "average": seen.average,
-        "typical": seen.typical,
-    }
-
-
-def _worker_seen_document(worker: WorkerSeen) -> Document:
-    connections = None if worker.connections is None else asdict(worker.connections)
-    if connections is not None:
-        connections = {
-            **connections,
-            "left": worker.connections.size - worker.connections.in_use
-            if worker.connections
-            else 0,
-        }
-    return {
-        "name": worker.name,
-        "health": worker.health,
-        "mode": worker.mode.value,
-        "used": asdict(worker.used),
-        "total": asdict(worker.total),
-        "left": asdict(worker.left),
-        "peak_used": None if worker.peak_used is None else asdict(worker.peak_used),
-        "process_cpu_seconds": worker.process_cpu_seconds,
-        "process_memory_mib": worker.process_memory_mib,
-        "connections": connections,
-        "paused": worker.paused,
-        "counted_as_asked": worker.counted_as_asked,
-    }
+    document["suggestion"] = plain(asdict(report.suggestion))
+    document["asked"] = plain(asdict(report.asked))
+    return document
 
 
 def worker_document(worker: StoredWorker) -> Document:

@@ -5,13 +5,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from fairlane.domain.scheduling.capacity import Mode
+from fairlane.domain.scheduling.fit import AskedSize
 from fairlane.domain.scheduling.seen import Demand, WaitingSeen, WorkerSeen, oldest_wait, running
 
 
 class LimitReason(StrEnum):
     """Why the queue is held, or that nothing holds it."""
 
-    REFUSED = "refused"
     NO_WORKER = "no_worker"
     MEMORY_PAUSE = "memory_pause"
     CONNECTIONS = "connections"
@@ -30,42 +30,23 @@ class QueueLimit:
     worker: str | None = None
     kind: str | None = None
     lane: str | None = None
-    refused: str | None = None
-    asked_jobs_at_once: int | None = None
-    asked_cpu_millicores: int | None = None
-    asked_memory_mib: int | None = None
+    asked: AskedSize | None = None
 
 
-def limit_of(
-    demand: Demand,
-    workers: Sequence[WorkerSeen],
-    *,
-    refused: str | None,
-    asked_fits: bool,
-    asked_jobs_at_once: int | None,
-    asked_cpu_millicores: int | None,
-    asked_memory_mib: int | None,
-) -> QueueLimit:
+def limit_of(demand: Demand, workers: Sequence[WorkerSeen], asked: AskedSize) -> QueueLimit:
     """Name what limits the queue from the workers and the jobs that wait."""
     oldest = oldest_wait(demand.waiting)
-    if refused is not None:
-        return QueueLimit(
-            reason=LimitReason.REFUSED,
-            kind=None if oldest is None else oldest.kind,
-            lane=None if oldest is None else oldest.lane,
-            refused=refused,
-        )
     live = [worker for worker in workers if running(worker)]
     blocked = _blocked(live)
     if blocked is not None:
         return blocked
-    if asked_fits and any(not worker.counted_as_asked for worker in live):
+    if asked.given and any(
+        worker.mode is not asked.mode for worker in demand.workers if running(worker)
+    ):
         return QueueLimit(
             reason=LimitReason.OTHER_MODE,
             kind=None if oldest is None else oldest.kind,
-            asked_jobs_at_once=asked_jobs_at_once,
-            asked_cpu_millicores=asked_cpu_millicores,
-            asked_memory_mib=asked_memory_mib,
+            asked=asked,
         )
     if oldest is None:
         return QueueLimit(reason=LimitReason.IDLE)
@@ -83,8 +64,6 @@ _TEXT: dict[LimitReason, str] = {
 
 def limit_text(limit: QueueLimit) -> str:
     """Write the sentence for one limit."""
-    if limit.reason is LimitReason.REFUSED:
-        return limit.refused or "That size cannot hold a job that was seen."
     if limit.reason is LimitReason.CONNECTIONS:
         return f"Database connections are the limit on {limit.worker}."
     if limit.reason is LimitReason.OTHER_MODE:
@@ -149,10 +128,11 @@ def _tightest(workers: Sequence[WorkerSeen]) -> WorkerSeen:
 
 
 def _other_mode_text(limit: QueueLimit) -> str:
+    asked = limit.asked or AskedSize()
     size = (
-        f"{limit.asked_jobs_at_once} jobs at once"
-        if limit.asked_jobs_at_once is not None
-        else f"{limit.asked_cpu_millicores} millicores and {limit.asked_memory_mib} MiB"
+        f"{asked.jobs_at_once} jobs at once"
+        if asked.jobs_at_once is not None
+        else f"{asked.cpu_millicores} millicores and {asked.memory_mib} MiB"
     )
     waits = "" if limit.kind is None else f" {limit.kind} waits."
     return (

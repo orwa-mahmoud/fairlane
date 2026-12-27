@@ -15,7 +15,7 @@ from fairlane._numbers import LARGEST_NUMBER
 from fairlane.bootstrap.backends import BACKEND_DRIVERS, DRIVERS, parse_backend
 from fairlane.bootstrap.stores import file_of
 from fairlane.bootstrap.wakeups import check_namespace
-from fairlane.cli import bridge_commands, commands
+from fairlane.cli import bridge_commands, capacity_command, commands
 from fairlane.cli.output import as_json, writable
 from fairlane.configuration.settings import (
     ADMIN_VARIABLES,
@@ -149,7 +149,7 @@ def _run(arguments: Namespace) -> commands.Answer:
     if arguments.command == "capacity" and arguments.replay:
         if arguments.record:
             raise ConfigurationError("Give --record or --replay, not both.")
-        return commands.replay_capacity_command(arguments)
+        return capacity_command.replay_capacity_command(arguments)
     if arguments.run is None:
         return commands.preview_schedule(arguments)
     return asyncio.run(_with_client(arguments))
@@ -230,6 +230,7 @@ def command_parser() -> ArgumentParser:
     _add_jobs(group)
     _add_schedules(group)
     _add(group, "workers", commands.list_workers, "list workers and their load")
+    _add_bridge(group)
     _add_capacity(group)
     _add_cleanup(group)
     _add_delete_tenant(group)
@@ -454,7 +455,7 @@ def _rule(command: ArgumentParser) -> None:
 
 def _add_capacity(group: "Group") -> None:
     summary = "report observed demand and a size for a worker"
-    command = _add(group, "capacity", commands.capacity, summary)
+    command = _add(group, "capacity", capacity_command.capacity, summary)
     command.add_argument(
         "--hours", type=float, default=1.0, help="how far back to read ended attempts"
     )

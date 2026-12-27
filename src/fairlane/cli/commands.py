@@ -1,7 +1,6 @@
 """What each command does, through the same client an application uses."""
 
 import asyncio
-import json
 import logging
 import os
 import signal
@@ -23,10 +22,8 @@ from fairlane.domain.schedules.entities import StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence, preview
 from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.errors import ConfigurationError, JobNotFoundError, StaleJobError
-from fairlane.sdk.capacity import advise_demand, demand_document, replay_capacity
 from fairlane.sdk.client import Client
 from fairlane.sdk.documents import (
-    capacity_document,
     data_document,
     explanation_document,
     history_document,
@@ -314,49 +311,6 @@ async def run_schedule(client: Client, arguments: Namespace) -> Answer:
 async def delete_schedule(client: Client, arguments: Namespace) -> Answer:
     await client.delete_schedule(arguments.name, tenant=arguments.tenant)
     return Answer({"deleted": arguments.name}, f"Deleted {arguments.name}.")
-
-
-async def capacity(client: Client, arguments: Namespace) -> Answer:
-    """Report observed demand and a size for a worker. Nothing is changed."""
-    demand = await client.demand(window_seconds=arguments.hours * 3600)
-    if arguments.record is not None:
-        _write_record(Path(arguments.record), demand_document(demand))
-    report = advise_demand(
-        demand,
-        jobs_at_once=arguments.jobs_at_once,
-        cpu_millicores=arguments.cpu_millicores,
-        memory_mib=arguments.memory_mib,
-    )
-    return Answer(capacity_document(report), output.capacity_text(report))
-
-
-def replay_capacity_command(arguments: Namespace) -> Answer:
-    """Advise from a record file. This needs no database."""
-    report = replay_capacity(
-        _read_record(Path(arguments.replay)),
-        jobs_at_once=arguments.jobs_at_once,
-        cpu_millicores=arguments.cpu_millicores,
-        memory_mib=arguments.memory_mib,
-    )
-    return Answer(capacity_document(report), output.capacity_text(report))
-
-
-def _write_record(path: Path, document: object) -> None:
-    path.write_text(json.dumps(document, indent=2), encoding="utf-8")
-
-
-def _read_record(path: Path) -> dict[str, object]:
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ConfigurationError(
-            f"Cannot read the capacity record {path.name}. Give a file that --record wrote."
-        ) from exc
-    if not isinstance(document, dict):
-        raise ConfigurationError(
-            "That file is not a capacity record of this release. Write one with --record."
-        )
-    return document
 
 
 async def list_workers(client: Client, _: Namespace) -> Answer:

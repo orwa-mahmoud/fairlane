@@ -1,5 +1,6 @@
 """What a capacity report saw: kinds, workers, waiting jobs and the window."""
 
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -69,14 +70,16 @@ class WorkerSeen:
     running: int
     used: Resources
     total: Resources
-    left: Resources
     peak_used: Resources | None
     process_cpu_seconds: float | None
     process_memory_mib: int | None
     connections: ConnectionUse | None
     paused: bool
-    counted_as_asked: bool
-    """False when the asked size counts a different resource than the worker does now."""
+
+    @property
+    def left(self) -> Resources:
+        """What this worker still has free."""
+        return self.total - self.used
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -143,33 +146,6 @@ def demand_of(
     )
 
 
-def asked_worker(
-    worker: WorkerSeen, *, mode: Mode, total: Resources, same_mode: bool
-) -> WorkerSeen:
-    """Return the worker as it would look with another size."""
-    if same_mode:
-        used = worker.used
-    elif mode is Mode.FIFO:
-        used = Resources(tasks=worker.running)
-    else:
-        used = Resources()
-    return WorkerSeen(
-        name=worker.name,
-        health=worker.health,
-        mode=mode,
-        running=worker.running,
-        used=used,
-        total=total,
-        left=total - used,
-        peak_used=worker.peak_used,
-        process_cpu_seconds=worker.process_cpu_seconds,
-        process_memory_mib=worker.process_memory_mib,
-        connections=worker.connections,
-        paused=worker.paused,
-        counted_as_asked=same_mode,
-    )
-
-
 def running(worker: WorkerSeen) -> bool:
     return worker.health == WorkerHealth.RUNNING.value
 
@@ -183,9 +159,9 @@ def oldest_wait(waiting: Sequence[WaitingSeen]) -> WaitingSeen | None:
 def _kinds(
     attempts: Sequence[EndedAttempt], compute: Mapping[str, ComputeUse], window: float
 ) -> tuple[KindSeen, ...]:
-    grouped: dict[tuple[str, str], list[EndedAttempt]] = {}
+    grouped: dict[tuple[str, str], list[EndedAttempt]] = defaultdict(list)
     for attempt in attempts:
-        grouped.setdefault((attempt.kind, attempt.lane), []).append(attempt)
+        grouped[attempt.kind, attempt.lane].append(attempt)
     ranked = sorted(grouped.items(), key=lambda item: (-len(item[1]), item[0]))
     shown = ranked[:KINDS_SHOWN]
     rest = ranked[KINDS_SHOWN:]
@@ -265,20 +241,18 @@ def _worker_seen(stored: StoredWorker) -> WorkerSeen:
         running=report.running,
         used=used,
         total=report.capacity.total,
-        left=report.capacity.total - used,
         peak_used=report.peak_used,
         process_cpu_seconds=report.process_cpu_seconds,
         process_memory_mib=report.process_memory_mib,
         connections=report.connections,
         paused=report.memory is not None and report.memory.paused,
-        counted_as_asked=True,
     )
 
 
 def _waiting(jobs: Sequence[DueJob]) -> tuple[WaitingSeen, ...]:
-    grouped: dict[tuple[str, str], list[DueJob]] = {}
+    grouped: dict[tuple[str, str], list[DueJob]] = defaultdict(list)
     for job in jobs:
-        grouped.setdefault((job.kind, job.lane), []).append(job)
+        grouped[job.kind, job.lane].append(job)
     found = [
         WaitingSeen(
             kind=kind,

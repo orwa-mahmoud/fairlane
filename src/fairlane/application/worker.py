@@ -276,15 +276,6 @@ class WorkerRunner:
             )
             return None, None
 
-    def _remember_child(self, job: Job, executor: Executor) -> None:
-        seen = executor.take_child_use(job.id)
-        if seen is None:
-            return
-        cpu_seconds, memory_mib = seen
-        self._peaks.note_child(
-            job.submission.kind, cpu_seconds=cpu_seconds, memory_peak_mib=memory_mib
-        )
-
     def _sample(self, report: WorkerReport) -> None:
         """Tell observers the same, and which jobs the last look passed over."""
         self._events.emit(
@@ -425,7 +416,6 @@ class WorkerRunner:
         started = time.monotonic()
         outcome = JobEvent.LEASE_LOST
         settlement: Settlement | None = None
-        executor: Executor | None = None
         try:
             definition = self._registry.resolve(submission.kind, submission.payload_version)
             executor = self._executors[definition.options.profile]
@@ -436,6 +426,11 @@ class WorkerRunner:
                 context,
                 is_stopped=lambda: job.id in self._stop_reasons,
                 keep_message=self._options.keep_error_messages,
+                child_used=lambda cpu_seconds, memory_peak_mib: self._peaks.note_child(
+                    job.submission.kind,
+                    cpu_seconds=cpu_seconds,
+                    memory_peak_mib=memory_peak_mib,
+                ),
             )
             self._make_room(job)
             if state := await self._settle(job, settlement):
@@ -450,8 +445,6 @@ class WorkerRunner:
                     outcome = EVENT_OF_STATE[state]
             raise
         finally:
-            if executor is not None:
-                self._remember_child(job, executor)
             self._stop_reasons.pop(job.id, None)
             self._ended.discard(job.id)
             self._leaving.pop(job.id, None)

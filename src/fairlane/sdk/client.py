@@ -9,7 +9,8 @@ from datetime import datetime
 from types import TracebackType
 from typing import Self
 
-from fairlane.application.capacity import read_capacity, read_demand
+from fairlane._starting import end_starting_child
+from fairlane.application.capacity import read_demand
 from fairlane.application.changes import ChangeWatch
 from fairlane.application.wakeup import WakeSignal, WakeTransport
 from fairlane.bootstrap.stores import open_store
@@ -52,8 +53,8 @@ from fairlane.domain.schedules.entities import Missed, Schedule, StoredSchedule
 from fairlane.domain.schedules.recurrence import Recurrence
 from fairlane.domain.scheduling.explain import Explanation, explain
 from fairlane.domain.scheduling.fit import AskedSize
-from fairlane.domain.scheduling.seen import WINDOW_SECONDS, Demand
-from fairlane.domain.scheduling.sizing import CapacityReport
+from fairlane.domain.scheduling.seen import WINDOW_SECONDS
+from fairlane.domain.scheduling.sizing import CapacityReport, report_of
 from fairlane.domain.tenant_guard import TenantGuard
 from fairlane.domain.workers import StoredWorker, WorkerHealth
 from fairlane.errors import (
@@ -394,19 +395,15 @@ class Client:
         ``jobs_at_once``, or ``cpu_millicores`` with ``memory_mib``, asks what that size would do.
         A size in which a seen job can never fit is refused and names the job.
         """
-        return await read_capacity(
-            self.store,
-            window_seconds=window_seconds,
+        demand = await read_demand(self.store, window_seconds=window_seconds)
+        return report_of(
+            demand,
             asked=AskedSize(
                 jobs_at_once=jobs_at_once,
                 cpu_millicores=cpu_millicores,
                 memory_mib=memory_mib,
             ),
         )
-
-    async def demand(self, *, window_seconds: float = WINDOW_SECONDS) -> Demand:
-        """Read the sums a capacity report is made from. Nothing is written."""
-        return await read_demand(self.store, window_seconds=window_seconds)
 
     async def check_schema(self) -> None:
         """Raise ``SchemaError`` unless this release can work with the tables."""

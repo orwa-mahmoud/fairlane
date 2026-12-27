@@ -1,28 +1,72 @@
 """Which size fits the demand that was seen, and whether an asked size can hold a job."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import ceil
 from typing import Final
 
 from fairlane.domain.scheduling.capacity import Mode
 from fairlane.domain.scheduling.resources import Resources
-from fairlane.domain.scheduling.seen import FEW_ATTEMPTS, OTHER, KindSeen, WaitingSeen, WorkerSeen
+from fairlane.domain.scheduling.seen import (
+    FEW_ATTEMPTS,
+    OTHER,
+    Demand,
+    KindSeen,
+    WorkerSeen,
+)
 from fairlane.errors import ConfigurationError
 
 HEADROOM: Final = 0.2
-"""The share of CPU and memory a suggestion leaves free."""
+"""The share of places, CPU and memory a suggestion leaves free."""
+SLOW_WAIT_SECONDS: Final = 1.0
+"""A role split is said only when the slow lane waited at least this long."""
+SLOW_WAIT_TIMES: Final = 5
+"""And only when that wait is at least this many times the faster lane."""
 LANES_FOR_SPLIT: Final = 2
 """A role split needs waits on at least this many lanes."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AskedSize:
-    """A size an operator wants the report to try. None keeps the workers as they are."""
+    """A size an operator wants the report to try. Empty keeps the workers as they are."""
 
     jobs_at_once: int | None = None
     cpu_millicores: int | None = None
     memory_mib: int | None = None
+
+    def __post_init__(self) -> None:
+        mixed = self.cpu_millicores is not None or self.memory_mib is not None
+        if self.jobs_at_once is not None and mixed:
+            raise ConfigurationError("Give a number of jobs, or CPU and memory, not both.")
+        if self.jobs_at_once is None and (self.cpu_millicores is None) != (self.memory_mib is None):
+            raise ConfigurationError("Give --cpu-millicores and --memory-mib together.")
+        if self.jobs_at_once is not None:
+            _whole("jobs_at_once", self.jobs_at_once)
+        if self.cpu_millicores is not None:
+            _whole("cpu_millicores", self.cpu_millicores)
+        if self.memory_mib is not None:
+            _whole("memory_mib", self.memory_mib)
+
+    @property
+    def given(self) -> bool:
+        """Tell whether the operator named a size to try."""
+        return self.jobs_at_once is not None or self.cpu_millicores is not None
+
+    @property
+    def mode(self) -> Mode | None:
+        """The way that size sets up a worker, or None when none was named."""
+        if not self.given:
+            return None
+        return Mode.FIFO if self.jobs_at_once is not None else Mode.WEIGHTED
+
+    @property
+    def total(self) -> Resources | None:
+        """The room that size gives one worker, or None when none was named."""
+        if self.jobs_at_once is not None:
+            return Resources(tasks=self.jobs_at_once)
+        if self.cpu_millicores is not None and self.memory_mib is not None:
+            return Resources(cpu_millicores=self.cpu_millicores, memory_mib=self.memory_mib)
+        return None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -39,69 +83,47 @@ class Suggestion:
     """True when jobs wait, so the size is the least that would have finished what ended."""
 
 
-def asked_fits(asked: AskedSize) -> bool:
-    """Tell whether the operator named a size to try."""
+def never_fits(kind: KindSeen, size: Resources, *, mode: Mode) -> bool:
+    """Tell whether one job of this kind can never fit in this size.
+
+    The scheduler places a job by what it reserves. A reused child's memory peak is not that.
+    """
+    if kind.kind == OTHER or mode is Mode.FIFO:
+        return False
     return (
-        asked.jobs_at_once is not None
-        or asked.cpu_millicores is not None
-        or asked.memory_mib is not None
+        kind.reserved.cpu_millicores > size.cpu_millicores
+        or kind.reserved.memory_mib > size.memory_mib
     )
 
 
-def require_asked(asked: AskedSize) -> None:
-    """Refuse a size that is not a whole number of jobs, or of CPU and memory together."""
-    if asked.jobs_at_once is not None and asked.jobs_at_once < 1:
-        raise ConfigurationError("jobs_at_once must be a whole number from 1.")
-    mixed = asked.cpu_millicores is not None or asked.memory_mib is not None
-    if asked.jobs_at_once is not None and mixed:
-        raise ConfigurationError("Give a number of jobs, or CPU and memory, not both.")
-    if asked.jobs_at_once is None and (asked.cpu_millicores is None) != (asked.memory_mib is None):
-        raise ConfigurationError("Give --cpu-millicores and --memory-mib together.")
-    for name, value in (
-        ("cpu_millicores", asked.cpu_millicores),
-        ("memory_mib", asked.memory_mib),
-    ):
-        if value is not None and value < 1:
-            raise ConfigurationError(f"{name} must be a whole number from 1.")
-
-
-def never_fits(kind: KindSeen, size: Resources, *, mode: Mode) -> bool:
-    """Tell whether one job of this kind can never fit in this size."""
-    if kind.kind == OTHER or mode is Mode.FIFO:
-        return False
-    need_cpu = kind.reserved.cpu_millicores
-    need_memory = max(kind.reserved.memory_mib, kind.child_memory_mib or 0)
-    return need_cpu > size.cpu_millicores or need_memory > size.memory_mib
-
-
-def refused_size(
-    kinds: Sequence[KindSeen], workers: Sequence[WorkerSeen], asked: AskedSize
-) -> str | None:
-    """Name a seen job that can never fit in the asked size, or None when every job can."""
-    if not asked_fits(asked):
-        return None
-    require_asked(asked)
-    mode, size = _asked_room(asked, workers)
-    live = [worker for worker in workers if worker.health == "running"]
-    targets = live or list(workers)
-    rooms = [size] if not targets else [_room_of(worker, asked, size) for worker in targets]
+def refuse_impossible(kinds: Sequence[KindSeen], asked: AskedSize) -> None:
+    """Refuse a size in which a seen job can never run, and name the job."""
+    size, mode = asked.total, asked.mode
+    if size is None or mode is None:
+        return
     for kind in kinds:
-        if all(never_fits(kind, room, mode=mode) for room in rooms):
-            return (
+        if never_fits(kind, size, mode=mode):
+            raise ConfigurationError(
                 f"{kind.kind} can never fit in that size. Give the worker more room, "
                 "or lower what the job reserves."
             )
-    return None
 
 
-def suggestion_of(
-    kinds: Sequence[KindSeen],
-    workers: Sequence[WorkerSeen],
-    waiting: Sequence[WaitingSeen],
-    *,
-    window_seconds: float,
-    now_waits: dict[str, float],
-) -> Suggestion:
+def asked_worker(worker: WorkerSeen, asked: AskedSize) -> WorkerSeen:
+    """Return the worker as it would look with the asked size."""
+    mode, total = asked.mode, asked.total
+    if mode is None or total is None:
+        return worker
+    if worker.mode is mode:
+        used = worker.used
+    elif mode is Mode.FIFO:
+        used = Resources(tasks=worker.running)
+    else:
+        used = Resources()
+    return replace(worker, mode=mode, used=used, total=total)
+
+
+def suggestion_of(demand: Demand) -> Suggestion:
     """Suggest a size for all workers of the queue together."""
     assumptions = (
         "The size is for all workers of this queue together.",
@@ -114,20 +136,24 @@ def suggestion_of(
         "CPU of an async job is not measured. A CPU size uses what jobs reserve.",
         "Child CPU is since each worker started, not only this window.",
         "Child memory is the highest a child process had needed so far. A reused child may "
-        "still hold the peak of an earlier job of another kind.",
+        "still hold the peak of an earlier job of another kind. The suggested memory may "
+        "keep the larger of that peak and what the job reserves.",
     )
+    kinds = demand.kinds
     enough = any(not kind.too_few and kind.kind != OTHER for kind in kinds)
     too_few = not enough or not kinds
-    jobs = None if too_few else jobs_at_once(kinds, window_seconds)
-    cpu, memory = (None, None) if too_few else cpu_and_memory(kinds, workers, window_seconds)
+    jobs = None if too_few else jobs_at_once(kinds, demand.window_seconds)
+    cpu, memory = (
+        (None, None) if too_few else cpu_and_memory(kinds, demand.workers, demand.window_seconds)
+    )
     return Suggestion(
         jobs_at_once=jobs,
         cpu_millicores=cpu,
         memory_mib=memory,
-        role_split=role_split(kinds, waiting, now_waits),
+        role_split=role_split(demand),
         assumptions=assumptions,
         too_few=too_few,
-        lower_limit=bool(waiting) and not too_few,
+        lower_limit=bool(demand.waiting) and not too_few,
     )
 
 
@@ -165,24 +191,21 @@ def cpu_and_memory(
     return suggested_cpu, max(memory, 1)
 
 
-def role_split(
-    kinds: Sequence[KindSeen], waiting: Sequence[WaitingSeen], extra_waits: dict[str, float]
-) -> str | None:
-    """Say when one lane waited longer and the faster lane should keep room."""
-    waits = {
-        kind.lane: kind.waiting.longest
-        for kind in kinds
-        if kind.waiting is not None and kind.lane != OTHER
-    }
-    for lane, seconds in extra_waits.items():
-        waits[lane] = max(waits.get(lane, 0.0), seconds)
-    for job in waiting:
-        waits.setdefault(job.lane, 0.0)
+def role_split(demand: Demand) -> str | None:
+    """Say when one lane waited much longer and the faster lane should keep room."""
+    waits: dict[str, float] = {}
+    for kind in demand.kinds:
+        if kind.waiting is None or kind.waiting.typical is None or kind.lane == OTHER:
+            continue
+        waits[kind.lane] = max(waits.get(kind.lane, 0.0), kind.waiting.typical)
+    for job in demand.waiting:
+        seconds = max(0.0, (demand.window_ends_at - job.oldest_due_at).total_seconds())
+        waits[job.lane] = max(waits.get(job.lane, 0.0), seconds)
     if len(waits) < LANES_FOR_SPLIT:
         return None
     slow = max(waits, key=lambda lane: waits[lane])
     fast = min(waits, key=lambda lane: waits[lane])
-    if waits[slow] <= waits[fast]:
+    if waits[slow] < SLOW_WAIT_SECONDS or waits[slow] < SLOW_WAIT_TIMES * waits[fast]:
         return None
     return (
         f"Keep room for {fast}: {slow} waited longer. "
@@ -190,30 +213,6 @@ def role_split(
     )
 
 
-def asked_room(asked: AskedSize, worker: WorkerSeen) -> tuple[Mode, Resources, bool]:
-    """Return the mode and total of a worker under the asked size."""
-    if not asked_fits(asked):
-        return worker.mode, worker.total, True
-    if asked.jobs_at_once is not None:
-        return Mode.FIFO, Resources(tasks=asked.jobs_at_once), worker.mode is Mode.FIFO
-    cpu = asked.cpu_millicores if asked.cpu_millicores is not None else worker.total.cpu_millicores
-    memory = asked.memory_mib if asked.memory_mib is not None else worker.total.memory_mib
-    same = worker.mode is Mode.WEIGHTED
-    return Mode.WEIGHTED, Resources(cpu_millicores=cpu, memory_mib=memory), same
-
-
-def _asked_room(asked: AskedSize, workers: Sequence[WorkerSeen]) -> tuple[Mode, Resources]:
-    if asked.jobs_at_once is not None:
-        return Mode.FIFO, Resources(tasks=asked.jobs_at_once)
-    cpu = asked.cpu_millicores or 0
-    memory = asked.memory_mib or 0
-    if workers and asked.cpu_millicores is None:
-        cpu = workers[0].total.cpu_millicores
-    if workers and asked.memory_mib is None:
-        memory = workers[0].total.memory_mib
-    return Mode.WEIGHTED, Resources(cpu_millicores=cpu, memory_mib=memory)
-
-
-def _room_of(worker: WorkerSeen, asked: AskedSize, fallback: Resources) -> Resources:
-    _, size, _ = asked_room(asked, worker)
-    return size if asked_fits(asked) else fallback
+def _whole(name: str, value: int) -> None:
+    if type(value) is not int or value < 1:
+        raise ConfigurationError(f"{name} must be a whole number from 1.")
