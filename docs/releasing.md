@@ -7,7 +7,7 @@ Fairlane follows semantic versioning, with the rule for versions before 1.0: a n
 
 The public interface is:
 
-- everything exported from `fairlane`, `fairlane.errors`, `fairlane.sqlite` and
+- everything exported from `fairlane`, `fairlane.brokers`, `fairlane.errors`, `fairlane.sqlite` and
   `fairlane.sqlserver`;
 - the `fairlane` command: its options, exit codes and `--json` documents, which may gain fields;
 - the `FAIRLANE_` variables and the names of metrics.
