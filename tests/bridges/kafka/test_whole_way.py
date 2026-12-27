@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from aiokafka import AIOKafkaProducer
 
 from fairlane import (
     ALL,
@@ -27,7 +28,8 @@ from fairlane.application.bridges import receive as receiving
 from support.bridges import carrying, order, replies, stored
 from support.brokers import open_destination, open_queue
 from support.brokers.kafka.incoming import Queue
-from support.brokers.kafka.server import delete_topic
+from support.brokers.kafka.outgoing import read_records
+from support.brokers.kafka.server import create_topic, delete_topic
 from support.jobs import registry
 from support.workers import finished, running, until
 
@@ -97,7 +99,11 @@ async def test_record_becomes_a_job_and_the_outcome_goes_back(
         (job,) = await stored(client)
         done = await finished(client, job.id)
         assert done.state is JobState.SUCCEEDED
-        assert await topic.arrived()
+        (body,) = await topic.arrived()
+        outcome = Envelope.from_json(body)
+        assert outcome.event == "invoice.succeeded"
+        assert outcome.tenant == "acme"
+        assert outcome.data["job_id"] == job.id
 
 
 async def test_full_queue_keeps_the_member_and_lag_is_visible(
@@ -147,6 +153,7 @@ async def test_replay_counts_fit_and_no_job_is_created_twice(
     assert await records.records() == await _jobs(client) + await _refused(client)
 
     replay = f"fairlane-{uuid4()}"
+    assert sum((await records.lag(replay)).values()) == 8
     async with carrying(client, Bridge(intakes=[replies(records.with_group(replay))])):
 
         async def replayed() -> bool:
@@ -218,7 +225,10 @@ async def test_events_wait_while_kafka_is_away_and_jobs_run_on(
                     return len(await topic.arrived()) == 5
 
                 await until(sent)
-        assert len(await topic.arrived()) == 5
+        arrived = [Envelope.from_json(body) for body in await topic.arrived()]
+        assert {event.event for event in arrived} == {"invoice.succeeded"}
+        assert {event.tenant for event in arrived} == {"acme"}
+        assert {event.data["job_id"] for event in arrived} == {item.job_id for item in submitted}
 
 
 async def test_example_runs_against_the_cluster(tmp_path: Path) -> None:
@@ -226,19 +236,24 @@ async def test_example_runs_against_the_cluster(tmp_path: Path) -> None:
     suffix = uuid4().hex
     orders = f"fairlane-orders-{suffix}"
     events = f"fairlane-events-{suffix}"
-    environment = os.environ | {
-        "FAIRLANE_KAFKA": servers,
-        "FAIRLANE_KAFKA_ORDERS": orders,
-        "FAIRLANE_KAFKA_EVENTS": events,
-        "FAIRLANE_KAFKA_GROUP": f"fairlane-group-{suffix}",
-    }
+    await create_topic(servers, orders)
+    await create_topic(servers, events)
+    producer = AIOKafkaProducer(bootstrap_servers=servers)
+    await producer.start()
     try:
+        paid = Envelope(
+            source="shop",
+            id="4711",
+            event="order.paid",
+            tenant="acme",
+            data={"number": 4711},
+        )
+        await producer.send_and_wait(orders, paid.to_json())
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             str(_ROOT / "examples" / "kafka.py"),
-            str(tmp_path / "kafka.sqlite3"),
             cwd=tmp_path,
-            env=environment,
+            env=os.environ | {"KAFKA_SERVERS": servers, "ORDERS": orders, "JOBS": events},
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -246,9 +261,13 @@ async def test_example_runs_against_the_cluster(tmp_path: Path) -> None:
         assert process.returncode == 0, stderr.decode()
         text = stdout.decode()
         assert "Invoice for order 4711 of acme" in text
-        assert "Invoice for order 4712 of acme" in text
         assert "invoice.succeeded" in text
+        (record,) = await read_records([servers], events)
+        outcome = Envelope.from_json(record.value)
+        assert outcome.event == "invoice.succeeded"
+        assert outcome.tenant == "acme"
     finally:
+        await producer.stop()
         await delete_topic(servers, orders)
         await delete_topic(servers, events)
 

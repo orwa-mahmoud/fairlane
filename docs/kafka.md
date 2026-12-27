@@ -14,7 +14,7 @@ from fairlane.brokers import Kafka, KafkaSubscription, KafkaTopic
 
 cluster = Kafka(servers=["kafka-1:9092", "kafka-2:9092"])
 orders = KafkaSubscription(cluster=cluster, topics=["orders"], group="fairlane")
-events = KafkaTopic(cluster=cluster, name="job-events")
+events = KafkaTopic(cluster=cluster, name="jobs")
 ```
 
 `tls=True` encrypts and checks certificates as Python does. Give an `SSLContext` for a
@@ -22,10 +22,22 @@ certificate authority or a client certificate of your own. When the cluster asks
 set `user` and `password`. The default mechanism is `SCRAM-SHA-512`. `PLAIN` and
 `SCRAM-SHA-256` also work.
 
-The topics have to exist. Fairlane does not create them. The example program creates its two
-topics if they are missing.
+The topics have to exist. Fairlane does not create them.
 
-A complete program: [kafka.py](../examples/kafka.py).
+## Try it
+
+[examples/kafka.py](../examples/kafka.py) turns a paid order into a job and publishes how it
+ended. Create the two topics, send an order, run the example, then read the event. These
+commands are Kafka's own programs. Run them from the Kafka installation directory.
+
+```sh
+bin/kafka-topics.sh --create --topic orders --bootstrap-server localhost:9092
+bin/kafka-topics.sh --create --topic jobs --bootstrap-server localhost:9092
+printf '%s\n' '{"fairlane": 1, "source": "shop", "id": "4711", "event": "order.paid", "schema": 1, "tenant": "acme", "data": {"number": 4711}}' | bin/kafka-console-producer.sh --topic orders --bootstrap-server localhost:9092
+export KAFKA_SERVERS=localhost:9092
+python examples/kafka.py
+bin/kafka-console-consumer.sh --topic jobs --from-beginning --bootstrap-server localhost:9092 --max-messages 1 --timeout-ms 30000
+```
 
 ## The smallest rights
 
