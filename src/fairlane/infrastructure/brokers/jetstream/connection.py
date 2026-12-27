@@ -12,6 +12,13 @@ from fairlane.infrastructure.brokers.jetstream.settings import Nats
 CONNECT_SECONDS: Final = 5
 
 
+def unreachable() -> BrokerError:
+    """The error both directions raise when NATS cannot be reached."""
+    return BrokerError(
+        "NATS cannot be reached. Check that it runs, its address and how to sign in."
+    )
+
+
 async def connect(server: Nats) -> Client:
     """Connect once. A connection that is lost is not opened again by itself."""
     causes: list[Exception] = []
@@ -42,9 +49,7 @@ async def connect(server: Nats) -> Client:
             "A credentials file of NATS needs one more package. Install nats-py[nkeys]."
         ) from exc
     except (Error, OSError) as exc:
-        raise BrokerError(
-            "NATS cannot be reached. Check that it runs, its address and how to sign in."
-        ) from (causes[-1] if causes else exc)
+        raise unreachable() from (causes[-1] if causes else exc)
     finally:
         # The client does not close what it had opened when it fails or is cancelled.
         if not client.is_connected:

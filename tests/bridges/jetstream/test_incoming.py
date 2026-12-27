@@ -46,15 +46,14 @@ async def test_reconnect_at_capacity_keeps_demand_bounded_and_resumes(
     intake = replies(orders.queue, most_waiting_jobs=2)
     async with carrying(client, Bridge(intakes=[intake])):
 
-        async def two_waiting() -> bool:
-            return len(await stored(client)) == 2
+        async def two_jobs(unconfirmed: int) -> bool:
+            # A confirmation that a cut connection swallows comes again only after 30 seconds.
+            return len(await stored(client)) == 2 and await orders.unconfirmed() == unconfirmed
 
-        await until(two_waiting)
+        await until(lambda: two_jobs(unconfirmed=3))
         async with orders.unreachable():
             await orders.send(order(5))
-        await until(two_waiting)
-        assert len(await stored(client)) == 2
-        assert await orders.unconfirmed() >= 3
+        await until(lambda: two_jobs(unconfirmed=4))
         async with running(client, registry):
             await until(lambda: _all_confirmed(orders))
     assert len(await stored(client)) == 6
