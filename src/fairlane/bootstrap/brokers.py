@@ -10,6 +10,7 @@ from fairlane.domain.bridges.brokers import (
 from fairlane.errors import ConfigurationError
 from fairlane.infrastructure.brokers.jetstream.settings import JetStreamConsumer
 from fairlane.infrastructure.brokers.memory.settings import MemoryQueue, MemoryTopic
+from fairlane.infrastructure.brokers.sqs.settings import SqsQueue
 
 
 def open_queue(queue: Queue) -> IncomingMessages:
@@ -35,6 +36,13 @@ def open_destination(destination: Destination) -> EventPublisher:
             from fairlane.infrastructure.brokers.memory.outgoing import MemoryPublisher
 
             return MemoryPublisher(destination)
+        case SqsQueue():
+            from fairlane.bootstrap.backends import SQS_DRIVER
+
+            SQS_DRIVER.load()
+            from fairlane.infrastructure.brokers.sqs.outgoing import SqsPublisher
+
+            return SqsPublisher(destination)
         case _:
             raise _unknown(destination)
 
