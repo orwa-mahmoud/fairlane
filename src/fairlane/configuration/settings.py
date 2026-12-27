@@ -25,6 +25,10 @@ DATABASE_VARIABLE: Final = "FAIRLANE_DATABASE_URL"
 """The database URL of the command line."""
 REDIS_VARIABLE: Final = "FAIRLANE_REDIS_URL"
 """The Redis URL of the command line, for wake-ups."""
+REDIS_NAMESPACE_VARIABLE: Final = "FAIRLANE_REDIS_NAMESPACE"
+"""The Redis namespace of the command line."""
+DEFAULT_REDIS_NAMESPACE: Final = "default"
+"""The namespace of processes that name none."""
 ADMIN_VARIABLES: Final = ("FAIRLANE_UI_USER", "FAIRLANE_UI_PASSWORD")
 """The name and the password of the admin page."""
 DISABLED_VARIABLE: Final = "FAIRLANE_UI_DISABLED"
@@ -32,6 +36,7 @@ DISABLED_VARIABLE: Final = "FAIRLANE_UI_DISABLED"
 COMMAND_VARIABLES: Final = (
     DATABASE_VARIABLE,
     REDIS_VARIABLE,
+    REDIS_NAMESPACE_VARIABLE,
     *ADMIN_VARIABLES,
     DISABLED_VARIABLE,
 )

@@ -14,13 +14,16 @@ from typing import Final
 from fairlane._numbers import LARGEST_NUMBER
 from fairlane.bootstrap.backends import BACKEND_DRIVERS, REDIS_DRIVER, WEB_SERVER, parse_backend
 from fairlane.bootstrap.stores import file_of
+from fairlane.bootstrap.wakeups import check_namespace
 from fairlane.cli import commands
 from fairlane.cli.output import as_json, writable
 from fairlane.configuration.settings import (
     ADMIN_VARIABLES,
     AUTO,
     DATABASE_VARIABLE,
+    DEFAULT_REDIS_NAMESPACE,
     DISABLED_VARIABLE,
+    REDIS_NAMESPACE_VARIABLE,
     REDIS_VARIABLE,
 )
 from fairlane.domain.jobs.entities import JobState, Resolution
@@ -149,7 +152,13 @@ async def _with_client(arguments: Namespace) -> commands.Answer:
         raise ConfigurationError(f"Name the database with --database or {DATABASE_VARIABLE}.")
     settings = commands.chosen_settings(arguments)
     redis_url = os.environ.get(REDIS_VARIABLE)
-    async with Client.connect(url, settings=settings, redis_url=redis_url) as client:
+    namespace = os.environ.get(REDIS_NAMESPACE_VARIABLE, "")
+    if not namespace.strip():  # An empty variable is not set.
+        namespace = DEFAULT_REDIS_NAMESPACE
+    check_namespace(namespace, named=REDIS_NAMESPACE_VARIABLE)
+    async with Client.connect(
+        url, settings=settings, redis_url=redis_url, redis_namespace=namespace
+    ) as client:
         run: commands.Command = arguments.run
         try:
             return await run(client, arguments)

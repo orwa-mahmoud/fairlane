@@ -10,12 +10,17 @@ if TYPE_CHECKING:
     from fairlane.application.wakeup import WakeTransport
 
 
+def check_namespace(namespace: str, *, named: str = "redis_namespace") -> None:
+    """Refuse a Redis namespace that cannot be stored and compared exactly."""
+    validate_name(named, namespace)
+
+
 def open_redis(url: str, *, namespace: str) -> "WakeTransport":
     """Build the Redis transport without connecting, or name the extra it needs."""
     REDIS_DRIVER.load()
     from fairlane.infrastructure.wakeup.redis import RedisWakeups
 
-    validate_name("redis_namespace", namespace)
+    check_namespace(namespace)
     try:
         return RedisWakeups(url.strip(), namespace=namespace)
     except ValueError:  # Its text may repeat a part of the password.

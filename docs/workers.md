@@ -384,6 +384,10 @@ The worker still starts. A name close to a real one is suggested.
 | `FAIRLANE_MAX_PAYLOAD_BYTES` | 65536 | The largest payload or result, and about the most that one [operation of a calculation job](jobs.md#cpu-work) takes or returns |
 | `FAIRLANE_KEEP_ERROR_MESSAGES` | false | Whether [the text of every error](jobs.md#retries) is stored |
 
+The command line also reads `FAIRLANE_REDIS_URL` and `FAIRLANE_REDIS_NAMESPACE` for [Redis
+wake-ups](databases.md#redis). The namespace is `default` when that variable is empty or not set.
+Processes that share a queue need the same namespace.
+
 ## Metrics and events
 
 ```python

@@ -13,7 +13,7 @@ from fairlane.application.changes import ChangeWatch
 from fairlane.application.wakeup import WakeSignal, WakeTransport
 from fairlane.bootstrap.stores import open_store
 from fairlane.bootstrap.wakeups import open_redis
-from fairlane.configuration.settings import Settings
+from fairlane.configuration.settings import DEFAULT_REDIS_NAMESPACE, Settings
 from fairlane.domain.jobs.activity import Activity
 from fairlane.domain.jobs.changes import JobChange
 from fairlane.domain.jobs.entities import (
@@ -90,7 +90,7 @@ class Client:
         settings: Settings | None = None,
         pool: object | None = None,
         redis_url: str | None = None,
-        redis_namespace: str = "default",
+        redis_namespace: str = DEFAULT_REDIS_NAMESPACE,
         clock: Clock | None = None,
     ) -> Self:
         """Open the database at ``url``. Connections are made on first use.
