@@ -124,11 +124,11 @@ async def test_a_worker_that_is_cancelled_gives_taken_jobs_back(client: Client) 
     worker = Worker(client, gate.jobs, settings=own(client, jobs_at_once=1))
     task = asyncio.create_task(worker.run())
     await until(lambda: _is(taken(client), 1 + AHEAD))
+    await eventually(lambda: gate.started == ["a"])
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     jobs = [await client.get(job_id, tenant="acme") for job_id in ids]
-    assert gate.started == ["a"]
     assert [job and (job.state, job.attempts) for job in jobs] == [(JobState.WAITING, 0)] * 4
 
 

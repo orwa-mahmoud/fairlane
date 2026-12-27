@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from fairlane import Client, ErrorCode, JobEvent, JobState, Metrics, Resolution
+from fairlane import Client, ErrorCode, JobEvent, JobState, Metrics, Resolution, Settings
 from fairlane.domain.events import JobLost, Observer, WorkerEvent
 from fairlane.domain.jobs.registration import JobDefinition
 from support.databases import Database
@@ -22,6 +22,9 @@ from support.worker_process import (
     send_once,
 )
 from support.workers import DEADLINE_SECONDS, eventually, finished, running
+
+ORDINARY_LEASE = Settings().lease_seconds
+"""For the worker that takes over. A slow disk must not make it lose the job as well."""
 
 
 @pytest_asyncio.fixture
@@ -46,7 +49,7 @@ async def test_killed_worker_is_replaced_after_its_lease(
         await eventually(lambda: len(effects(effects_file)) == 1)
         process.kill()
         await process.wait()
-    async with running(client, jobs) as replacement:
+    async with running(client, jobs, lease_seconds=ORDINARY_LEASE) as replacement:
         job = await finished(client, submitted.job_id)
     assert (job.state, job.attempts, job.outcome.result) == (JobState.SUCCEEDED, 2, "2")
     lost, done = await client.history(job.id, tenant="acme")
@@ -88,8 +91,8 @@ async def test_job_that_ends_with_its_worker_is_reported_once(
         await process.wait()
     observers: list[Observer] = [note, metrics]
     async with (
-        running(client, jobs, observers=observers),
-        running(client, jobs, observers=observers),
+        running(client, jobs, observers=observers, lease_seconds=ORDINARY_LEASE),
+        running(client, jobs, observers=observers, lease_seconds=ORDINARY_LEASE),
     ):
         job = await finished(client, submitted.job_id)
     assert job.state is state
@@ -123,7 +126,7 @@ async def test_crash_during_a_send_waits_for_an_operator(
         await eventually(lambda: len(effects(effects_file)) == 1)
         process.kill()
         await process.wait()
-    async with running(client, jobs):
+    async with running(client, jobs, lease_seconds=ORDINARY_LEASE):
         uncertain = await finished(client, submitted.job_id)
         assert uncertain.state is JobState.UNCERTAIN
         assert effects(effects_file) == ["sent"]

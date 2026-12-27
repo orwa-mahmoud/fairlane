@@ -8,6 +8,8 @@ import mssql_python
 from fairlane.infrastructure.persistence.sqlserver import connection_string
 from support.databases import Database, Transaction
 
+SESSION_IS_GONE = 6106
+
 
 class SqlServerDatabase(Database):
     def __init__(self, url: str, name: str) -> None:
@@ -44,7 +46,7 @@ class SqlServerDatabase(Database):
         )
         for session, name in _query(self._server_url, every):
             if name == self.name:
-                _query(self._server_url, f"KILL {session}")
+                _query(self._server_url, _end_session(session))
         _query(
             self._server_url,
             f"ALTER DATABASE [{self.name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE",
@@ -80,6 +82,14 @@ class _SqlServerTransaction(Transaction):
     @override
     async def close(self) -> None:
         self.connection.close()
+
+
+def _end_session(session: int) -> str:
+    """Write the SQL that ends a session, or finds that it has ended by itself."""
+    return (
+        f"BEGIN TRY KILL {session} END TRY"
+        f" BEGIN CATCH IF ERROR_NUMBER() <> {SESSION_IS_GONE} THROW END CATCH"
+    )
 
 
 def _query(url: str, sql: str) -> list[tuple[Any, ...]]:
