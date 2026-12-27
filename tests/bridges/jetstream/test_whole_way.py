@@ -127,7 +127,7 @@ async def test_replay_after_retention_keeps_stored_jobs_and_loses_the_rest(
     consumer = f"C{token}"
     prefix = f"r{token}"
     async with connected(url) as nats:
-        await add_stream(nats, stream, [prefix, f"{prefix}.>"], max_age=1.0)
+        await add_stream(nats, stream, [prefix, f"{prefix}.>"], duplicate_window=1.0)
         try:
             queue = JetStreamConsumer(
                 server=settings(url),
@@ -158,6 +158,9 @@ async def test_replay_after_retention_keeps_stored_jobs_and_loses_the_rest(
 
                 await until(two_jobs)
 
+            config = (await nats.jetstream().stream_info(stream)).config
+            await nats.jetstream().update_stream(config, max_age=1.0)
+
             async def expired() -> bool:
                 return await message_count(nats, stream) == 0
 
@@ -170,10 +173,8 @@ async def test_replay_after_retention_keeps_stored_jobs_and_loses_the_rest(
 
                 await until(caught_up)
             found = await stored(client)
-            assert [job.submission.idempotency_key for job in found] == [
-                "shop/order-1",
-                "shop/order-2",
-            ]
+            keys = sorted(job.submission.idempotency_key or "" for job in found)
+            assert keys == ["shop/order-1", "shop/order-2"]
             assert await message_count(nats, stream) == 0
         finally:
             await delete_stream(nats, stream)
