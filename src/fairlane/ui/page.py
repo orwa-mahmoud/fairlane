@@ -47,7 +47,7 @@ def page_files() -> dict[str, File]:
 async def send_file(send: Send, request: Request, file: File) -> None:
     """Send a file, or say that the browser's copy is still right."""
     if request.method not in (HTTPMethod.GET, HTTPMethod.HEAD):
-        raise RequestError(HTTPStatus.METHOD_NOT_ALLOWED, "This address takes GET.")
+        raise RequestError(HTTPStatus.METHOD_NOT_ALLOWED, "This address takes GET and HEAD.")
     known = (request.header("if-none-match") or "").encode()
     status = HTTPStatus.NOT_MODIFIED if known == file.tag else HTTPStatus.OK
     headers = [

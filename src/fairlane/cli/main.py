@@ -150,7 +150,7 @@ def _run(arguments: Namespace) -> commands.Answer:
         if arguments.record:
             raise ConfigurationError("Give --record or --replay, not both.")
         return capacity_command.replay_capacity_command(arguments)
-    if arguments.run is None:
+    if arguments.command == "schedules" and arguments.action == "preview":
         return commands.preview_schedule(arguments)
     return asyncio.run(_with_client(arguments))
 

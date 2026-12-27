@@ -14,7 +14,7 @@ TEXTS_OF_ONE_TYPE: Final = 3
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Reason:
-    """Jobs of one kind whose latest errors start with the same text."""
+    """Jobs of one kind that failed for the same reason."""
 
     kind: str
     error: str

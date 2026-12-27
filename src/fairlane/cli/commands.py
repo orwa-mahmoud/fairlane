@@ -419,9 +419,13 @@ def load_named[T](path: str, wanted: type[T]) -> T:
     try:
         loaded = import_module(module)
     except ModuleNotFoundError as exc:
-        if exc.name and not f"{module}.".startswith(f"{exc.name}."):
+        missing = exc.name
+        asked_for_this_module = (
+            missing is None or missing == module or module.startswith(f"{missing}.")
+        )
+        if not asked_for_this_module:
             raise ConfigurationError(
-                f"{module} needs {exc.name!r}, which is neither in {here} nor installed in "
+                f"{module} needs {missing!r}, which is neither in {here} nor installed in "
                 f"{sys.prefix}. Install Fairlane and your application in the same environment."
             ) from exc
         hint = " Write the name of the module without .py." if module.endswith(".py") else ""

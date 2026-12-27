@@ -21,16 +21,21 @@ PRIVATE = "a private text"
 
 
 async def fetch(
-    application: Any, path: str, login: str | None, raw_path: bytes | None = None, **headers: str
+    application: Any,
+    path: str,
+    login: str | None,
+    raw_path: bytes | None = None,
+    method: str = "GET",
+    **headers: str,
 ) -> tuple[Any, str]:
-    """Send a GET request and return the start of the answer and its text."""
+    """Send a request and return the start of the answer and its text."""
     sent: list[Any] = []
     if login is not None:
         headers["authorization"] = f"Basic {base64.b64encode(login.encode()).decode()}"
     address, _, query = path.partition("?")
     scope = {
         "type": "http",
-        "method": "GET",
+        "method": method,
         "path": address,
         "raw_path": raw_path,
         "query_string": query.encode(),
@@ -78,6 +83,9 @@ async def test_the_page_brings_every_file_it_names(client: Client) -> None:
     assert (again["status"], text) == (304, "")
     start, _ = await fetch(page, "/page/../app.py", LOGIN)
     assert start["status"] == 404
+    start, text = await fetch(page, "/page/fairlane-ui.js", LOGIN, method="POST")
+    assert start["status"] == 405
+    assert "GET and HEAD" in text
 
 
 async def test_hidden_data_is_in_no_answer(client: Client) -> None:
