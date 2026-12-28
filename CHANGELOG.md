@@ -34,6 +34,8 @@ Fixed:
 - The clean-up of the admin page has a field for every age, with the defaults of the command line.
 - A lost worker leaves the list a day later, also when no new worker starts.
 - MySQL 8.4 may refuse an unknown user with an error of its own. Fairlane then says to check the login.
+- `fairlane[sqlserver]` needs mssql-python 1.20. On macOS, 1.19 can crash or hang a process that uses several
+  connections at once.
 - A retry wait below zero is not used. The retry policy decides, as for any other wait that is no time.
 
 ## 0.2.2 (2026-12-25)
